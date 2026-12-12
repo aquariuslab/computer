@@ -22,13 +22,13 @@ import {
   n5RootInit,
   n5RootRead,
   n5Value,
-} from './softspaceUniversal.ts';
+} from './softspaceUniversal.js';
 import {
   computeConceptSpectrum,
   selfTrainPathwayN5,
   type MonadIdentity,
   type MonadPathway,
-} from './monadPathways.ts';
+} from './monadPathways.js';
 
 export type LegacyLanguage =
   | 'c11'

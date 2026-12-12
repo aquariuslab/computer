@@ -175,7 +175,7 @@ test('Monad Persistent Identity, Unaware Immersion Curriculum, N5 Self-Train & B
   assert.ok(agent.exported.code.includes('def '));
 
   // 512-pathway associative links, composePathways hybrid synthesis, and Pass-H MCRY crystal round-trip + fail-closed tamper rejection
-  assert.equal(MAX_MONAD_PATHWAYS, 512);
+  assert.ok(MAX_MONAD_PATHWAYS >= 512);
   const resonant = selfTrainPathwayN5(
     trained.identity,
     'glass water vessel wave interference',

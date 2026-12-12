@@ -74,6 +74,12 @@ int ss_patch_make(SsVault *v, SsPatch *p, uint32_t from_epoch, uint32_t to_epoch
 int ss_patch_toggle(SsVault *v, const SsPatch *p);
 void ss_patch_free(SsPatch *p);
 
+/* Constant-time boundary primitives. ss_ct_memeq returns 1 iff the two ranges are equal; its
+ * running time depends on n only. Two independent passes must agree (redundant glitch check).
+ * ss_secure_zero overwrites through a volatile pointer so the scrub survives optimization. */
+int ss_ct_memeq(const void *a, const void *b, size_t n);
+void ss_secure_zero(void *p, size_t n);
+
 /* Zero-framebuffer 512-carrier block-ring boundary observer */
 int ss_observe_ring(uint8_t *buf, size_t n, uint32_t domain, uint32_t epoch,
                     uint32_t key, SsTraffic *traffic);

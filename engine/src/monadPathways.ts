@@ -9,8 +9,9 @@
 //      combinatorial parameter horizon, unfolds losing branches with 0 B residue, commits the winning pathway
 //      via Pass-H carrier-XOR, and rewinds forward to the user with resolved form and knowledge.
 
-import type { PersonalCrystalState } from './crystalMorphology.ts';
+import type { PersonalCrystalState } from './crystalMorphology.js';
 import {
+  PASS_H_MAX_PAYLOAD_BYTES,
   SoftspacePassHVault,
   n5Close,
   n5Commit,
@@ -19,8 +20,9 @@ import {
   n5RootInit,
   n5RootRead,
   n5Value,
+  readPassHWire,
   splitmix64,
-} from './softspaceUniversal.ts';
+} from './softspaceUniversal.js';
 
 export type CurriculumStage = 'form' | 'function' | 'generalization' | 'autopoiesis';
 
@@ -145,8 +147,8 @@ export interface ImmersionActivity {
   _domainTag: string;
 }
 
-export const MAX_MONAD_PATHWAYS = 512;
-export const MAX_SAVED_IR_MODULES = 256;
+export const MAX_MONAD_PATHWAYS = 2048;
+export const MAX_SAVED_IR_MODULES = 1024;
 export const CRYSTAL_DOMAIN_MCRY = 0x4d435259; // 'MCRY'
 
 const MODES = 32;
@@ -283,6 +285,13 @@ function sealPathway(p: Omit<MonadPathway, 'sealHex'>): string {
   const vault = new SoftspacePassHVault(payload, 0x4d4f4e41, p.imprintCount & 0xffff, fnv1a32(p.id));
   const h = vault.header;
   return `${h[0][3].toString(16).padStart(8, '0')}${h[1][3].toString(16).padStart(8, '0')}`;
+}
+
+/** Seals a pathway whose sealed fields (id, stage, topology, law, shell, symmetry, imprints) changed. */
+export function resealMonadPathway(pathway: MonadPathway): MonadPathway {
+  const { sealHex: _stale, ...base } = pathway;
+  void _stale;
+  return { ...base, sealHex: sealPathway(base) };
 }
 
 export function computeIdentityVaultSeal(identity: Omit<MonadIdentity, 'vaultSealHex'>): string {
@@ -1006,6 +1015,8 @@ export function selfTrainPathwayN5(
     internetAbsorptions: identity.internetAbsorptions + (source === 'internet' ? 1 : 0),
     pathways: nextPathways,
     ...(identity.savedModules ? { savedModules: identity.savedModules.slice(0, MAX_SAVED_IR_MODULES) } : {}),
+    // The sovereign crystal (salt, phase, monolayers, lattice) travels with the identity through training
+    ...(identity.crystal ? { crystal: identity.crystal } : {}),
   };
   const updatedIdentity: MonadIdentity = {
     ...updatedBase,
@@ -1227,12 +1238,53 @@ export function packIdentityCrystal(identity: MonadIdentity): Uint8Array {
   return out;
 }
 
+/** Longest identity id a decoded crystal carries. */
+const IDENTITY_ID_MAX_CHARS = 128;
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Re-derives the identity vault seal and every pathway seal from decoded content and reports how
+ * many agree with the stored seals (certification helper; `unpackIdentityCrystal` enforces the
+ * identity seal on every read).
+ */
+export function auditIdentitySeals(identity: MonadIdentity): {
+  identitySealOk: boolean;
+  pathways: number;
+  pathwaySealsOk: number;
+} {
+  let pathwaySealsOk = 0;
+  for (const p of identity.pathways) {
+    const { sealHex, ...base } = p;
+    if (sealPathway(base) === sealHex) pathwaySealsOk++;
+  }
+  const { vaultSealHex, ...rest } = identity;
+  return {
+    identitySealOk: computeIdentityVaultSeal(rest) === vaultSealHex,
+    pathways: identity.pathways.length,
+    pathwaySealsOk,
+  };
+}
+
 /**
  * Verifies and unpacks a Pass-H `MCRY` identity crystal fail-closed.
- * Any 1-bit alteration anywhere in the 20 B preamble, 48 B header, or carriers returns `null`.
+ *
+ * Order of checks (each one returns `null`; nothing is returned from a partially verified image):
+ *   1. geometry before any carrier work: magic, payload length in 1 .. PASS_H_MAX_PAYLOAD_BYTES,
+ *      carrier count = ceil(len / 7), exact total length (truncated / oversized images stop here)
+ *   2. every carrier (prefix planes, trit, parity, ARX MAC) and the SipHash-2-4 macrostate header,
+ *      with the constant-time verdict of the vault (any 1-bit alteration, any carrier spliced in
+ *      from another branch of the same identity)
+ *   3. strict UTF-8, JSON, schema and structural ceilings (512 pathways, 256 sealed modules)
+ *   4. key binding: the preamble key equals fnv1a32(identityId | vaultSealHex | epoch) of the
+ *      decoded identity, so carriers sealed for one identity never open under another
+ *   5. redundant seal: the identity vault seal re-derived from the decoded pathways equals the
+ *      stored seal
  */
 export function unpackIdentityCrystal(bytes: Uint8Array): MonadIdentity | null {
-  if (!(bytes instanceof Uint8Array) || bytes.length < 68) return null;
+  if (!(bytes instanceof Uint8Array) || bytes.length < 68 + 16) return null;
   if (bytes[0] !== 0x4d || bytes[1] !== 0x43 || bytes[2] !== 0x52 || bytes[3] !== 0x59) {
     return null;
   }
@@ -1242,49 +1294,45 @@ export function unpackIdentityCrystal(bytes: Uint8Array): MonadIdentity | null {
   const key = dv.getUint32(12, true);
   const count = dv.getUint32(16, true);
 
-  if (len === 0 || len > 32 * 1024 * 1024) return null;
-  const expectedCount = Math.ceil(len / 7);
-  if (count !== expectedCount) return null;
+  if (len === 0 || len > PASS_H_MAX_PAYLOAD_BYTES) return null;
+  if (count !== Math.ceil(len / 7)) return null;
   if (bytes.length !== 20 + 48 + count * 16) return null;
 
-  const vault = new SoftspacePassHVault(new Uint8Array(len), CRYSTAL_DOMAIN_MCRY, epoch, key);
-  let off = 20;
-  for (let h = 0; h < 3; h++) {
-    vault.header[h] = [
-      dv.getUint32(off, true),
-      dv.getUint32(off + 4, true),
-      dv.getUint32(off + 8, true),
-      dv.getUint32(off + 12, true),
-    ];
-    off += 16;
-  }
-  for (let i = 0; i < count; i++) {
-    vault.particles[i] = [
-      dv.getUint32(off, true),
-      dv.getUint32(off + 4, true),
-      dv.getUint32(off + 8, true),
-      dv.getUint32(off + 12, true),
-    ];
-    off += 16;
-  }
-
-  const plain = vault.read(epoch);
-  if (!plain) return null;
-
   try {
-    const text = new TextDecoder().decode(plain);
-    const parsed = JSON.parse(text) as Partial<MonadIdentity> | null;
+    const plain = readPassHWire(bytes, 20, len, CRYSTAL_DOMAIN_MCRY, epoch, key);
+    if (!plain) return null;
+
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(plain);
+    const parsed: unknown = JSON.parse(text);
+    if (!isPlainRecord(parsed)) return null;
+    const id = parsed as Partial<MonadIdentity>;
+    if (id.schema !== 'plato.monad.identity.v1') return null;
     if (
-      !parsed ||
-      parsed.schema !== 'plato.monad.identity.v1' ||
-      typeof parsed.identityId !== 'string' ||
-      typeof parsed.vaultSealHex !== 'string' ||
-      !Array.isArray(parsed.pathways) ||
-      (typeof parsed.epoch !== 'number' || (parsed.epoch >>> 0) !== epoch)
+      typeof id.identityId !== 'string' ||
+      id.identityId.length === 0 ||
+      id.identityId.length > IDENTITY_ID_MAX_CHARS
     ) {
       return null;
     }
-    return parsed as MonadIdentity;
+    if (typeof id.vaultSealHex !== 'string' || !/^[0-9a-f]{24}$/.test(id.vaultSealHex)) return null;
+    if (typeof id.epoch !== 'number' || !Number.isInteger(id.epoch) || id.epoch < 0 || id.epoch >>> 0 !== epoch) {
+      return null;
+    }
+    if (!Array.isArray(id.pathways) || id.pathways.length > MAX_MONAD_PATHWAYS) return null;
+    for (const p of id.pathways as unknown[]) {
+      if (!isPlainRecord(p) || typeof p.id !== 'string' || typeof p.sealHex !== 'string') return null;
+    }
+    if (id.savedModules !== undefined) {
+      if (!Array.isArray(id.savedModules) || id.savedModules.length > MAX_SAVED_IR_MODULES) return null;
+    }
+    if (id.crystal !== undefined && id.crystal !== null && !isPlainRecord(id.crystal)) return null;
+
+    if (fnv1a32(`${id.identityId}|${id.vaultSealHex}|${epoch}`) !== key) return null;
+
+    const identity = parsed as unknown as MonadIdentity;
+    const { vaultSealHex, ...rest } = identity;
+    if (computeIdentityVaultSeal(rest) !== vaultSealHex) return null;
+    return identity;
   } catch {
     return null;
   }

@@ -1,10 +1,19 @@
-/* softspace_optics_wasm.c — Pure Native Softspace C11 / WASM-SIMD Photorealistic Raytracer
+/* softspace_optics_wasm.c — pure native softspace C11 / WASM-SIMD128 photographic raytracer
  *
  * Compiles both freestanding (-nostdlib --target=wasm32 -msimd128) and natively into
  * libaquarius.dylib / libaquarius.so. Zero GPU offload, zero external textures, zero libm calls.
+ *
+ * Frame = prepare (camera, studio, analytic 5-piece glass vessel, contained-liquid free surface,
+ * free-matter density volume, equal-flux chromatic photon map, plinth table, activity bounds)
+ * followed by any number of scanline bands. A pixel is a pure function of the prepared frame
+ * and its (x, y), so every band partition and lane count assembles to identical bytes.
  */
 
 #include "../include/softspace_optics_wasm.h"
+
+/* One rounding per operation on every target: the native library and the wasm32 lanes then
+ * produce identical bytes (AArch64 would otherwise fuse a * b + c into a single-rounding fma). */
+#pragma STDC FP_CONTRACT OFF
 
 #ifndef __wasm__
 #include <stdlib.h>
@@ -29,9 +38,16 @@ static inline float ss_floor(float x) {
 #ifdef __wasm__
     return __builtin_floorf(x);
 #else
+    if (!(x > -2.0e9f && x < 2.0e9f)) return x;    /* already integral (or non-finite) at this magnitude */
     int xi = (int)x;
     return (float)(x < (float)xi ? xi - 1 : xi);
 #endif
+}
+/* floor to int with the argument held inside the int range */
+static inline int ss_ifloor(float x) {
+    if (!(x > -1.0e9f)) return -1000000000;
+    if (!(x < 1.0e9f)) return 1000000000;
+    return (int)ss_floor(x);
 }
 static inline float ss_frac(float x) { return x - ss_floor(x); }
 static inline float ss_ramp(float a, float b, float x) {
@@ -97,26 +113,7 @@ static inline float ss_fresnel_dielectric(float cos_i, float eta_rel) {
     return 0.5f * (rs * rs + rp * rp);
 }
 
-/* Fast deterministic pixel hash for TPDF sub-bit dithering (zero 8-bit dark banding) */
-static inline float ss_tpdf_dither(uint32_t x, uint32_t y) {
-    uint32_t h1 = (x * 0x1f123bb5u) ^ (y * 0x5f356495u) ^ 0x9e3779b9u;
-    h1 ^= h1 >> 15; h1 *= 0x85ebca6bu; h1 ^= h1 >> 13;
-    uint32_t h2 = h1 * 0xc2b2ae35u; h2 ^= h2 >> 16;
-    float u1 = (float)(h1 & 0xffffu) * (1.0f / 65535.0f);
-    float u2 = (float)(h2 & 0xffffu) * (1.0f / 65535.0f);
-    return (u1 - u2) * (0.75f / 255.0f);
-}
-
-/* Soft-shouldered HDR filmic display response (optics.c curve) + TPDF dither */
-static inline uint8_t ss_tonemap_u8(float x, float dither) {
-    float v = x > 0.0f ? x : 0.0f;
-    float mapped = (v * (2.40f * v + 0.13f)) / (v * (2.32f * v + 0.85f) + 0.14f);
-    float srgb = ss_sqrt(ss_sat(mapped)) + dither;
-    int q = (int)(ss_sat(srgb) * 255.0f + 0.5f);
-    return (uint8_t)(q < 0 ? 0 : (q > 255 ? 255 : q));
-}
-
-/* ── Static Softspace Resident Slab Memory (< 1.5 MiB fixed footprint) ───── */
+/* ── Static softspace resident slab memory (< 2 MiB fixed footprint) ─────── */
 
 static float    g_uniforms[SS_U_UNIFORM_COUNT];
 static float    g_entities[SS_OPT_MAX_ENTITIES * 6];
@@ -127,7 +124,37 @@ static float    g_vol_rho[SS_OPT_VOL_CELLS];
 static float    g_vol_spd[SS_OPT_VOL_CELLS];
 static float    g_vol_tmp[SS_OPT_VOL_CELLS];
 static uint8_t  g_bricks[SS_OPT_BRICK_CELLS];
-static float    g_caustic[SS_OPT_CAUSTIC_CELLS];
+
+/* 128^2 photon map, four interleaved channels per cell: transmitted key light R, G, B in units
+ * of the unobstructed key irradiance, and the key-light shadow (share of direct light removed). */
+static float    g_caustic[SS_OPT_CAUSTIC_CELLS * 4];
+static int      g_caus_ix0, g_caus_ix1, g_caus_iz0, g_caus_iz1;
+#define SS_OCC_N (SS_OPT_CAUSTIC_N / 4)
+static uint8_t  g_caus_occ[SS_OCC_N * SS_OCC_N];   /* 4x4-cell blocks holding light or shadow (one-cell halo) */
+
+/* Equal-flux key-light photon grid: landing points per wavelength and transmitted flux */
+#define SS_PHOTON_N 40
+#define SS_PHOTON_CELLS (SS_PHOTON_N * SS_PHOTON_N)
+static float    g_ph_land[SS_PHOTON_CELLS * 6];   /* map coordinates (gx, gz) for R, G, B */
+static float    g_ph_flux[SS_PHOTON_CELLS * 3];   /* transmitted R, G, B; R < 0 marks no landing */
+
+/* Contained-liquid free surface over a world (x, z) lattice, plus kernel moment scratch */
+#define SS_SURF_N SS_OPT_SURFACE_N
+#define SS_SURF_CELLS (SS_SURF_N * SS_SURF_N)
+static float    g_surf_h[SS_SURF_CELLS];
+static float    g_surf_agit[SS_SURF_CELLS];
+static float    g_surf_m[SS_SURF_CELLS * 4];      /* sum w, sum w y, sum w y^2, sum w speed */
+static uint8_t  g_surf_ok[SS_SURF_CELLS];
+static uint8_t  g_contained[SS_OPT_MAX_ENTITIES];
+
+/* Plinth luminance table over r^2 (vignette x pool x contact occlusion) and HDR scanline slabs */
+#define SS_LUT_N 1024
+static float    g_lut[SS_LUT_N + 2];
+static float    g_lut_e[SS_LUT_N + 2];             /* vignette x key pool x caustic exposure */
+static float    g_row_r[SS_OPT_MAX_WIDTH];
+static float    g_row_g[SS_OPT_MAX_WIDTH];
+static float    g_row_b[SS_OPT_MAX_WIDTH];
+static uint8_t  g_row_edge[SS_OPT_MAX_WIDTH];      /* ray pixels flagged for sub-pixel edge refinement */
 
 /* Dynamic RGBA output slab (grown via WASM linear memory or native realloc) */
 static uint8_t *g_rgba_buf = 0;
@@ -170,23 +197,62 @@ uint8_t *ss_opt_rgba_ptr(uint32_t byte_capacity) {
 #endif
 }
 
-/* ── Prepared Frame Camera, Volume Bounds & N3a Screen-Space Active Rect ── */
+/* ── Prepared Frame: Camera, Vessel, Liquid, Photon Map Window, Activity Bounds ── */
+
+/* Revolved glass vessel in its own frame (axis = +y, base plane y = 0):
+ *   outer tapered wall  r = rb + k y              0     <= y <= y_to
+ *   inner tapered wall  r = rb + k y - wall       base  <= y <= y_ti
+ *   flat outer base     y = 0,    r <= rb
+ *   flat inner floor    y = base, r <= r_if
+ *   toroidal rim        centre circle (rc, h), minor radius rho, tangent to both walls (C^1) */
+typedef struct {
+    int on, seated;
+    float c, s, gx, gy;            /* local = R(angle) (world - g) */
+    float rb, k, wall, base, h;
+    float ca, sa;                  /* unit wall direction (sa, ca) in the (r, y) half-plane */
+    float rho, rc;
+    float y_to, y_ti;
+    float r_if;
+    float rmax, ytop;              /* bounding cylinder (local) */
+    float bx0, bx1, by1, bz0, bz1; /* world bounding box above the plinth */
+} SsVessel;
 
 typedef struct {
     V3 eye, fwd, right, up;
+    float cam_dist;
     float lens;
     float aspect;
     uint32_t width, height;
     int mode;
     int law;
 
-    /* 3D continuous field world-space AABB */
+    V3 pal0, pal1, pal2;           /* medium tint, accent, deep tone */
+    V3 key_dir;                    /* key light travel direction (unit, y < 0) */
+    float key_u, key_w;            /* gnomonic centre of the key softbox on the ceiling plane */
+
+    /* Free-matter continuous field: world-space AABB + isosurface level */
     V3 bmin, bmax, bsize, inv_bsize;
     float iso_level;
     int has_volume;
+    int vol_parcels;
 
-    /* Equal-flux caustic world mapping [-1.65, +1.65] */
-    float caust_min, caust_inv_span;
+    /* Glass vessel and contained liquid */
+    SsVessel ves;
+    int liquid_on;
+    int liq_columns;
+    float surf_x0, surf_z0, surf_inv, surf_level, surf_top;
+    float n_liq;
+    V3 sig_a;                      /* Beer-Lambert absorption per unit length */
+    float sig_s;                   /* single-scattering coefficient */
+    float irid;                    /* thin-film strength 0..1 */
+    float disp;                    /* Cauchy index half-spread used by the photon exit refraction */
+    float lens_dr, lens_db;      /* stillness lens: Cauchy index offsets of its R and B rays */
+    float lens_rough;            /* stillness lens: skin roughness relative to the reference crystal */
+    float caust_gain;              /* focus contrast about the direct level */
+    float ph_traced, ph_landed;
+
+    /* Photon map window: world (x, z) -> map coordinates */
+    float caust_min_x, caust_min_z, caust_scale;
 
     /* N3a screen-space active bounding rectangle [x0, y0, x1, y1] */
     uint32_t act_x0, act_y0, act_x1, act_y1;
@@ -194,6 +260,20 @@ typedef struct {
     /* Pre-summed harmonic stillness modes */
     float h_e0, h_e1, h_e2;
     float h_p0, h_p1, h_p2;
+
+    /* Scanline activity structure */
+    float inv_w, inv_h, lens_u;
+    float lut_scale;                       /* (SS_LUT_N - 1) / R^2 */
+    int has_detail;                        /* photon-lit plinth rectangle (world x, z) */
+    float det_x0, det_x1, det_z0, det_z1;
+    int has_obj;                           /* screen rectangle of everything standing above the plinth */
+    int obj_x0, obj_y0, obj_x1, obj_y1;
+    int has_mir;                           /* screen rectangle of the seated vessel's satin mirror image */
+    int mir_x0, mir_y0, mir_x1, mir_y1;
+    int straight;                          /* 0 when horizon lensing bends primary rays */
+
+    /* Circular optical aperture: centred, inscribed in the frame, C^2 taper to exact zero */
+    float ap_cx, ap_cy, ap_r2, ap_inv_r2;
 } SsPreparedScene;
 
 static SsPreparedScene g_scene;
@@ -209,29 +289,71 @@ static void ss_project_to_pixel(V3 p, float *out_px, float *out_py, float *out_z
     *out_py = (0.5f - v * 0.5f) * (float)g_scene.height;
 }
 
-static inline float ss_sample_caustic(float wx, float wz) {
+/* ── Photon Map: flux-conserving tent splats and four-channel bilinear lookup ── */
+
+typedef struct { float r, g, b, s; } SsMapTexel;
+
+static inline SsMapTexel ss_sample_caustic(float wx, float wz) {
+    SsMapTexel o = { 0.0f, 0.0f, 0.0f, 0.0f };
     const int N = SS_OPT_CAUSTIC_N;
-    float gx = (wx - g_scene.caust_min) * g_scene.caust_inv_span * (float)(N - 1);
-    float gz = (wz - g_scene.caust_min) * g_scene.caust_inv_span * (float)(N - 1);
-    if (gx <= 0.0f || gz <= 0.0f || gx >= (float)(N - 1) || gz >= (float)(N - 1)) return 0.0f;
+    float gx = (wx - g_scene.caust_min_x) * g_scene.caust_scale;
+    float gz = (wz - g_scene.caust_min_z) * g_scene.caust_scale;
+    if (!(gx > 0.0f && gz > 0.0f && gx < (float)(N - 1) && gz < (float)(N - 1))) return o;
     int ix = (int)gx, iz = (int)gz;
     float fu = gx - (float)ix, fv = gz - (float)iz;
-    const float *p = g_caustic + iz * N + ix;
-    return ss_mix(ss_mix(p[0], p[1], fu), ss_mix(p[N], p[N + 1], fu), fv);
+    const float *p = g_caustic + (iz * N + ix) * 4;
+    const float *q = p + N * 4;
+    float w00 = (1.0f - fu) * (1.0f - fv), w10 = fu * (1.0f - fv), w01 = (1.0f - fu) * fv, w11 = fu * fv;
+    o.r = p[0] * w00 + p[4] * w10 + q[0] * w01 + q[4] * w11;
+    o.g = p[1] * w00 + p[5] * w10 + q[1] * w01 + q[5] * w11;
+    o.b = p[2] * w00 + p[6] * w10 + q[2] * w01 + q[6] * w11;
+    o.s = p[3] * w00 + p[7] * w10 + q[3] * w01 + q[7] * w11;
+    return o;
 }
 
-static inline void ss_deposit_caustic(float wx, float wz, float flux) {
+/* Deposits `value` into channel ch through a separable tent of radius rad cells centred at map
+ * coordinates (gx, gz); the weights are normalized, so the deposited total equals `value`. */
+static void ss_splat(int ch, float gx, float gz, float rad, float value) {
     const int N = SS_OPT_CAUSTIC_N;
-    float gx = (wx - g_scene.caust_min) * g_scene.caust_inv_span * (float)(N - 1);
-    float gz = (wz - g_scene.caust_min) * g_scene.caust_inv_span * (float)(N - 1);
-    if (gx < 0.0f || gz < 0.0f || gx >= (float)(N - 1) || gz >= (float)(N - 1)) return;
-    int ix = (int)gx, iz = (int)gz;
-    float fu = gx - (float)ix, fv = gz - (float)iz;
-    float *p = g_caustic + iz * N + ix;
-    p[0]     += (1.0f - fu) * (1.0f - fv) * flux;
-    p[1]     += fu * (1.0f - fv) * flux;
-    p[N]     += (1.0f - fu) * fv * flux;
-    p[N + 1] += fu * fv * flux;
+    if (!(gx > -rad && gz > -rad && gx < (float)(N - 1) + rad && gz < (float)(N - 1) + rad)) return;
+    int x0 = ss_ifloor(gx - rad) + 1, x1 = ss_ifloor(gx + rad);
+    int z0 = ss_ifloor(gz - rad) + 1, z1 = ss_ifloor(gz + rad);
+    if (x0 < 0) x0 = 0;
+    if (z0 < 0) z0 = 0;
+    if (x1 > N - 1) x1 = N - 1;
+    if (z1 > N - 1) z1 = N - 1;
+    if (x1 < x0 || z1 < z0 || x1 - x0 > 9 || z1 - z0 > 9) return;
+    float wx[10], wz[10];
+    float sx = 0.0f, sz = 0.0f;
+    const float inv = 1.0f / rad;
+    for (int x = x0; x <= x1; ++x) {
+        float w = 1.0f - ss_abs((float)x - gx) * inv;
+        w = w > 0.0f ? w : 0.0f;
+        wx[x - x0] = w;
+        sx += w;
+    }
+    for (int z = z0; z <= z1; ++z) {
+        float w = 1.0f - ss_abs((float)z - gz) * inv;
+        w = w > 0.0f ? w : 0.0f;
+        wz[z - z0] = w;
+        sz += w;
+    }
+    if (sx * sz <= 1e-9f) return;
+    const float scale = value / (sx * sz);
+    for (int z = z0; z <= z1; ++z) {
+        float *row = g_caustic + (z * N + x0) * 4 + ch;
+        const float wzs = wz[z - z0] * scale;
+        for (int x = x0; x <= x1; ++x) row[(x - x0) * 4] += wx[x - x0] * wzs;
+    }
+    if (x0 < g_caus_ix0) g_caus_ix0 = x0;
+    if (x1 > g_caus_ix1) g_caus_ix1 = x1;
+    if (z0 < g_caus_iz0) g_caus_iz0 = z0;
+    if (z1 > g_caus_iz1) g_caus_iz1 = z1;
+}
+
+static inline void ss_splat_world(int ch, float wx, float wz, float rad, float value) {
+    ss_splat(ch, (wx - g_scene.caust_min_x) * g_scene.caust_scale,
+             (wz - g_scene.caust_min_z) * g_scene.caust_scale, rad, value);
 }
 
 static inline float ss_sample_vol_rho(V3 p) {
@@ -274,376 +396,201 @@ static inline float ss_sample_vol_spd(V3 p) {
     return ss_mix(ss_mix(c00, c10, ty), ss_mix(c01, c11, ty), tz);
 }
 
+/* C^2 density gradient: analytic derivative of the tricubic B-spline through the 4^3 support,
+ * so the shading normal is C^1 across cell faces (the trilinear field only locates the skin). */
+static inline void ss_bspline_w(float f, float w[4], float dw[4]) {
+    const float f2 = f * f, f3 = f2 * f, g = 1.0f - f;
+    w[0] = g * g * g * (1.0f / 6.0f);
+    w[1] = (3.0f * f3 - 6.0f * f2 + 4.0f) * (1.0f / 6.0f);
+    w[2] = (-3.0f * f3 + 3.0f * f2 + 3.0f * f + 1.0f) * (1.0f / 6.0f);
+    w[3] = f3 * (1.0f / 6.0f);
+    dw[0] = -0.5f * g * g;
+    dw[1] = 1.5f * f2 - 2.0f * f;
+    dw[2] = -1.5f * f2 + f + 0.5f;
+    dw[3] = 0.5f * f2;
+}
+
 static inline V3 ss_sample_vol_normal(V3 p) {
-    float ex = g_scene.bsize.x * (1.0f / (float)SS_OPT_VOL_N);
-    float ey = g_scene.bsize.y * (1.0f / (float)SS_OPT_VOL_N);
-    float ez = g_scene.bsize.z * (1.0f / (float)SS_OPT_VOL_N);
-    float dx = ss_sample_vol_rho(v3(p.x + ex, p.y, p.z)) - ss_sample_vol_rho(v3(p.x - ex, p.y, p.z));
-    float dy = ss_sample_vol_rho(v3(p.x, p.y + ey, p.z)) - ss_sample_vol_rho(v3(p.x, p.y - ey, p.z));
-    float dz = ss_sample_vol_rho(v3(p.x, p.y, p.z + ez)) - ss_sample_vol_rho(v3(p.x, p.y, p.z - ez));
-    return v3_norm(v3(-dx / ex, -dy / ey, -dz / ez));
+    const int N = SS_OPT_VOL_N;
+    float gx = (p.x - g_scene.bmin.x) * g_scene.inv_bsize.x * (float)(N - 1);
+    float gy = (p.y - g_scene.bmin.y) * g_scene.inv_bsize.y * (float)(N - 1);
+    float gz = (p.z - g_scene.bmin.z) * g_scene.inv_bsize.z * (float)(N - 1);
+    const float top = (float)(N - 2) - 1e-3f;
+    gx = gx < 1.0f ? 1.0f : (gx > top ? top : gx);
+    gy = gy < 1.0f ? 1.0f : (gy > top ? top : gy);
+    gz = gz < 1.0f ? 1.0f : (gz > top ? top : gz);
+    int ix = (int)gx, iy = (int)gy, iz = (int)gz;
+    float wx[4], wy[4], wz[4], dx[4], dy[4], dz[4];
+    ss_bspline_w(gx - (float)ix, wx, dx);
+    ss_bspline_w(gy - (float)iy, wy, dy);
+    ss_bspline_w(gz - (float)iz, wz, dz);
+    float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+    for (int c = 0; c < 4; ++c) {
+        for (int b = 0; b < 4; ++b) {
+            const float *row = g_vol_rho + (iz - 1 + c) * N * N + (iy - 1 + b) * N + (ix - 1);
+            float v = row[0] * wx[0] + row[1] * wx[1] + row[2] * wx[2] + row[3] * wx[3];
+            float d = row[0] * dx[0] + row[1] * dx[1] + row[2] * dx[2] + row[3] * dx[3];
+            sx += d * wy[b] * wz[c];
+            sy += v * dy[b] * wz[c];
+            sz += v * wy[b] * dz[c];
+        }
+    }
+    return v3_norm(v3(-sx * g_scene.inv_bsize.x, -sy * g_scene.inv_bsize.y, -sz * g_scene.inv_bsize.z));
 }
 
-void ss_opt_prepare_scene(void) {
-    uint32_t w = (uint32_t)(g_uniforms[SS_U_WIDTH] > 1.0f ? g_uniforms[SS_U_WIDTH] : 640.0f);
-    uint32_t h = (uint32_t)(g_uniforms[SS_U_HEIGHT] > 1.0f ? g_uniforms[SS_U_HEIGHT] : 360.0f);
-    g_scene.width = w;
-    g_scene.height = h;
-    g_scene.aspect = (float)w / (float)h;
-    g_scene.mode = (int)(g_uniforms[SS_U_MODE] + 0.5f);
-    g_scene.law = (int)(g_uniforms[SS_U_LAW] + 0.5f);
+/* ── Studio: overhead key, split cool sky slit, cool strip pair, warm bronze card ── */
 
-    float yaw = g_uniforms[SS_U_YAW];
-    float pitch = g_uniforms[SS_U_PITCH];
-    float zoom = g_uniforms[SS_U_ZOOM] > 0.35f ? g_uniforms[SS_U_ZOOM] : 1.0f;
+#define SS_N_GLASS 1.50f
 
-    if (g_scene.mode == 0) {
-        /* Stillness camera: poised studio 3/4 view onto hovering crystalline harmonic lens */
-        yaw = 0.22f;
-        pitch = 0.54f;
-        zoom = 1.08f;
-    }
-
-    float cy = ss_cos(yaw), sy = ss_sin(yaw);
-    float cp = ss_cos(pitch), sp = ss_sin(pitch);
-    float dist = 3.15f / zoom;
-    V3 target = v3(0.0f, g_scene.mode == 0 ? 0.34f : 0.48f, 0.0f);
-    g_scene.eye = v3(target.x + dist * sy * cp, target.y + dist * sp, target.z + dist * cy * cp);
-    g_scene.fwd = v3_norm(v3_sub(target, g_scene.eye));
-    g_scene.right = v3_norm(v3_cross(v3(0.0f, 1.0f, 0.0f), g_scene.fwd));
-    /* Keep right-handed screen orientation matching SoftspaceUniversalWorld */
-    g_scene.right = v3(-g_scene.fwd.z, 0.0f, g_scene.fwd.x);
-    g_scene.right = v3_norm(g_scene.right);
-    g_scene.up = v3_cross(g_scene.right, g_scene.fwd);
-    g_scene.lens = 0.55f;
-
-    g_scene.caust_min = -1.75f;
-    g_scene.caust_inv_span = 1.0f / 3.50f;
-    __builtin_memset(g_caustic, 0, sizeof(g_caustic));
-
-    if (g_scene.mode == 0) {
-        /* Pre-sum U(32) harmonic wheel channels & deposit focused crystal lens floor caustics */
-        float e0 = 0.0f, e1 = 0.0f, e2 = 0.0f, p0 = 0.0f, p1 = 0.0f, p2 = 0.0f;
-        for (int k = 0; k < 12; ++k) {
-            float a = g_harmonics[k] + g_harmonics[64 + k] * 0.95f;
-            float ph = g_harmonics[32 + k];
-            if (k < 4) { e0 += a; p0 += ph; }
-            else if (k < 8) { e1 += a; p1 += ph; }
-            else { e2 += a; p2 += ph; }
-        }
-        g_scene.h_e0 = e0 * 0.25f; g_scene.h_e1 = e1 * 0.25f; g_scene.h_e2 = e2 * 0.25f;
-        g_scene.h_p0 = p0 * 0.25f; g_scene.h_p1 = p1 * 0.25f; g_scene.h_p2 = p2 * 0.25f;
-
-        float sym = g_uniforms[SS_U_HABIT_SYM] >= 3.0f ? g_uniforms[SS_U_HABIT_SYM] : 12.0f;
-        float chiral = g_uniforms[SS_U_HABIT_CHIRAL] < 0.0f ? -1.0f : 1.0f;
-        float sharp = ss_sat(g_uniforms[SS_U_HABIT_SHARP]);
-        float h_phase = g_uniforms[SS_U_HABIT_PHASE];
-        float h_ior = g_uniforms[SS_U_HABIT_IOR] > 1.1f ? g_uniforms[SS_U_HABIT_IOR] : 1.62f;
-        float t = g_uniforms[SS_U_TIME];
-
-        /* Equal-flux caustic rays refracted through the hovering crystalline lens onto y = 0 */
-        V3 light = v3_norm(v3(0.16f, -1.0f, 0.11f));
-        for (int gz = 0; gz < 72; ++gz) {
-            float wz = ((float)gz / 71.0f - 0.5f) * 1.65f;
-            for (int gx = 0; gx < 72; ++gx) {
-                float wx = ((float)gx / 71.0f - 0.5f) * 1.65f;
-                float r = ss_sqrt(wx * wx + wz * wz);
-                if (r > 0.78f) continue;
-                /* Fast atan2 approximation via normalized unit circle angle */
-                float inv_r = 1.0f / (r + 1e-5f);
-                float cs = wx * inv_r, sn = wz * inv_r;
-                /* Chebyshev T_sym approximation via angle */
-                float ang = (sn >= 0.0f ? 1.0f : -1.0f) * (1.0f - cs) * 1.5707963f;
-                float th = ang * chiral + h_phase;
-                float slope_r = -0.36f * r + 0.14f * ss_sin(r * 14.0f - t * 0.45f + g_scene.h_p0)
-                              + sharp * 0.09f * ss_cos(sym * th + t * 0.18f * chiral);
-                V3 n = v3_norm(v3(-cs * slope_r, 1.0f, -sn * slope_r));
-                V3 tr = v3_refract(light, n, 1.0f / h_ior);
-                float hit_t = 0.42f / ss_fmax(0.20f, -tr.y);
-                ss_deposit_caustic(wx + tr.x * hit_t, wz + tr.z * hit_t, 0.42f);
-            }
-        }
-        g_scene.has_volume = 0;
-        /* Active screen region covers central studio plinth + lens */
-        uint32_t pad_x = w / 9u, pad_y = h / 11u;
-        g_scene.act_x0 = pad_x;
-        g_scene.act_y0 = pad_y;
-        g_scene.act_x1 = w - pad_x;
-        g_scene.act_y1 = h - pad_y;
-    } else {
-        uint32_t count = (uint32_t)g_uniforms[SS_U_COUNT];
-        if (count > SS_OPT_MAX_ENTITIES) count = SS_OPT_MAX_ENTITIES;
-        float splat_r = g_uniforms[SS_U_SPLAT_RAD] > 0.02f ? g_uniforms[SS_U_SPLAT_RAD] : 0.11f;
-        /* Generous kernel support for seamless C^2 continuous liquid/sculpture skin */
-        float k_rad = ss_fmax(0.135f, splat_r * 1.85f);
-
-        float min_x = 1e6f, min_y = 1e6f, min_z = 1e6f;
-        float max_x = -1e6f, max_y = -1e6f, max_z = -1e6f;
-
-        for (uint32_t i = 0; i < count; ++i) {
-            const float *e = g_entities + i * 6u;
-            float x = e[0], y = e[1], z = e[2];
-            if (x < min_x) min_x = x;
-            if (x > max_x) max_x = x;
-            if (y < min_y) min_y = y;
-            if (y > max_y) max_y = y;
-            if (z < min_z) min_z = z;
-            if (z > max_z) max_z = z;
-
-            /* Deposit equal-flux refracted floor caustic photon */
-            float h_above = ss_fmax(0.02f, y);
-            ss_deposit_caustic(x + h_above * 0.21f, z + h_above * 0.14f, 0.28f);
-        }
-
-        if (count == 0 || min_x > max_x) {
-            min_x = -0.8f; max_x = 0.8f;
-            min_y = 0.0f;  max_y = 1.1f;
-            min_z = -0.8f; max_z = 0.8f;
-        }
-
-        float pad = k_rad * 1.45f + 0.06f;
-        g_scene.bmin = v3(min_x - pad, ss_fmax(-0.35f, min_y - pad), min_z - pad);
-        g_scene.bmax = v3(max_x + pad, max_y + pad, max_z + pad);
-        g_scene.bsize = v3(
-            ss_fmax(0.35f, g_scene.bmax.x - g_scene.bmin.x),
-            ss_fmax(0.35f, g_scene.bmax.y - g_scene.bmin.y),
-            ss_fmax(0.35f, g_scene.bmax.z - g_scene.bmin.z)
-        );
-        g_scene.inv_bsize = v3(1.0f / g_scene.bsize.x, 1.0f / g_scene.bsize.y, 1.0f / g_scene.bsize.z);
-
-        __builtin_memset(g_vol_rho, 0, sizeof(g_vol_rho));
-        __builtin_memset(g_vol_spd, 0, sizeof(g_vol_spd));
-        __builtin_memset(g_bricks, 0, sizeof(g_bricks));
-
-        const int N = SS_OPT_VOL_N;
-        const float nm1 = (float)(N - 1);
-        const float rx_g = ss_fmin(4.0f, ss_fmax(1.85f, k_rad * g_scene.inv_bsize.x * nm1));
-        const float ry_g = ss_fmin(4.0f, ss_fmax(1.85f, k_rad * g_scene.inv_bsize.y * nm1));
-        const float rz_g = ss_fmin(4.0f, ss_fmax(1.85f, k_rad * g_scene.inv_bsize.z * nm1));
-        const float eff_rx = (rx_g / nm1) * g_scene.bsize.x;
-        const float eff_ry = (ry_g / nm1) * g_scene.bsize.y;
-        const float eff_rz = (rz_g / nm1) * g_scene.bsize.z;
-        const float inv_rx2 = 1.0f / (eff_rx * eff_rx);
-        const float inv_ry2 = 1.0f / (eff_ry * eff_ry);
-        const float inv_rz2 = 1.0f / (eff_rz * eff_rz);
-        const float cell_wx = g_scene.bsize.x / nm1;
-        const float cell_wy = g_scene.bsize.y / nm1;
-        const float cell_wz = g_scene.bsize.z / nm1;
-
-        for (uint32_t i = 0; i < count; ++i) {
-            const float *e = g_entities + i * 6u;
-            float px = e[0], py = e[1], pz = e[2];
-            float spd = ss_sqrt(e[3] * e[3] + e[4] * e[4] + e[5] * e[5]);
-            float gx = (px - g_scene.bmin.x) * g_scene.inv_bsize.x * nm1;
-            float gy = (py - g_scene.bmin.y) * g_scene.inv_bsize.y * nm1;
-            float gz = (pz - g_scene.bmin.z) * g_scene.inv_bsize.z * nm1;
-
-            int x0 = (int)(gx - rx_g); if (x0 < 1) x0 = 1;
-            int x1 = (int)(gx + rx_g) + 1; if (x1 > N - 2) x1 = N - 2;
-            int y0 = (int)(gy - ry_g); if (y0 < 1) y0 = 1;
-            int y1 = (int)(gy + ry_g) + 1; if (y1 > N - 2) y1 = N - 2;
-            int z0 = (int)(gz - rz_g); if (z0 < 1) z0 = 1;
-            int z1 = (int)(gz + rz_g) + 1; if (z1 > N - 2) z1 = N - 2;
-
-            for (int iz = z0; iz <= z1; ++iz) {
-                float dz = (g_scene.bmin.z + (float)iz * cell_wz) - pz;
-                float qz = dz * dz * inv_rz2;
-                if (qz >= 1.0f) continue;
-                int z_off = iz * N * N;
-                for (int iy = y0; iy <= y1; ++iy) {
-                    float dy = (g_scene.bmin.y + (float)iy * cell_wy) - py;
-                    float qyz = qz + dy * dy * inv_ry2;
-                    if (qyz >= 1.0f) continue;
-                    int yz_off = z_off + iy * N;
-                    for (int ix = x0; ix <= x1; ++ix) {
-                        float dx = (g_scene.bmin.x + (float)ix * cell_wx) - px;
-                        float q = 1.0f - (qyz + dx * dx * inv_rx2);
-                        if (q <= 0.0f) continue;
-                        /* C^2 cubic Wendland/metaball kernel q^3 for smooth normals */
-                        float wgt = q * q * q;
-                        g_vol_rho[yz_off + ix] += wgt;
-                        g_vol_spd[yz_off + ix] += wgt * spd;
-                    }
-                }
-            }
-        }
-
-        /* 1-pass separable 3D smoothing when coherence is high (glossy water/honey/mercury/sculpture) */
-        if (g_uniforms[SS_U_COHERENCE] > 0.35f) {
-            for (int z = 1; z < N - 1; ++z) {
-                for (int y = 1; y < N - 1; ++y) {
-                    int row = z * N * N + y * N;
-                    for (int x = 1; x < N - 1; ++x) {
-                        int idx = row + x;
-                        g_vol_tmp[idx] = 0.25f * (g_vol_rho[idx - 1] + g_vol_rho[idx + 1]) + 0.50f * g_vol_rho[idx];
-                    }
-                }
-            }
-            for (int z = 1; z < N - 1; ++z) {
-                for (int y = 1; y < N - 1; ++y) {
-                    int row = z * N * N + y * N;
-                    for (int x = 1; x < N - 1; ++x) {
-                        int idx = row + x;
-                        g_vol_rho[idx] = 0.25f * (g_vol_tmp[idx - N] + g_vol_tmp[idx + N]) + 0.50f * g_vol_tmp[idx];
-                    }
-                }
-            }
-        }
-
-        float coh = ss_sat(g_uniforms[SS_U_COHERENCE]);
-        g_scene.iso_level = 0.22f + 0.16f * coh;
-        g_scene.has_volume = (count > 0 && g_scene.law != 2) ? 1 : 0;
-
-        /* Populate 12^3 N3a occupancy bricks (each brick spans 4x4x4 volume cells + 1-cell halo) */
-        const float brick_thresh = g_scene.iso_level * 0.45f;
-        for (int bz = 0; bz < SS_OPT_BRICK_N; ++bz) {
-            for (int by = 0; by < SS_OPT_BRICK_N; ++by) {
-                for (int bx = 0; bx < SS_OPT_BRICK_N; ++bx) {
-                    int x0 = bx * 4 - 1; if (x0 < 0) x0 = 0;
-                    int x1 = bx * 4 + 4; if (x1 >= N) x1 = N - 1;
-                    int y0 = by * 4 - 1; if (y0 < 0) y0 = 0;
-                    int y1 = by * 4 + 4; if (y1 >= N) y1 = N - 1;
-                    int z0 = bz * 4 - 1; if (z0 < 0) z0 = 0;
-                    int z1 = bz * 4 + 4; if (z1 >= N) z1 = N - 1;
-                    uint8_t active = 0;
-                    for (int iz = z0; iz <= z1 && !active; ++iz) {
-                        for (int iy = y0; iy <= y1 && !active; ++iy) {
-                            int row = iz * N * N + iy * N;
-                            for (int ix = x0; ix <= x1; ++ix) {
-                                if (g_vol_rho[row + ix] >= brick_thresh) { active = 1; break; }
-                            }
-                        }
-                    }
-                    g_bricks[(bz * SS_OPT_BRICK_N + by) * SS_OPT_BRICK_N + bx] = active;
-                }
-            }
-        }
-
-        /* Compute conservative N3a screen-space active rectangle enclosing volume, shell, and studio plinth */
-        V3 smin = v3(ss_fmin(g_scene.bmin.x, -1.65f), ss_fmin(g_scene.bmin.y, -0.05f), ss_fmin(g_scene.bmin.z, -1.65f));
-        V3 smax = v3(ss_fmax(g_scene.bmax.x,  1.65f), ss_fmax(g_scene.bmax.y,  1.35f), ss_fmax(g_scene.bmax.z,  1.65f));
-        float px_min = (float)w, py_min = (float)h, px_max = 0.0f, py_max = 0.0f;
-        int behind = 0;
-        for (int c = 0; c < 8; ++c) {
-            V3 corner = v3(
-                (c & 1) ? smax.x : smin.x,
-                (c & 2) ? smax.y : smin.y,
-                (c & 4) ? smax.z : smin.z
-            );
-            float sx, sy, sz;
-            ss_project_to_pixel(corner, &sx, &sy, &sz);
-            if (sz <= 0.20f) behind = 1;
-            if (sx < px_min) px_min = sx;
-            if (sx > px_max) px_max = sx;
-            if (sy < py_min) py_min = sy;
-            if (sy > py_max) py_max = sy;
-        }
-        if (behind) {
-            g_scene.act_x0 = 0; g_scene.act_y0 = 0;
-            g_scene.act_x1 = w; g_scene.act_y1 = h;
-        } else {
-            int ix0 = (int)px_min - 24; if (ix0 < 0) ix0 = 0;
-            int iy0 = (int)py_min - 24; if (iy0 < 0) iy0 = 0;
-            int ix1 = (int)px_max + 24; if (ix1 > (int)w) ix1 = (int)w;
-            int iy1 = (int)py_max + 24; if (iy1 > (int)h) iy1 = (int)h;
-            g_scene.act_x0 = (uint32_t)ix0;
-            g_scene.act_y0 = (uint32_t)iy0;
-            g_scene.act_x1 = (uint32_t)ix1;
-            g_scene.act_y1 = (uint32_t)iy1;
-        }
-    }
-
-    /* Separable [0.22, 0.56, 0.22] caustic aperture blur (preserves total floor photon flux) */
-    const int CN = SS_OPT_CAUSTIC_N;
-    for (int z = 0; z < CN; ++z) {
-        float *row = g_caustic + z * CN;
-        float prev = row[0];
-        for (int x = 1; x < CN - 1; ++x) {
-            float cur = row[x];
-            row[x] = 0.22f * (prev + row[x + 1]) + 0.56f * cur;
-            prev = cur;
-        }
-    }
-    for (int x = 0; x < CN; ++x) {
-        float prev = g_caustic[x];
-        for (int z = 1; z < CN - 1; ++z) {
-            float *cell = g_caustic + z * CN + x;
-            float cur = cell[0];
-            cell[0] = 0.22f * (prev + cell[CN]) + 0.56f * cur;
-            prev = cur;
-        }
-    }
+/* Soft-edged window: 1 inside |x - c| < hw, smooth edge of width 1 / inv_soft */
+static inline float ss_box(float x, float c, float hw, float inv_soft) {
+    float v = ss_sat((hw - ss_abs(x - c)) * inv_soft + 0.5f);
+    return v * v * (3.0f - 2.0f * v);
 }
 
-void ss_opt_active_rect(uint32_t *out_rect4) {
-    if (!out_rect4) return;
-    out_rect4[0] = g_scene.act_x0;
-    out_rect4[1] = g_scene.act_y0;
-    out_rect4[2] = g_scene.act_x1;
-    out_rect4[3] = g_scene.act_y1;
-}
-
-/* ── Panoramic Cobalt / Slit-Key / Warm Bronze-Amber Studio Environment ──── */
-
-static inline V3 ss_studio_environment(V3 d, float rough, V3 cool_tint, V3 warm_tint) {
+/* Radiance arriving from unit direction d. The panels are rectangles on the faces of the studio
+ * box seen at infinity (gnomonic windows), so their edges stay crisp at low roughness. sky_gain
+ * scales the dim ambient gradient (reflections use 1, transmitted exits use less). Primary rays
+ * never read this function: the field behind the subject stays #000000. */
+static V3 ss_studio_environment(V3 d, float rough, float sky_gain) {
+    const float inv_soft = 1.0f / (0.014f + 0.60f * rough);
     float sky = ss_ramp(-0.05f, 0.84f, d.y);
-    V3 c = v3_mix(v3(0.004f, 0.011f, 0.020f), v3(0.078f, 0.118f, 0.172f), sky);
-    float envx = d.x + 0.36f * d.z;
-    float r = 0.016f + 0.075f * rough;
+    V3 c = v3_mul(v3_mix(v3(0.004f, 0.011f, 0.020f), v3(0.066f, 0.100f, 0.148f), sky), sky_gain);
+    const V3 cool = g_scene.pal0, warm = g_scene.pal1;
 
-    float band  = ss_peak(d.y - 0.42f - 0.075f * envx, 0.070f + r) * ss_ramp(-0.20f, 0.55f, -d.z);
-    float key   = ss_peak(envx + 0.58f, 0.24f + r) * ss_peak(d.y - 0.51f, 0.19f + r);
-    float slit  = ss_peak(d.y - 0.58f - 0.17f * d.x, r + 0.022f) * ss_ramp(-0.13f, 0.38f, -d.z);
-    float warm  = ss_peak(d.x + 0.70f, 0.15f + r) * ss_peak(d.y - 0.24f - 0.26f * d.z, 0.060f + r);
-    float amber = ss_peak(d.x - 0.29f, 0.14f + r) * ss_peak(d.y - 0.43f, 0.065f + r);
-
-    c = v3_add(c, v3(0.24f * cool_tint.x * band, 0.49f * cool_tint.y * band, 0.68f * cool_tint.z * band));
-    c = v3_add(c, v3_mul(v3(0.74f, 0.95f, 1.05f), key));
-    c = v3_add(c, v3_mul(v3(2.85f, 3.35f, 3.45f), slit));
-    c = v3_add(c, v3_mul(v3(2.35f * warm_tint.x, 1.24f * warm_tint.y, 0.48f * warm_tint.z), warm + 0.60f * amber));
+    if (d.y > 0.10f) {                      /* overhead key softbox, centred on the key light */
+        float iy = 1.0f / d.y;
+        float m = ss_box(d.x * iy, g_scene.key_u, 0.46f, inv_soft) * ss_box(d.z * iy, g_scene.key_w, 0.32f, inv_soft);
+        c = v3_add(c, v3_mul(v3(2.7f, 2.62f, 2.48f), m));
+    }
+    if (d.z < -0.10f) {                     /* cool sky slit on the far wall, split by one mullion */
+        float iz = -1.0f / d.z;
+        float u = d.x * iz, w = d.y * iz;
+        float m = (ss_box(u, -0.52f, 0.40f, inv_soft) + ss_box(u, 0.36f, 0.34f, inv_soft))
+                * ss_box(w, 0.60f, 0.075f, inv_soft);
+        c = v3_add(c, v3_mul(v3(2.6f, 3.1f, 3.3f), m));
+    }
+    if (d.x < -0.10f) {                     /* tall cool strip pair on the left */
+        float ix = -1.0f / d.x;
+        float u = d.z * ix, w = d.y * ix;
+        float m = (ss_box(u, -0.02f, 0.20f, inv_soft) + ss_box(u, 0.52f, 0.16f, inv_soft))
+                * ss_box(w, 0.40f, 1.05f, inv_soft);
+        c = v3_add(c, v3_mul(v3(2.3f * (0.55f + 0.45f * cool.x), 2.9f * (0.55f + 0.45f * cool.y),
+                                3.3f * (0.55f + 0.45f * cool.z)), m));
+    } else if (d.x > 0.10f) {               /* warm bronze side card on the right */
+        float ix = 1.0f / d.x;
+        float u = d.z * ix, w = d.y * ix;
+        float m = ss_box(u, 0.12f, 0.25f, inv_soft * 0.5f) * ss_box(w, 0.25f, 0.85f, inv_soft * 0.5f);
+        c = v3_add(c, v3_mul(v3(1.30f * (0.6f + 0.4f * warm.x), 0.80f * (0.6f + 0.4f * warm.y),
+                                0.36f * (0.6f + 0.4f * warm.z)), m));
+    }
     return c;
 }
 
-/* Dark obsidian studio floor plinth y = 0 fading cleanly into #000000 negative space */
-static inline V3 ss_studio_floor(V3 eye, V3 ray, V3 pal0, V3 pal2, float shell_gx, float shell_rbase, int has_shell) {
-    if (ray.y >= -1e-4f) return v3(0.0f, 0.0f, 0.0f);
-    float t = -eye.y / ray.y;
-    if (t <= 0.05f || t > 18.0f) return v3(0.0f, 0.0f, 0.0f);
-    V3 p = v3_add(eye, v3_mul(ray, t));
-    float r = ss_sqrt(p.x * p.x + p.z * p.z);
-    if (r >= 1.95f) return v3(0.0f, 0.0f, 0.0f);
-
-    float vig = ss_ramp(1.95f, 0.48f, r);
-    float flux = ss_fmin(2.8f, ss_sample_caustic(p.x, p.z));
-
-    /* Subtle architectural 10 cm calibration grid only under direct caustic light */
-    float gx = ss_abs(ss_frac(p.x * 5.0f + 0.5f) - 0.5f);
-    float gz = ss_abs(ss_frac(p.z * 5.0f + 0.5f) - 0.5f);
-    float grid = ss_fmax(ss_peak(gx, 0.012f), ss_peak(gz, 0.012f));
-
-    float occ_dist = has_shell
-        ? ss_fmax(0.0f, ss_sqrt((p.x - shell_gx) * (p.x - shell_gx) + p.z * p.z) - shell_rbase * 0.90f)
-        : r;
-    float ao = has_shell ? 0.62f * ss_peak(occ_dist, 0.13f) : 0.26f * ss_peak(occ_dist, 0.52f);
-
-    float base_lum = (0.014f + 0.024f * ss_peak(r, 0.92f)) * (1.0f - ao) * (1.0f - 0.12f * grid);
-    V3 floor_rgb = v3(base_lum * 0.88f, base_lum * 0.98f, base_lum * 1.08f);
-
-    /* Focused photon caustics with subtle chromatic edge dispersion */
-    float c_r = ss_fmin(2.8f, ss_sample_caustic(p.x + 0.012f, p.z));
-    float c_b = ss_fmin(2.8f, ss_sample_caustic(p.x - 0.012f, p.z));
-    V3 caust_col = v3(
-        c_r * (0.30f + 0.70f * pal0.x),
-        flux * (0.34f + 0.66f * pal0.y),
-        c_b * (0.38f + 0.62f * (pal0.z * 0.75f + pal2.z * 0.25f))
-    );
-    return v3_mul(v3_add(floor_rgb, v3_mul(caust_col, 0.22f)), vig);
+/* Thin-film interference weights per wavelength for a film of `waves` optical thickness (in
+ * 550 nm waves at normal incidence); the optical path shortens with the viewing-angle cosine. */
+static inline V3 ss_thin_film(float cos_v, float waves) {
+    float opd = waves * (0.42f + 0.58f * cos_v);
+    return v3(0.5f + 0.5f * ss_sin_turns(opd * 0.846f + 0.25f),
+              0.5f + 0.5f * ss_sin_turns(opd + 0.25f),
+              0.5f + 0.5f * ss_sin_turns(opd * 1.222f + 0.25f));
 }
 
-/* ── Ray-AABB & 12^3 N3a Brick-Accelerated Smooth Isosurface Raymarcher ──── */
+static inline V3 ss_film_tint(V3 c, float cos_v, float waves, float strength) {
+    if (strength <= 0.004f) return c;
+    V3 f = ss_thin_film(cos_v, waves);
+    return v3(c.x * ss_mix(1.0f, 2.0f * f.x, strength), c.y * ss_mix(1.0f, 2.0f * f.y, strength),
+              c.z * ss_mix(1.0f, 2.0f * f.z, strength));
+}
+
+/* ── Dark Satin Studio Plinth (y = 0) fading into #000000 ────────────────── */
+
+#define SS_FLOOR_R 1.95f
+#define SS_KEY_SHADOW 0.85f       /* share of the plinth pool carried by the key light */
+#define SS_CAUSTIC_EXPOSURE 3.2f  /* transmitted key light measured against the same pool */
+
+static inline float ss_floor_key(float r) { return 0.014f + 0.024f * ss_peak(r, 0.92f); }
+
+/* Contact occlusion: tight around a seated vessel base, a soft pool under hovering matter */
+static inline float ss_floor_ao(float r) {
+    const SsVessel *v = &g_scene.ves;
+    if (v->on) {
+        if (!v->seated) return 0.0f;
+        float d = r - v->rb;
+        return d <= 0.0f ? 0.46f : 0.46f * ss_peak(d, 0.055f);
+    }
+    return 0.26f * ss_peak(r, 0.52f);
+}
+
+/* Plinth radiance at world point (px, 0, pz) inside the disc, before the radial vignette */
+static V3 ss_plinth_radiance(float px, float pz, float r) {
+    float key = ss_floor_key(r);
+    float gx = ss_abs(ss_frac(px * 5.0f + 0.5f) - 0.5f);
+    float gz = ss_abs(ss_frac(pz * 5.0f + 0.5f) - 0.5f);
+    float grid = ss_fmax(ss_peak(gx, 0.012f), ss_peak(gz, 0.012f));
+    float lit = key * (1.0f - ss_floor_ao(r)) * (1.0f - 0.12f * grid);
+    if (!g_scene.has_detail) return v3(lit * 0.88f, lit * 0.98f, lit * 1.08f);
+    SsMapTexel c = ss_sample_caustic(px, pz);
+    lit *= 1.0f - SS_KEY_SHADOW * ss_sat(c.s);
+    /* focus contrast about the direct level: c -> c (1 + (gain - 1)(c - 1) / (c + 1)) */
+    const float gm1 = g_scene.caust_gain - 1.0f;
+    const float e = key * SS_CAUSTIC_EXPOSURE;
+    float cr = c.r, cg = c.g, cb = c.b;
+    if (gm1 != 0.0f) {
+        cr *= 1.0f + gm1 * (cr - 1.0f) / (cr + 1.0f);
+        cg *= 1.0f + gm1 * (cg - 1.0f) / (cg + 1.0f);
+        cb *= 1.0f + gm1 * (cb - 1.0f) / (cb + 1.0f);
+    }
+    return v3(lit * 0.88f + e * cr, lit * 0.98f + e * cg, lit * 1.08f + e * cb);
+}
+
+/* Satin reflection of a seated vessel in the plinth at (px, 0, pz): the mirrored view ray against
+ * the outer wall, fading with the reflected height. D is the view direction (any length). Returns
+ * radiance before the radial vignette. */
+static V3 ss_plinth_sheen(float px, float pz, float r2, V3 D) {
+    const SsVessel *v = &g_scene.ves;
+    const float dx = D.x, dy = -D.y, dz = D.z;
+    const float A = dx * dx + dz * dz - v->k * v->k * dy * dy;
+    const float B = 2.0f * (px * dx + pz * dz - v->k * v->rb * dy);
+    const float C = r2 - v->rb * v->rb;
+    const float disc = B * B - 4.0f * A * C;
+    if (!(disc > 0.0f && A > 1e-6f)) return v3(0.0f, 0.0f, 0.0f);
+    const float tm = (-B - ss_sqrt(disc)) / (2.0f * A);
+    const float yq = tm * dy;
+    if (!(tm > 0.0f && yq < 0.60f && yq < v->y_to)) return v3(0.0f, 0.0f, 0.0f);
+    const float qx = px + dx * tm, qz = pz + dz * tm;
+    const float iq = 1.0f / (ss_sqrt(qx * qx + qz * qz) + 1e-9f);
+    const V3 n = v3(qx * iq * v->ca, -v->sa, qz * iq * v->ca);
+    const V3 rd = v3_norm(v3(dx, dy, dz));
+    const float fg = ss_fresnel_dielectric(ss_sat(-v3_dot(rd, n)), SS_N_GLASS);
+    const V3 e = ss_studio_environment(v3_mirror(rd, n), 0.42f, 1.0f);
+    const float om = 1.0f - ss_sat(rd.y);
+    const float fade = ss_ramp(0.60f, 0.0f, yq) * (0.025f + 0.26f * om * om * om * om * om);
+    return v3((e.x * fg + 0.008f) * fade, (e.y * fg + 0.011f) * fade, (e.z * fg + 0.014f) * fade);
+}
+
+/* Plinth seen along a ray; *on_plinth reports whether the ray meets the lit disc */
+static V3 ss_studio_floor(V3 eye, V3 ray, int *on_plinth) {
+    *on_plinth = 0;
+    if (ray.y >= -1e-4f) return v3(0.0f, 0.0f, 0.0f);
+    float t = -eye.y / ray.y;
+    if (!(t > 0.0f && t < 18.0f)) return v3(0.0f, 0.0f, 0.0f);
+    float px = eye.x + ray.x * t, pz = eye.z + ray.z * t;
+    float r2 = px * px + pz * pz;
+    if (r2 >= SS_FLOOR_R * SS_FLOOR_R) return v3(0.0f, 0.0f, 0.0f);
+    *on_plinth = 1;
+    float r = ss_sqrt(r2);
+    V3 col = ss_plinth_radiance(px, pz, r);
+
+    const SsVessel *v = &g_scene.ves;
+    if (v->on && v->seated && r2 > v->rb * v->rb) col = v3_add(col, ss_plinth_sheen(px, pz, r2, ray));
+    return v3_mul(col, ss_ramp(1.95f, 0.48f, r));
+}
+
+/* ── Ray-AABB & N3a Brick-Accelerated Smooth Isosurface Raymarcher ───────── */
 
 static inline int ss_ray_aabb(V3 eye, V3 ray, V3 bmin, V3 bmax, float *t_near, float *t_far) {
-    float t0 = 0.05f, t1 = 18.0f;
+    float t0 = 0.0f, t1 = 18.0f;
     for (int a = 0; a < 3; ++a) {
         float o = (a == 0) ? eye.x : (a == 1) ? eye.y : eye.z;
         float d = (a == 0) ? ray.x : (a == 1) ? ray.y : ray.z;
@@ -666,10 +613,12 @@ static inline int ss_ray_aabb(V3 eye, V3 ray, V3 bmin, V3 bmax, float *t_near, f
     return 1;
 }
 
-static int ss_trace_isosurface(V3 eye, V3 ray, float *out_t, V3 *out_pos, float *out_thickness) {
+static int ss_trace_isosurface(V3 eye, V3 ray, float t_max, float *out_t, V3 *out_pos, float *out_thickness) {
     if (!g_scene.has_volume) return 0;
     float t0, t1;
     if (!ss_ray_aabb(eye, ray, g_scene.bmin, g_scene.bmax, &t0, &t1)) return 0;
+    if (t1 > t_max) t1 = t_max;
+    if (t0 >= t1) return 0;
 
     const float iso = g_scene.iso_level;
     const float fine_step = ss_fmin(g_scene.bsize.x, ss_fmin(g_scene.bsize.y, g_scene.bsize.z)) / (float)(SS_OPT_VOL_N - 1) * 0.92f;
@@ -818,90 +767,1547 @@ static int ss_trace_wave_tank(V3 eye, V3 ray, V3 *out_pos, V3 *out_norm, float *
     return 0;
 }
 
-/* ── Analytical Thick-Walled Revolved Glass Shell with Wet-Contact Meniscus ─ */
+/* ── Revolved Glass Vessel: five analytic meridional pieces ──────────────── */
+
+enum { SS_PC_OUTER = 1, SS_PC_INNER = 2, SS_PC_BASE = 3, SS_PC_FLOOR = 4, SS_PC_RIM = 5 };
+
+/* Candidate piece sets: every piece, or only the pieces that bound the cavity (a ray inside the
+ * cavity meets the inner wall, the inner floor or the rim before anything else). */
+#define SS_M_ALL 0x3eu
+#define SS_M_CAVITY ((1u << SS_PC_INNER) | (1u << SS_PC_FLOOR) | (1u << SS_PC_RIM))
 
 typedef struct {
-    int hit_near, hit_far;
-    float t_near, t_far;
-    V3 pos_near, norm_near;
-    V3 pos_far, norm_far;
-    float rim_band;
-    float base_band;
-} SsGlassShellHit;
+    float t;
+    V3 n;        /* unit outward normal of the glass solid, vessel frame */
+    int piece;
+} SsVHit;
 
-static void ss_trace_glass_shell(V3 eye, V3 ray, SsGlassShellHit *out) {
-    __builtin_memset(out, 0, sizeof(*out));
-    if (g_uniforms[SS_U_SHELL_VISIBLE] < 0.5f) return;
+static inline V3 ss_to_local_pt(V3 p) {
+    const SsVessel *v = &g_scene.ves;
+    float x = p.x - v->gx, y = p.y - v->gy;
+    return v3(v->c * x - v->s * y, v->s * x + v->c * y, p.z);
+}
+static inline V3 ss_to_local_dir(V3 d) {
+    const SsVessel *v = &g_scene.ves;
+    return v3(v->c * d.x - v->s * d.y, v->s * d.x + v->c * d.y, d.z);
+}
+static inline V3 ss_to_world_dir(V3 d) {
+    const SsVessel *v = &g_scene.ves;
+    return v3(v->c * d.x + v->s * d.y, -v->s * d.x + v->c * d.y, d.z);
+}
+static inline V3 ss_to_world_pt(V3 p) {
+    V3 w = ss_to_world_dir(p);
+    return v3(w.x + g_scene.ves.gx, w.y + g_scene.ves.gy, w.z);
+}
 
-    float r_base = g_uniforms[SS_U_SHELL_RBASE];
-    float r_rim  = g_uniforms[SS_U_SHELL_RRIM];
-    float height = ss_fmax(0.10f, g_uniforms[SS_U_SHELL_HEIGHT]);
-    float base_h = g_uniforms[SS_U_SHELL_BASE];
-    float angle  = g_uniforms[SS_U_SHELL_ANGLE];
-    float lift_y = g_uniforms[SS_U_SHELL_LIFTY];
+static void ss_vessel_setup(void) {
+    SsVessel *v = &g_scene.ves;
+    __builtin_memset(v, 0, sizeof(*v));
+    if (g_scene.mode != 1 || g_uniforms[SS_U_SHELL_VISIBLE] < 0.5f) return;
 
+    float rb = g_uniforms[SS_U_SHELL_RBASE], rr = g_uniforms[SS_U_SHELL_RRIM];
+    float h = g_uniforms[SS_U_SHELL_HEIGHT];
+    float wall = g_uniforms[SS_U_SHELL_WALL], base = g_uniforms[SS_U_SHELL_BASE];
+    if (!(rb > 0.05f)) rb = 0.05f;
+    if (!(rr > 0.05f)) rr = 0.05f;
+    if (!(h > 0.10f)) h = 0.10f;
+    if (rb > 4.0f) rb = 4.0f;
+    if (rr > 4.0f) rr = 4.0f;
+    if (h > 6.0f) h = 6.0f;
+    const float rmin = rb < rr ? rb : rr;
+    if (!(wall > 0.006f)) wall = 0.006f;
+    if (wall > 0.45f * rmin) wall = 0.45f * rmin;
+    if (!(base > 0.004f)) base = 0.004f;
+    if (base > 0.60f * h) base = 0.60f * h;
+
+    float angle = g_uniforms[SS_U_SHELL_ANGLE], lift = g_uniforms[SS_U_SHELL_LIFTY];
+    if (!(angle > -3.2f && angle < 3.2f)) angle = 0.0f;       /* also rejects non-finite input */
+    if (!(lift > -4.0f && lift < 4.0f)) lift = 0.0f;
     float c = ss_cos(angle), s = ss_sin(angle);
-    float gx = r_base - c * r_base;
-    float gy = ss_fmax(0.0f, s * r_base + lift_y);
+    const float il = 1.0f / ss_sqrt(c * c + s * s);
+    v->c = c * il;
+    v->s = s * il;
+    v->gx = rb - v->c * rb;
+    v->gy = ss_fmax(0.0f, v->s * rb + lift);
+    v->rb = rb;
+    v->k = (rr - rb) / h;
+    v->wall = wall;
+    v->base = base;
+    v->h = h;
+    const float iw = 1.0f / ss_sqrt(1.0f + v->k * v->k);
+    v->ca = iw;
+    v->sa = v->k * iw;
+    v->rho = 0.5f * wall * v->ca;
+    v->rc = rr - 0.5f * wall;
+    v->y_to = h - v->rho * v->sa;
+    v->y_ti = h + v->rho * v->sa;
+    v->r_if = rb + v->k * base - wall;
+    v->rmax = ss_fmax(rb, v->rc + v->rho) + 0.002f;
+    v->ytop = h + v->rho;
+    v->seated = (ss_abs(angle) < 1e-4f && v->gy < 1e-4f) ? 1 : 0;
+    v->on = 1;
 
-    V3 o = v3(eye.x - gx, eye.y - gy, eye.z);
-    V3 lo = v3(c * o.x - s * o.y, s * o.x + c * o.y, o.z);
-    V3 ld = v3(c * ray.x - s * ray.y, s * ray.x + c * ray.y, ray.z);
-
-    float slope = (r_rim - r_base) / height;
-    float r0 = r_base + slope * lo.y;
-    float kA = ld.x * ld.x + ld.z * ld.z - slope * slope * ld.y * ld.y;
-    float kB = 2.0f * (lo.x * ld.x + lo.z * ld.z - slope * r0 * ld.y);
-    float kC = lo.x * lo.x + lo.z * lo.z - r0 * r0;
-    float disc = kB * kB - 4.0f * kA * kC;
-
-    if (disc > 0.0f && ss_abs(kA) > 1e-7f) {
-        float sq = ss_sqrt(disc);
-        float t1 = (-kB - sq) / (2.0f * kA);
-        float t2 = (-kB + sq) / (2.0f * kA);
-        if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
-
-        if (t1 > 0.08f) {
-            float y1 = lo.y + ld.y * t1;
-            if (y1 >= -0.006f && y1 <= height + 0.014f) {
-                float x1 = lo.x + ld.x * t1, z1 = lo.z + ld.z * t1;
-                float rl = ss_sqrt(x1 * x1 + z1 * z1) + 1e-6f;
-                V3 ln = v3_norm(v3(x1 / rl, -slope, z1 / rl));
-                out->hit_near = 1;
-                out->t_near = t1;
-                out->pos_near = v3_add(eye, v3_mul(ray, t1));
-                out->norm_near = v3(c * ln.x + s * ln.y, -s * ln.x + c * ln.y, ln.z);
-                out->rim_band = ss_peak(y1 - height, 0.013f);
-                out->base_band = ss_peak(y1 - base_h * 0.65f, 0.020f);
-            }
-        }
-        if (t2 > 0.08f) {
-            float y2 = lo.y + ld.y * t2;
-            if (y2 >= 0.0f && y2 <= height + 0.010f) {
-                float x2 = lo.x + ld.x * t2, z2 = lo.z + ld.z * t2;
-                float rl = ss_sqrt(x2 * x2 + z2 * z2) + 1e-6f;
-                V3 ln = v3_norm(v3(-x2 / rl, slope, -z2 / rl));
-                out->hit_far = 1;
-                out->t_far = t2;
-                out->pos_far = v3_add(eye, v3_mul(ray, t2));
-                out->norm_far = v3(c * ln.x + s * ln.y, -s * ln.x + c * ln.y, ln.z);
-            }
-        }
+    v->bx0 = 1e9f; v->bx1 = -1e9f; v->by1 = -1e9f; v->bz0 = -v->rmax; v->bz1 = v->rmax;
+    for (int k = 0; k < 4; ++k) {
+        V3 w = ss_to_world_pt(v3((k & 1) ? v->rmax : -v->rmax, (k & 2) ? v->ytop : 0.0f, 0.0f));
+        if (w.x < v->bx0) v->bx0 = w.x;
+        if (w.x > v->bx1) v->bx1 = w.x;
+        if (w.y > v->by1) v->by1 = w.y;
     }
 }
 
-/* ── Mode 0: Photorealistic Sovereign Crystalline Stillness Raytracer ────── */
+static inline float ss_seg_dist2(float px, float py, float ax, float ay, float bx, float by) {
+    float vx = bx - ax, vy = by - ay, wx = px - ax, wy = py - ay;
+    float t = ss_sat((wx * vx + wy * vy) / (vx * vx + vy * vy + 1e-20f));
+    float dx = wx - t * vx, dy = wy - t * vy;
+    return dx * dx + dy * dy;
+}
 
-static V3 ss_shade_stillness_ray(V3 eye, V3 ray) {
-    V3 pal0 = v3(g_uniforms[SS_U_PAL0_R], g_uniforms[SS_U_PAL0_G], g_uniforms[SS_U_PAL0_B]);
-    V3 pal1 = v3(g_uniforms[SS_U_PAL1_R], g_uniforms[SS_U_PAL1_G], g_uniforms[SS_U_PAL1_B]);
-    V3 pal2 = v3(g_uniforms[SS_U_PAL2_R], g_uniforms[SS_U_PAL2_G], g_uniforms[SS_U_PAL2_B]);
-    if (pal0.x + pal0.y + pal0.z < 0.05f) {
-        pal0 = v3(0.78f, 0.90f, 1.0f);
-        pal1 = v3(0.97f, 0.96f, 0.93f);
-        pal2 = v3(0.45f, 0.78f, 0.98f);
+/* Exact signed distance to the glass solid in the meridional half-plane (r >= 0, y): negative
+ * inside the glass. The audit probes measure every analytic hit against this zero set. */
+static float ss_vessel_sdf(const SsVessel *v, float r, float y) {
+    const float tox = v->rc + v->rho * v->ca, tix = v->rc - v->rho * v->ca;
+    float d2 = ss_seg_dist2(r, y, 0.0f, 0.0f, v->rb, 0.0f);
+    d2 = ss_fmin(d2, ss_seg_dist2(r, y, v->rb, 0.0f, tox, v->y_to));
+    d2 = ss_fmin(d2, ss_seg_dist2(r, y, tix, v->y_ti, v->r_if, v->base));
+    d2 = ss_fmin(d2, ss_seg_dist2(r, y, v->r_if, v->base, 0.0f, v->base));
+    const float qx = r - v->rc, qy = y - v->h;
+    const float along = qx * v->sa + qy * v->ca;
+    const float ql = ss_sqrt(qx * qx + qy * qy);
+    if (along >= 0.0f) {
+        float dr = ql - v->rho;
+        d2 = ss_fmin(d2, dr * dr);
+    }
+    const float dist = ss_sqrt(d2);
+    const float perp = (r - v->rb) * v->ca - y * v->sa;   /* 0 on the outer wall line */
+    int inside;
+    if (along >= 0.0f) inside = ql < v->rho;
+    else if (y < 0.0f) inside = 0;
+    else if (y <= v->base) inside = perp < 0.0f;
+    else inside = (perp < 0.0f && perp > -2.0f * v->rho);
+    return inside ? -dist : dist;
+}
+
+/* Nearest crossing of the glass boundary along o + t d for t > tmin (vessel frame, unit d),
+ * among the pieces named by `mask`. Walls, base and floor are closed-form (stable quadratic /
+ * linear roots); the rim torus is reached by marching its exact distance inside the thin slab
+ * that bounds it. */
+static int ss_vessel_hit(const SsVessel *v, V3 o, V3 d, float tmin, unsigned mask, SsVHit *out) {
+    float best = 1e30f;
+    int piece = 0;
+    const float dd = d.x * d.x + d.z * d.z;
+    const float od = o.x * d.x + o.z * d.z;
+    const float oo = o.x * o.x + o.z * o.z;
+    {
+        /* every piece lies inside the bounding cylinder r <= rmax: rays that miss it miss the glass */
+        const float c = oo - v->rmax * v->rmax;
+        if (c > 0.0f && (od >= 0.0f || od * od < dd * c)) return 0;
+    }
+    const float A = dd - v->k * v->k * d.y * d.y;
+
+    for (int pass = 0; pass < 2; ++pass) {
+        if (!(mask & (1u << (pass == 0 ? SS_PC_OUTER : SS_PC_INNER)))) continue;
+        const float r0 = pass == 0 ? v->rb : v->rb - v->wall;
+        const float ylo = (pass == 0 ? 0.0f : v->base) - 1e-6f;
+        const float yhi = (pass == 0 ? v->y_to : v->y_ti) + 1e-6f;
+        const float rr = r0 + v->k * o.y;
+        const float B = 2.0f * (od - v->k * rr * d.y);
+        const float C = oo - rr * rr;
+        float t0, t1;
+        if (ss_abs(A) < 1e-9f) {
+            if (ss_abs(B) < 1e-12f) continue;
+            t0 = t1 = -C / B;
+        } else {
+            float disc = B * B - 4.0f * A * C;
+            if (disc < 0.0f) continue;
+            float sq = ss_sqrt(disc);
+            float q = -0.5f * (B + (B >= 0.0f ? sq : -sq));
+            t0 = q / A;
+            t1 = ss_abs(q) > 1e-20f ? C / q : t0;
+        }
+        for (int rt = 0; rt < 2; ++rt) {
+            float t = rt == 0 ? t0 : t1;
+            if (t > tmin && t < best) {
+                float y = o.y + t * d.y;
+                if (y >= ylo && y <= yhi && r0 + v->k * y > 0.0f) {
+                    best = t;
+                    piece = pass == 0 ? SS_PC_OUTER : SS_PC_INNER;
+                }
+            }
+        }
     }
 
+    if (ss_abs(d.y) > 1e-9f) {
+        const float inv = 1.0f / d.y;
+        float t = -o.y * inv;
+        if ((mask & (1u << SS_PC_BASE)) && t > tmin && t < best && oo + t * (2.0f * od + t * dd) <= v->rb * v->rb) {
+            best = t;
+            piece = SS_PC_BASE;
+        }
+        t = (v->base - o.y) * inv;
+        if (t > tmin && t < best && oo + t * (2.0f * od + t * dd) <= v->r_if * v->r_if) {
+            best = t;
+            piece = SS_PC_FLOOR;
+        }
+    }
+
+    V3 rim_n = v3(0.0f, 1.0f, 0.0f);
+    if (mask & (1u << SS_PC_RIM)) {
+        const float ylo = v->h - v->rho - 1e-5f, yhi = v->h + v->rho + 1e-5f;
+        float ta = tmin, tb = best < 1e29f ? best : tmin + 8.0f;
+        int ok = 1;
+        if (ss_abs(d.y) > 1e-9f) {
+            const float inv = 1.0f / d.y;
+            float s0 = (ylo - o.y) * inv, s1 = (yhi - o.y) * inv;
+            if (s0 > s1) { float tmp = s0; s0 = s1; s1 = tmp; }
+            if (s0 > ta) ta = s0;
+            if (s1 < tb) tb = s1;
+        } else if (o.y < ylo || o.y > yhi) {
+            ok = 0;
+        }
+        if (ok && ta < tb) {
+            const float r2a = oo + ta * (2.0f * od + ta * dd), r2b = oo + tb * (2.0f * od + tb * dd);
+            float rmax2 = r2a > r2b ? r2a : r2b, rmin2 = r2a < r2b ? r2a : r2b;
+            if (dd > 1e-12f) {
+                const float ts = -od / dd;
+                if (ts > ta && ts < tb) {
+                    const float r2s = oo + ts * (2.0f * od + ts * dd);
+                    if (r2s < rmin2) rmin2 = r2s;
+                }
+            }
+            const float lo = v->rc - v->rho - 1e-4f, hi = v->rc + v->rho + 1e-4f;
+            if (rmin2 <= hi * hi && rmax2 >= lo * lo) {
+                float t = ta;
+                for (int i = 0; i < 40 && t <= tb; ++i) {
+                    const float px = o.x + t * d.x, py = o.y + t * d.y, pz = o.z + t * d.z;
+                    const float r = ss_sqrt(px * px + pz * pz);
+                    const float qx = r - v->rc, qy = py - v->h;
+                    const float ql = ss_sqrt(qx * qx + qy * qy);
+                    const float ad = ss_abs(ql - v->rho);
+                    if (ad < 3e-6f) {
+                        if (qx * v->sa + qy * v->ca >= -1e-5f && t > tmin) {
+                            const float ir = 1.0f / (r + 1e-12f), iq = 1.0f / (ql + 1e-12f);
+                            rim_n = v3(qx * iq * px * ir, qy * iq, qx * iq * pz * ir);
+                            best = t;
+                            piece = SS_PC_RIM;
+                            break;
+                        }
+                        t += 2e-4f;     /* the buried half of the tube lies inside the wall: keep marching */
+                        continue;
+                    }
+                    t += ad;
+                }
+            }
+        }
+    }
+
+    if (!piece) return 0;
+    out->t = best;
+    out->piece = piece;
+    if (piece == SS_PC_BASE) out->n = v3(0.0f, -1.0f, 0.0f);
+    else if (piece == SS_PC_FLOOR) out->n = v3(0.0f, 1.0f, 0.0f);
+    else if (piece == SS_PC_RIM) out->n = rim_n;
+    else {
+        const float px = o.x + best * d.x, pz = o.z + best * d.z;
+        const float ir = 1.0f / (ss_sqrt(px * px + pz * pz) + 1e-12f);
+        out->n = piece == SS_PC_OUTER ? v3(px * ir * v->ca, -v->sa, pz * ir * v->ca)
+                                      : v3(-px * ir * v->ca, v->sa, -pz * ir * v->ca);
+    }
+    return 1;
+}
+
+/* ── Contained Liquid: free surface h(x, z), wet wall contact, capillary meniscus ── */
+
+#define SS_MENISCUS_RISE 0.020f
+#define SS_MENISCUS_LEN  0.016f
+
+static inline float ss_lattice_bilinear(const float *lat, float x, float z) {
+    const int N = SS_SURF_N;
+    float gu = (x - g_scene.surf_x0) * g_scene.surf_inv, gv = (z - g_scene.surf_z0) * g_scene.surf_inv;
+    const float top = (float)(N - 1) - 1e-3f;
+    gu = gu < 0.0f ? 0.0f : (gu > top ? top : gu);
+    gv = gv < 0.0f ? 0.0f : (gv > top ? top : gv);
+    int ix = (int)gu, iz = (int)gv;
+    float fu = gu - (float)ix, fv = gv - (float)iz;
+    const float *p = lat + iz * N + ix;
+    return ss_mix(ss_mix(p[0], p[1], fu), ss_mix(p[N], p[N + 1], fu), fv);
+}
+
+/* Capillary rise against the inner wall, windowed to reach zero value and zero slope six decay
+ * lengths from the glass. out[0..1] = outward radial unit direction in world (x, z),
+ * out[2] = surface slope along it. */
+static inline float ss_meniscus(float x, float y, float z, float out[3]) {
+    const SsVessel *v = &g_scene.ves;
+    const V3 lp = ss_to_local_pt(v3(x, y, z));
+    const float rin = v->rb + v->k * lp.y - v->wall;
+    const float r2 = lp.x * lp.x + lp.z * lp.z;
+    const float rq = rin - 6.0f * SS_MENISCUS_LEN;
+    out[0] = 0.0f; out[1] = 0.0f; out[2] = 0.0f;
+    if (rq > 0.0f && r2 < rq * rq) return 0.0f;      /* open water: no capillary rise */
+    const float r = ss_sqrt(r2);
+    float u = (rin - r) * (1.0f / SS_MENISCUS_LEN);
+    if (u >= 6.0f) return 0.0f;
+    if (u < 0.0f) u = 0.0f;
+    const float e = ss_exp_minus(u);
+    const float win = 1.0f - u * (1.0f / 6.0f);
+    const float ir = 1.0f / (r + 1e-9f);
+    out[0] = v->c * lp.x * ir;
+    out[1] = lp.z * ir;
+    out[2] = (SS_MENISCUS_RISE / SS_MENISCUS_LEN) * e * win * (win + (1.0f / 3.0f));
+    return SS_MENISCUS_RISE * e * win * win;
+}
+
+/* Free-surface height at world (x, z): lattice level plus the meniscus */
+static inline float ss_surf_height(float x, float z) {
+    float h = ss_lattice_bilinear(g_surf_h, x, z);
+    float m[3];
+    return h + ss_meniscus(x, h, z, m);
+}
+
+/* Upward unit normal of the free surface at world point p: C^1 slope of the cubic B-spline
+ * through the lattice, the meniscus slope, and three capillary micro-wave octaves, each faded by
+ * its own footprint filter (fp = world-space pixel footprint; 0 keeps every octave). */
+static V3 ss_surf_normal(V3 p, float fp) {
+    const int N = SS_SURF_N;
+    float gu = (p.x - g_scene.surf_x0) * g_scene.surf_inv, gv = (p.z - g_scene.surf_z0) * g_scene.surf_inv;
+    const float top = (float)(N - 2) - 1e-3f;
+    gu = gu < 1.0f ? 1.0f : (gu > top ? top : gu);
+    gv = gv < 1.0f ? 1.0f : (gv > top ? top : gv);
+    int ix = (int)gu, iz = (int)gv;
+    float wx[4], wz[4], dx[4], dz[4];
+    ss_bspline_w(gu - (float)ix, wx, dx);
+    ss_bspline_w(gv - (float)iz, wz, dz);
+    float hx = 0.0f, hz = 0.0f;
+    for (int b = 0; b < 4; ++b) {
+        const float *row = g_surf_h + (iz - 1 + b) * N + (ix - 1);
+        hx += (row[0] * dx[0] + row[1] * dx[1] + row[2] * dx[2] + row[3] * dx[3]) * wz[b];
+        hz += (row[0] * wx[0] + row[1] * wx[1] + row[2] * wx[2] + row[3] * wx[3]) * dz[b];
+    }
+    hx *= g_scene.surf_inv;
+    hz *= g_scene.surf_inv;
+
+    float m[3];
+    ss_meniscus(p.x, p.y, p.z, m);
+    hx += m[0] * m[2];
+    hz += m[1] * m[2];
+
+    /* octave: wave vector (cycles per unit), rate (turns / s), relative amplitude, wavelength */
+    static const float oct[3][5] = {
+        { 11.0f, 7.0f, 0.48f, 1.00f, 0.0767f },
+        { -9.0f, 17.0f, 0.63f, 0.55f, 0.0520f },
+        { 23.0f, -19.0f, 0.86f, 0.30f, 0.0335f },
+    };
+    const float agit = ss_lattice_bilinear(g_surf_agit, p.x, p.z);
+    const float amp = (0.010f + 0.030f * ss_sat(agit * 0.4f)) * ss_sat(g_uniforms[SS_U_COHERENCE]);
+    const float t = g_uniforms[SS_U_TIME];
+    for (int i = 0; i < 3; ++i) {
+        const float keep = 1.0f - ss_ramp(0.30f * oct[i][4], 0.70f * oct[i][4], fp);
+        if (keep <= 0.0f) continue;
+        const float sl = amp * oct[i][3] * keep * ss_sin_turns(p.x * oct[i][0] + p.z * oct[i][1] - oct[i][2] * t);
+        hx += sl * oct[i][0] * oct[i][4];
+        hz += sl * oct[i][1] * oct[i][4];
+    }
+    return v3_norm(v3(-hx, 1.0f, -hz));
+}
+
+/* First crossing of the free surface along world ray o + t d inside (0, t_end], where the sign
+ * of y - h(x, z) differs at the two ends: regula falsi with a bisection guard. */
+static int ss_surf_cross(V3 o, V3 d, float t_end, float *t_hit) {
+    float a = 0.0f, b = t_end;
+    if (d.y < -1e-4f) {
+        /* a ray descending from above starts its bracket just over the highest surface point */
+        const float ts = (g_scene.surf_top - o.y) / d.y;
+        if (ts > 0.0f && ts < b) a = ts;
+    }
+    float fa = (o.y + a * d.y) - ss_surf_height(o.x + a * d.x, o.z + a * d.z);
+    float fb = (o.y + b * d.y) - ss_surf_height(o.x + b * d.x, o.z + b * d.z);
+    if ((fa > 0.0f) == (fb > 0.0f)) return 0;
+    float m = b;
+    for (int i = 0; i < 4; ++i) {
+        float w = fa / (fa - fb);
+        w = w < 0.02f ? 0.02f : (w > 0.98f ? 0.98f : w);
+        m = a + (b - a) * w;
+        const float fm = (o.y + m * d.y) - ss_surf_height(o.x + m * d.x, o.z + m * d.z);
+        if (ss_abs(fm) < 4e-5f) break;
+        if ((fm > 0.0f) == (fa > 0.0f)) { a = m; fa = fm; } else { b = m; fb = fm; }
+    }
+    *t_hit = m;
+    return 1;
+}
+
+/* Beer-Lambert extinction plus single scattering of the key light along `len` of liquid whose
+ * midpoint sits at world height y_mid: in-scatter albedo s / (s + a) per wavelength. */
+static inline void ss_liquid_segment(V3 *T, V3 *L, float len, float y_mid) {
+    const float s = g_scene.sig_s;
+    float depth = g_scene.surf_level - y_mid;
+    if (depth < 0.0f) depth = 0.0f;
+    const V3 a = g_scene.sig_a, tint = g_scene.pal0;
+    const float em = g_uniforms[SS_U_EMISSIVE] > 0.0f ? ss_sat(g_uniforms[SS_U_EMISSIVE]) : 0.0f;
+    float st = a.x + s, tr = ss_exp_minus(st * len);
+    L->x += T->x * (1.0f - tr) * tint.x * ((s / st) * 0.55f * ss_exp_minus(st * depth * 0.7f) + em * 0.9f);
+    T->x *= tr;
+    st = a.y + s; tr = ss_exp_minus(st * len);
+    L->y += T->y * (1.0f - tr) * tint.y * ((s / st) * 0.55f * ss_exp_minus(st * depth * 0.7f) + em * 0.9f);
+    T->y *= tr;
+    st = a.z + s; tr = ss_exp_minus(st * len);
+    L->z += T->z * (1.0f - tr) * tint.z * ((s / st) * 0.55f * ss_exp_minus(st * depth * 0.7f) + em * 0.9f);
+    T->z *= tr;
+}
+
+/* ── Free Matter: wave tank (law 2) or the smooth isosurface of the density volume ── */
+
+static V3 ss_shade_matter(V3 eye, V3 ray, float pixel_footprint, float t_max, int *hit) {
+    *hit = 0;
+    float t_matter = 1e6f, thickness = 0.25f;
+    V3 hit_p = v3(0.0f, 0.0f, 0.0f), hit_n = v3(0.0f, 1.0f, 0.0f);
+    int is_tank_side = 0, hm;
+    if (g_scene.law == 2) {
+        hm = ss_trace_wave_tank(eye, ray, &hit_p, &hit_n, &t_matter, &is_tank_side);
+        thickness = ss_fmax(0.05f, hit_p.y * 1.15f);
+    } else {
+        hm = ss_trace_isosurface(eye, ray, t_max, &t_matter, &hit_p, &thickness);
+        if (hm) hit_n = ss_sample_vol_normal(hit_p);
+    }
+    if (!hm || t_matter >= t_max) return v3(0.0f, 0.0f, 0.0f);
+    *hit = 1;
+
+    const V3 pal0 = g_scene.pal0, pal1 = g_scene.pal1;
+    const float ior = g_scene.n_liq;
+    const float metallic = ss_sat(g_uniforms[SS_U_METALLIC]);
+    const float emissive = ss_sat(g_uniforms[SS_U_EMISSIVE]);
+    const float coh = ss_sat(g_uniforms[SS_U_COHERENCE]);
+    const float t = g_uniforms[SS_U_TIME];
+    const float spd = g_scene.law == 2 ? 0.35f : ss_sample_vol_spd(hit_p) / ss_fmax(0.2f, ss_sample_vol_rho(hit_p));
+
+    /* Footprint-filtered capillary micro-wave closure: three octaves, each with its own filter */
+    const float fp = pixel_footprint * t_matter;
+    if (!is_tank_side && metallic < 0.7f) {
+        const float cap = (0.012f + 0.032f * ss_sat(spd * 0.4f)) * coh;
+        float ax = 0.0f, az = 0.0f;
+        float keep = 1.0f - ss_ramp(0.023f, 0.054f, fp);
+        if (keep > 0.0f) {
+            float a = keep * ss_sin_turns(hit_p.x * 11.0f + hit_p.z * 7.0f - 0.48f * t);
+            ax += a * 0.84f; az += a * 0.54f;
+        }
+        keep = 1.0f - ss_ramp(0.016f, 0.036f, fp);
+        if (keep > 0.0f) {
+            float b = 0.55f * keep * ss_sin_turns(hit_p.z * 17.0f - hit_p.x * 9.0f + 0.63f * t);
+            ax -= b * 0.47f; az += b * 0.88f;
+        }
+        keep = 1.0f - ss_ramp(0.010f, 0.023f, fp);
+        if (keep > 0.0f) {
+            float c = 0.30f * keep * ss_sin_turns(hit_p.x * 23.0f - hit_p.z * 19.0f - 0.86f * t);
+            ax += c * 0.77f; az -= c * 0.64f;
+        }
+        hit_n = v3_norm(v3(hit_n.x + cap * ax, hit_n.y, hit_n.z + cap * az));
+    }
+    if (v3_dot(hit_n, ray) > 0.0f) hit_n = v3_mul(hit_n, -1.0f);
+
+    const float cos_v = ss_sat(-v3_dot(hit_n, ray));
+    const float F_diel = ss_fresnel_dielectric(cos_v, ior);
+    const float F = ss_mix(F_diel, 0.78f + 0.22f * F_diel, metallic);
+
+    const float rough = ss_sat(g_uniforms[SS_U_ROUGHNESS] + (1.0f - coh) * 0.16f);
+    V3 env = ss_studio_environment(v3_mirror(ray, hit_n), rough, 1.0f);
+    env = ss_film_tint(env, cos_v, 2.2f + 2.6f * (hit_p.y + 0.6f * hit_p.x), g_scene.irid);
+    /* Conductors tint their specular reflection by the base albedo */
+    V3 refl_col = v3(env.x * ss_mix(1.0f, pal0.x, metallic), env.y * ss_mix(1.0f, pal0.y, metallic),
+                     env.z * ss_mix(1.0f, pal0.z, metallic));
+
+    /* Refracted interior ray with Cauchy R / B spread for high-index media */
+    const float disp = g_uniforms[SS_U_DISPERSION] + (ior > 1.58f ? (ior - 1.58f) * 0.06f : 0.0f);
+    const V3 tr_g = v3_refract(ray, hit_n, 1.0f / ior);
+    const V3 exit_p = v3_add(hit_p, v3_mul(tr_g, thickness));
+    int on;
+    V3 behind = ss_studio_floor(exit_p, tr_g, &on);
+    if (tr_g.y > -0.02f) behind = v3_add(behind, v3_mul(ss_studio_environment(tr_g, rough + 0.08f, 1.0f), 0.38f));
+    if (disp > 0.002f && metallic < 0.3f) {
+        V3 br = ss_studio_floor(exit_p, v3_refract(ray, hit_n, 1.0f / ss_fmax(1.05f, ior - disp)), &on);
+        V3 bb = ss_studio_floor(exit_p, v3_refract(ray, hit_n, 1.0f / (ior + disp)), &on);
+        behind = v3(br.x, behind.y, bb.z);
+    }
+
+    /* Beer-Lambert extinction and single scattering with albedo s / (s + a) per wavelength */
+    V3 Tm = v3(1.0f, 1.0f, 1.0f), body = v3(0.0f, 0.0f, 0.0f);
+    {
+        const float s = g_scene.sig_s;
+        const V3 a = g_scene.sig_a;
+        float st = a.x + s, tr = ss_exp_minus(st * thickness);
+        body.x = (s / st) * (1.0f - tr) * 0.8f * pal0.x; Tm.x = tr;
+        st = a.y + s; tr = ss_exp_minus(st * thickness);
+        body.y = (s / st) * (1.0f - tr) * 0.8f * pal0.y; Tm.y = tr;
+        st = a.z + s; tr = ss_exp_minus(st * thickness);
+        body.z = (s / st) * (1.0f - tr) * 0.8f * pal0.z; Tm.z = tr;
+    }
+    body = v3(behind.x * Tm.x + body.x, behind.y * Tm.y + body.y, behind.z * Tm.z + body.z);
+    body = v3_mul(body, 1.0f - metallic * 0.92f);
+
+    V3 color = v3_mix(body, refl_col, F);
+    if (is_tank_side) {
+        /* Crisp waterline along the vertical tank pane */
+        float edge = ss_peak(hit_p.y - 0.34f, 0.008f);
+        color = v3_mix(color, v3(0.55f, 0.86f, 0.88f), edge * 0.62f);
+    } else {
+        /* Subsurface crest glow and controlled emissive radiance */
+        float crest = ss_sat(spd * 0.28f + (1.0f - cos_v) * 0.25f);
+        color = v3_add(color, v3_mul(pal0, (0.008f + 0.045f * crest) * (1.0f - metallic)));
+        if (emissive > 0.01f) {
+            float em = emissive * (0.45f + 0.75f * ss_sat(spd * 0.4f) + 0.35f * (1.0f - cos_v));
+            color = v3_add(color, v3_mul(v3_mix(pal0, pal1, 0.38f), em));
+        }
+    }
+    return color;
+}
+
+/* Radiance carried by a ray that has left the vessel into open air */
+static V3 ss_shade_exit(V3 o, V3 d, float fp) {
+    if (g_scene.has_volume || g_scene.law == 2) {
+        int hm;
+        V3 mc = ss_shade_matter(o, d, fp, 1e6f, &hm);
+        if (hm) return mc;
+    }
+    int on;
+    V3 c = ss_studio_floor(o, d, &on);
+    if (on || d.y < 0.0f) return c;            /* below the horizon beyond the plinth: the void */
+    return ss_studio_environment(d, 0.03f, 0.35f);
+}
+
+/* ── Interface Walk: air / soda-lime glass / interior medium, both ways ──────
+ * Follows the transmitted path through every interface it meets (outer wall, inner wall, free
+ * surface, floor, base, rim) with exact Snell refraction and unpolarized Fresnel weights; total
+ * internal reflection continues inside the medium. Camera mode adds the Fresnel-weighted studio
+ * reflection at each interface and the liquid's extinction / single scattering; photon mode
+ * carries flux only and reports where the path lands. */
+
+typedef struct {
+    V3 L, T;
+    V3 p, d;          /* photon: world exit point and direction */
+    V3 d_in, n_in;    /* photon: vessel-frame incoming direction and facing normal of the last refraction into air */
+    float n_from;     /* photon: index on the incoming side of that refraction (0 = none) */
+    int landed;       /* photon: 0 lost, 1 leaves downward through air, 2 lands through the seated base */
+} SsWalk;
+
+#define SS_WALK_EVENTS 10
+
+static void ss_walk(V3 o, V3 d, SsVHit h, int photon, float fp, SsWalk *w) {
+    const SsVessel *v = &g_scene.ves;
+    const int liq = g_scene.liquid_on;
+    const float n_liq = g_scene.n_liq;
+    const int metal = g_uniforms[SS_U_METALLIC] > 0.5f ? 1 : 0;
+    V3 T = v3(1.0f, 1.0f, 1.0f), L = v3(0.0f, 0.0f, 0.0f);
+    int in_glass = 0, in_liq = 0, have = 1;
+    w->landed = 0;
+    w->n_from = 0.0f;
+    w->L = L;
+    w->T = T;
+
+    for (int ev = 0; ev < SS_WALK_EVENTS; ++ev) {
+        /* A. free surface ahead of the next glass event (or on the way out through the mouth) */
+        if (liq && !in_glass) {
+            int need = 0;
+            float t_end = 0.0f;
+            if (have) {
+                if (v3_dot(d, h.n) < 0.0f && (h.piece == SS_PC_INNER || h.piece == SS_PC_FLOOR || h.piece == SS_PC_RIM)) {
+                    V3 hw = ss_to_world_pt(v3_add(o, v3_mul(d, h.t)));
+                    int wet = hw.y < ss_surf_height(hw.x, hw.z) ? 1 : 0;
+                    if (wet != in_liq) { need = 1; t_end = h.t; }
+                } else {
+                    in_liq = 0;
+                }
+            } else if (in_liq) {
+                need = 2;
+            }
+            if (need) {
+                const V3 ow = ss_to_world_pt(o), dw = ss_to_world_dir(d);
+                if (need == 2) t_end = dw.y > 1e-3f ? (v->by1 + 0.05f - ow.y) / dw.y : 3.0f;
+                float ts;
+                if (ss_surf_cross(ow, dw, t_end, &ts)) {
+                    const V3 sp = v3_add(ow, v3_mul(dw, ts));
+                    if (in_liq) ss_liquid_segment(&T, &L, ts, ow.y + 0.5f * ts * dw.y);
+                    V3 nf = ss_surf_normal(sp, fp * g_scene.cam_dist);
+                    if (in_liq) nf = v3_mul(nf, -1.0f);
+                    float cos_i = -v3_dot(dw, nf);
+                    if (cos_i < 0.0f) { nf = v3_mul(nf, -1.0f); cos_i = -cos_i; }
+                    if (!in_liq && metal) {
+                        /* liquid metal: an opaque mirror tinted by the base albedo */
+                        if (!photon) {
+                            V3 e = ss_studio_environment(v3_mirror(dw, nf), 0.12f, 1.0f);
+                            L = v3_add(L, v3(T.x * e.x * g_scene.pal0.x * 0.9f, T.y * e.y * g_scene.pal0.y * 0.9f, T.z * e.z * g_scene.pal0.z * 0.9f));
+                        }
+                        w->L = L;
+                        return;
+                    }
+                    const float n1 = in_liq ? n_liq : 1.0f, n2 = in_liq ? 1.0f : n_liq;
+                    const float eta = n1 / n2;
+                    const float k = 1.0f - eta * eta * (1.0f - cos_i * cos_i);
+                    V3 nd;
+                    if (k <= 1e-6f) {
+                        nd = v3_mirror(dw, nf);                 /* total internal reflection under the surface */
+                    } else {
+                        const float F = ss_fresnel_dielectric(cos_i, n2 / n1);
+                        if (!photon && !in_liq) {
+                            V3 e = ss_studio_environment(v3_mirror(dw, nf), 0.012f, 1.0f);
+                            e = ss_film_tint(e, cos_i, 2.4f + 6.0f * (sp.x - sp.z), g_scene.irid);
+                            L = v3_add(L, v3(T.x * e.x * F, T.y * e.y * F, T.z * e.z * F));
+                        }
+                        T = v3_mul(T, 1.0f - F);
+                        nd = v3_add(v3_mul(dw, eta), v3_mul(nf, eta * cos_i - ss_sqrt(k)));
+                        in_liq = !in_liq;
+                    }
+                    o = ss_to_local_pt(sp);
+                    d = v3_norm(ss_to_local_dir(nd));
+                    have = ss_vessel_hit(v, o, d, 1e-4f, SS_M_CAVITY, &h);
+                    continue;
+                }
+                in_liq = (need == 1) ? !in_liq : 0;        /* unresolved bracket: adopt the far-end medium */
+            }
+        }
+        if (!have) break;
+
+        /* B. glass boundary */
+        const V3 p = v3_add(o, v3_mul(d, h.t));
+        const int entering = v3_dot(d, h.n) < 0.0f;
+        const V3 n = entering ? h.n : v3_mul(h.n, -1.0f);
+        float n1, n2;
+        int wet = 0;
+        if (entering) {
+            if (in_liq) ss_liquid_segment(&T, &L, h.t, 0.5f * (ss_to_world_pt(o).y + ss_to_world_pt(p).y));
+            n1 = in_liq ? n_liq : 1.0f;
+            n2 = SS_N_GLASS;
+        } else {
+            /* soda-lime body absorption: the long paths (base, rim, light-piped wall) turn green-cyan */
+            T.x *= ss_exp_minus(0.90f * h.t);
+            T.y *= ss_exp_minus(0.22f * h.t);
+            T.z *= ss_exp_minus(0.40f * h.t);
+            if (h.piece == SS_PC_BASE && v->seated) {
+                /* optical contact with the plinth under the seated base */
+                const V3 pw = ss_to_world_pt(p);
+                if (photon) { w->landed = 2; w->p = pw; w->T = T; return; }
+                const float r = ss_sqrt(pw.x * pw.x + pw.z * pw.z);
+                if (r < SS_FLOOR_R) {
+                    V3 c = v3_mul(ss_plinth_radiance(pw.x, pw.z, r), ss_ramp(1.95f, 0.48f, r));
+                    L = v3_add(L, v3(T.x * c.x, T.y * c.y, T.z * c.z));
+                }
+                w->L = L;
+                return;
+            }
+            if (liq && (h.piece == SS_PC_INNER || h.piece == SS_PC_FLOOR)) {
+                const V3 pw = ss_to_world_pt(p);
+                wet = pw.y < ss_surf_height(pw.x, pw.z) ? 1 : 0;
+            }
+            if (wet && metal) {
+                if (!photon) {
+                    V3 e = ss_studio_environment(ss_to_world_dir(v3_mirror(d, n)), 0.03f, 1.0f);
+                    L = v3_add(L, v3(T.x * e.x * g_scene.pal0.x * 0.85f, T.y * e.y * g_scene.pal0.y * 0.85f, T.z * e.z * g_scene.pal0.z * 0.85f));
+                }
+                w->L = L;
+                return;
+            }
+            n1 = SS_N_GLASS;
+            n2 = wet ? n_liq : 1.0f;
+        }
+        const float cos_i = ss_fmax(0.0f, -v3_dot(d, n));
+        const float eta = n1 / n2;
+        const float k = 1.0f - eta * eta * (1.0f - cos_i * cos_i);
+        unsigned next = SS_M_ALL;
+        if (k <= 1e-6f) {
+            d = v3_mirror(d, n);                            /* total internal reflection */
+            if (entering) next = SS_M_CAVITY;               /* dense liquid against glass: back into the cavity */
+        } else {
+            const float F = ss_fresnel_dielectric(cos_i, n2 / n1);
+            if (!photon) {
+                const float tm = ss_fmax(T.x, ss_fmax(T.y, T.z));
+                if (F * tm > 0.004f) {
+                    /* air -> glass reflections leave into the studio; the other branches stay in the
+                     * vessel and reach the eye attenuated */
+                    const float kr = (entering && n1 == 1.0f) ? F : 0.55f * F;
+                    /* grazing reflections compress the studio panels below a pixel: widen their edges */
+                    const float gz = 1.0f - cos_i;
+                    V3 e = ss_studio_environment(ss_to_world_dir(v3_mirror(d, n)), 0.02f + 0.16f * gz * gz, 1.0f);
+                    L = v3_add(L, v3(T.x * e.x * kr, T.y * e.y * kr, T.z * e.z * kr));
+                }
+            }
+            T = v3_mul(T, 1.0f - F);
+            if (!entering && !wet) { w->d_in = d; w->n_in = n; w->n_from = n1; }
+            d = v3_norm(v3_add(v3_mul(d, eta), v3_mul(n, eta * cos_i - ss_sqrt(k))));
+            in_glass = entering;
+            if (!entering) {
+                in_liq = wet;
+                /* out through the convex outer hull: nothing ahead; into the cavity: its own pieces */
+                if (h.piece == SS_PC_OUTER || h.piece == SS_PC_BASE) next = 0u;
+                else if (h.piece != SS_PC_RIM) next = SS_M_CAVITY;
+            }
+        }
+        o = p;
+        have = next ? ss_vessel_hit(v, o, d, 1e-4f, next, &h) : 0;
+
+        /* free matter standing in the dry cavity, seen through the wall */
+        if (!photon && have && !in_glass && !in_liq && (g_scene.has_volume || g_scene.law == 2)) {
+            int hm;
+            V3 mc = ss_shade_matter(ss_to_world_pt(o), ss_to_world_dir(d), fp, h.t, &hm);
+            if (hm) {
+                w->L = v3_add(L, v3(T.x * mc.x, T.y * mc.y, T.z * mc.z));
+                return;
+            }
+        }
+    }
+
+    if (photon) {
+        if (!have && !in_glass && !in_liq) {
+            const V3 dw = ss_to_world_dir(d);
+            if (dw.y < -0.02f) { w->landed = 1; w->p = ss_to_world_pt(o); w->d = dw; w->T = T; }
+        }
+        return;
+    }
+    if (have || in_glass || in_liq) {
+        /* event budget spent inside the vessel: dim interior estimate */
+        L = v3_add(L, v3(T.x * 0.018f, T.y * 0.026f, T.z * 0.030f));
+    } else {
+        V3 c = ss_shade_exit(ss_to_world_pt(o), ss_to_world_dir(d), fp);
+        L = v3_add(L, v3(T.x * c.x, T.y * c.y, T.z * c.z));
+    }
+    w->L = L;
+    w->T = T;
+}
+
+/* ── Circular Optical Aperture ──────────────────────────────────────────────
+ * One screen-space window shared by every radiance path (and by the feedback return of the
+ * optical loop): weight 1 inside rho <= SS_AP_FLAT, smootherstep in rho^2 down to exactly 0 at
+ * rho = 1, where rho is the distance from the frame centre in units of the inscribed radius
+ * minus one pixel. Every pixel with rho >= 1 is #000000, so the lit field never meets a frame
+ * edge and no rectangular cut-off exists anywhere. */
+
+#define SS_AP_FLAT 0.70f
+#define SS_AP_INV_BAND (1.0f / (1.0f - SS_AP_FLAT * SS_AP_FLAT))
+
+static inline float ss_aperture_weight(float dx, float dy) {
+    float s = (1.0f - (dx * dx + dy * dy) * g_scene.ap_inv_r2) * SS_AP_INV_BAND;
+    s = s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s);
+    return s * s * s * (s * (6.0f * s - 15.0f) + 10.0f);
+}
+
+/* Pixel interval [*x0, *x1) of scanline y lying strictly inside the aperture (empty when the
+ * scanline misses it). */
+static inline void ss_aperture_chord(uint32_t y, int *x0, int *x1) {
+    float dy = ((float)y + 0.5f) - g_scene.ap_cy;
+    float h2 = g_scene.ap_r2 - dy * dy;
+    if (h2 <= 0.0f) { *x0 = 0; *x1 = 0; return; }
+    float half = ss_sqrt(h2);
+    int a = ss_ifloor(g_scene.ap_cx - half - 0.5f);
+    int b = ss_ifloor(g_scene.ap_cx + half - 0.5f) + 2;
+    if (a < 0) a = 0;
+    if (b > (int)g_scene.width) b = (int)g_scene.width;
+    *x0 = a; *x1 = b > a ? b : a;
+}
+
+/* ── Scanline Activity Structure: plinth table, photon-lit rectangle, object rectangle ── */
+
+typedef struct { float x0, y0, x1, y1; int behind; } SsRectAcc;
+
+static void ss_rect_add(SsRectAcc *r, V3 p) {
+    float sx, sy, sz;
+    ss_project_to_pixel(p, &sx, &sy, &sz);
+    if (sz <= 0.20f) r->behind = 1;
+    if (sx < r->x0) r->x0 = sx;
+    if (sx > r->x1) r->x1 = sx;
+    if (sy < r->y0) r->y0 = sy;
+    if (sy > r->y1) r->y1 = sy;
+}
+
+static void ss_rect_add_box(SsRectAcc *r, V3 lo, V3 hi) {
+    for (int c = 0; c < 8; ++c) {
+        ss_rect_add(r, v3((c & 1) ? hi.x : lo.x, (c & 2) ? hi.y : lo.y, (c & 4) ? hi.z : lo.z));
+    }
+}
+
+static void ss_build_structure(void) {
+    const int w = (int)g_scene.width, h = (int)g_scene.height;
+    const SsVessel *v = &g_scene.ves;
+
+    /* 1. Plinth luminance table over r^2: vignette x key pool x contact occlusion (radial) */
+    g_scene.lut_scale = (float)(SS_LUT_N - 1) / (SS_FLOOR_R * SS_FLOOR_R);
+    for (int i = 0; i <= SS_LUT_N; ++i) {
+        float r = ss_sqrt((float)i / g_scene.lut_scale);
+        const float pool = (i >= SS_LUT_N - 1) ? 0.0f : ss_ramp(1.95f, 0.48f, r) * ss_floor_key(r);
+        g_lut[i] = pool * (1.0f - ss_floor_ao(r));
+        g_lut_e[i] = pool * SS_CAUSTIC_EXPOSURE;
+    }
+    g_lut[SS_LUT_N + 1] = 0.0f;
+    g_lut_e[SS_LUT_N + 1] = 0.0f;
+
+    /* 2. Photon-lit plinth rectangle (world x, z) from the map's dirty bounds */
+    g_scene.has_detail = 0;
+    if (g_caus_ix1 >= g_caus_ix0 && g_caus_iz1 >= g_caus_iz0) {
+        const float cell = 1.0f / g_scene.caust_scale;
+        g_scene.det_x0 = g_scene.caust_min_x + (float)(g_caus_ix0 - 1) * cell;
+        g_scene.det_x1 = g_scene.caust_min_x + (float)(g_caus_ix1 + 1) * cell;
+        g_scene.det_z0 = g_scene.caust_min_z + (float)(g_caus_iz0 - 1) * cell;
+        g_scene.det_z1 = g_scene.caust_min_z + (float)(g_caus_iz1 + 1) * cell;
+        g_scene.has_detail = 1;
+
+        /* coarse occupancy: a block is marked when any cell of its 4x4 footprint or one-cell halo holds light or shadow */
+        __builtin_memset(g_caus_occ, 0, sizeof(g_caus_occ));
+        const int N = SS_OPT_CAUSTIC_N;
+        for (int z = g_caus_iz0; z <= g_caus_iz1; ++z) {
+            for (int x = g_caus_ix0; x <= g_caus_ix1; ++x) {
+                const float *c = g_caustic + (z * N + x) * 4;
+                if (c[0] + c[1] + c[2] + c[3] <= 0.0f) continue;
+                const int bx = x >> 2, bz = z >> 2;
+                const int bx0 = ((x & 3) == 0 && bx > 0) ? bx - 1 : bx, bx1 = ((x & 3) == 3 && bx < SS_OCC_N - 1) ? bx + 1 : bx;
+                const int bz0 = ((z & 3) == 0 && bz > 0) ? bz - 1 : bz, bz1 = ((z & 3) == 3 && bz < SS_OCC_N - 1) ? bz + 1 : bz;
+                for (int b = bz0; b <= bz1; ++b) for (int a = bx0; a <= bx1; ++a) g_caus_occ[b * SS_OCC_N + a] = 1;
+            }
+        }
+    }
+
+    /* 3. Object rectangle: everything standing above the plinth, plus the vessel's satin mirror image */
+    SsRectAcc acc = { 1e9f, 1e9f, -1e9f, -1e9f, 0 };
+    int any = 0;
+    if (g_scene.mode == 0) {
+        ss_rect_add_box(&acc, v3(-0.80f, 0.04f, -0.80f), v3(0.80f, 0.72f, 0.80f));
+        any = 1;
+    } else {
+        if (g_scene.has_volume) { ss_rect_add_box(&acc, g_scene.bmin, g_scene.bmax); any = 1; }
+        if (g_scene.law == 2) { ss_rect_add_box(&acc, v3(-1.05f, 0.0f, -1.05f), v3(1.05f, 0.85f, 1.05f)); any = 1; }
+        if (v->on) {
+            ss_rect_add_box(&acc, v3(v->bx0 - 0.01f, -0.02f, v->bz0 - 0.01f),
+                            v3(v->bx1 + 0.01f, v->by1 + 0.01f, v->bz1 + 0.01f));
+            any = 1;
+        }
+    }
+    g_scene.has_mir = 0;
+    if (g_scene.mode == 1 && v->on && v->seated) {
+        SsRectAcc mir = { 1e9f, 1e9f, -1e9f, -1e9f, 0 };
+        ss_rect_add_box(&mir, v3(v->bx0 - 0.01f, -0.62f, v->bz0 - 0.01f), v3(v->bx1 + 0.01f, 0.0f, v->bz1 + 0.01f));
+        if (!mir.behind) {
+            int x0 = ss_ifloor(mir.x0) - 2, y0 = ss_ifloor(mir.y0) - 2;
+            int x1 = ss_ifloor(mir.x1) + 3, y1 = ss_ifloor(mir.y1) + 3;
+            g_scene.mir_x0 = x0 < 0 ? 0 : (x0 > w ? w : x0);
+            g_scene.mir_y0 = y0 < 0 ? 0 : (y0 > h ? h : y0);
+            g_scene.mir_x1 = x1 < 0 ? 0 : (x1 > w ? w : x1);
+            g_scene.mir_y1 = y1 < 0 ? 0 : (y1 > h ? h : y1);
+            g_scene.has_mir = (g_scene.mir_x1 > g_scene.mir_x0 && g_scene.mir_y1 > g_scene.mir_y0) ? 1 : 0;
+        }
+    }
+    g_scene.straight = (g_scene.mode == 1 && g_uniforms[SS_U_HORIZON_RAD] > 0.01f) ? 0 : 1;
+    g_scene.has_obj = any;
+    if (any) {
+        if (acc.behind || !g_scene.straight) {
+            g_scene.obj_x0 = 0; g_scene.obj_y0 = 0; g_scene.obj_x1 = w; g_scene.obj_y1 = h;
+        } else {
+            int x0 = ss_ifloor(acc.x0) - 3, y0 = ss_ifloor(acc.y0) - 3;
+            int x1 = ss_ifloor(acc.x1) + 4, y1 = ss_ifloor(acc.y1) + 4;
+            g_scene.obj_x0 = x0 < 0 ? 0 : (x0 > w ? w : x0);
+            g_scene.obj_y0 = y0 < 0 ? 0 : (y0 > h ? h : y0);
+            g_scene.obj_x1 = x1 < 0 ? 0 : (x1 > w ? w : x1);
+            g_scene.obj_y1 = y1 < 0 ? 0 : (y1 > h ? h : y1);
+        }
+    }
+    if (!g_scene.straight) {
+        g_scene.has_obj = 1;
+        g_scene.obj_x0 = 0; g_scene.obj_y0 = 0; g_scene.obj_x1 = w; g_scene.obj_y1 = h;
+    }
+
+    /* 4. Conservative active rectangle: plinth disc outline + object rectangle */
+    SsRectAcc fl = { 1e9f, 1e9f, -1e9f, -1e9f, 0 };
+    for (int i = 0; i < 48; ++i) {
+        float a = (float)i * (1.0f / 48.0f);
+        ss_rect_add(&fl, v3(SS_FLOOR_R * ss_cos(a * SS_TWO_PI), 0.0f, SS_FLOOR_R * ss_sin(a * SS_TWO_PI)));
+    }
+    if (fl.behind) {
+        g_scene.act_x0 = 0; g_scene.act_y0 = 0; g_scene.act_x1 = (uint32_t)w; g_scene.act_y1 = (uint32_t)h;
+    } else {
+        int x0 = ss_ifloor(fl.x0) - 2, y0 = ss_ifloor(fl.y0) - 2;
+        int x1 = ss_ifloor(fl.x1) + 3, y1 = ss_ifloor(fl.y1) + 3;
+        if (g_scene.has_obj) {
+            if (g_scene.obj_x0 < x0) x0 = g_scene.obj_x0;
+            if (g_scene.obj_y0 < y0) y0 = g_scene.obj_y0;
+            if (g_scene.obj_x1 > x1) x1 = g_scene.obj_x1;
+            if (g_scene.obj_y1 > y1) y1 = g_scene.obj_y1;
+        }
+        g_scene.act_x0 = (uint32_t)(x0 < 0 ? 0 : (x0 > w ? w : x0));
+        g_scene.act_y0 = (uint32_t)(y0 < 0 ? 0 : (y0 > h ? h : y0));
+        g_scene.act_x1 = (uint32_t)(x1 < 0 ? 0 : (x1 > w ? w : x1));
+        g_scene.act_y1 = (uint32_t)(y1 < 0 ? 0 : (y1 > h ? h : y1));
+    }
+
+    /* 5. The active rectangle never leaves the aperture's bounding square */
+    {
+        float rad = ss_sqrt(g_scene.ap_r2);
+        int ax0 = ss_ifloor(g_scene.ap_cx - rad), ax1 = ss_ifloor(g_scene.ap_cx + rad) + 1;
+        int ay0 = ss_ifloor(g_scene.ap_cy - rad), ay1 = ss_ifloor(g_scene.ap_cy + rad) + 1;
+        if (ax0 < 0) ax0 = 0;
+        if (ay0 < 0) ay0 = 0;
+        if (ax1 > w) ax1 = w;
+        if (ay1 > h) ay1 = h;
+        if ((int)g_scene.act_x0 < ax0) g_scene.act_x0 = (uint32_t)ax0;
+        if ((int)g_scene.act_y0 < ay0) g_scene.act_y0 = (uint32_t)ay0;
+        if ((int)g_scene.act_x1 > ax1) g_scene.act_x1 = (uint32_t)ax1;
+        if ((int)g_scene.act_y1 > ay1) g_scene.act_y1 = (uint32_t)ay1;
+        if (g_scene.act_x1 < g_scene.act_x0) g_scene.act_x1 = g_scene.act_x0;
+        if (g_scene.act_y1 < g_scene.act_y0) g_scene.act_y1 = g_scene.act_y0;
+    }
+}
+
+/* Separable [0.22, 0.56, 0.22] aperture blur over the map's dirty bounds (interior taps keep the
+ * deposited flux) */
+static void ss_blur_map_once(void) {
+    const int N = SS_OPT_CAUSTIC_N;
+    if (g_caus_ix1 < g_caus_ix0 || g_caus_iz1 < g_caus_iz0) return;
+    int x0 = g_caus_ix0 - 1, x1 = g_caus_ix1 + 1, z0 = g_caus_iz0 - 1, z1 = g_caus_iz1 + 1;
+    if (x0 < 1) x0 = 1;
+    if (z0 < 1) z0 = 1;
+    if (x1 > N - 2) x1 = N - 2;
+    if (z1 > N - 2) z1 = N - 2;
+    for (int ch = 0; ch < 4; ++ch) {
+        for (int z = z0; z <= z1; ++z) {
+            float *row = g_caustic + z * N * 4 + ch;
+            float prev = row[(x0 - 1) * 4];
+            for (int x = x0; x <= x1; ++x) {
+                float cur = row[x * 4];
+                row[x * 4] = 0.22f * (prev + row[(x + 1) * 4]) + 0.56f * cur;
+                prev = cur;
+            }
+        }
+        for (int x = x0; x <= x1; ++x) {
+            float *col = g_caustic + x * 4 + ch;
+            float prev = col[(z0 - 1) * N * 4];
+            for (int z = z0; z <= z1; ++z) {
+                float cur = col[z * N * 4];
+                col[z * N * 4] = 0.22f * (prev + col[(z + 1) * N * 4]) + 0.56f * cur;
+                prev = cur;
+            }
+        }
+    }
+    g_caus_ix0 = x0; g_caus_ix1 = x1; g_caus_iz0 = z0; g_caus_iz1 = z1;
+}
+
+static void ss_blur_map(void) {
+    ss_blur_map_once();
+    if (g_scene.ves.on) ss_blur_map_once();    /* sparse vessel photons take a second pass */
+}
+
+/* Contained liquid: parcels inside the vessel cavity become one free surface h(x, z). Each lattice
+ * column takes the upper envelope of the parcel caps around it (low sampling noise: it reads the
+ * topmost parcels only), bounded by the kernel-moment estimate of the column top (a uniformly
+ * filled column has y_top = mean + sqrt(3) sigma), which keeps a lone airborne parcel from
+ * lifting the surface. The surface follows the fill level, sloshes with the parcels, and
+ * meets the inner wall everywhere (wet contact). */
+static void ss_build_liquid(uint32_t count) {
+    const SsVessel *v = &g_scene.ves;
+    const int N = SS_SURF_N;
+    g_scene.liquid_on = 0;
+    g_scene.liq_columns = 0;
+    __builtin_memset(g_contained, 0, sizeof(g_contained));
+    if (!v->on || g_scene.law != 1 || count < 8u) return;
+
+    const float hx = 0.5f * (v->bx1 - v->bx0), hz = 0.5f * (v->bz1 - v->bz0);
+    const float half = (hx > hz ? hx : hz) + 0.04f;
+    g_scene.surf_x0 = 0.5f * (v->bx0 + v->bx1) - half;
+    g_scene.surf_z0 = 0.5f * (v->bz0 + v->bz1) - half;
+    g_scene.surf_inv = (float)(N - 1) / (2.0f * half);
+    __builtin_memset(g_surf_m, 0, sizeof(g_surf_m));
+    for (int i = 0; i < SS_SURF_CELLS; ++i) g_surf_h[i] = -1e9f;
+
+    const float rk = 2.6f;                           /* splat kernel radius in cells; the moment blur below widens it */
+    const float inv_rk2 = 1.0f / (rk * rk);
+    uint32_t nc = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const float *e = g_entities + i * 6u;
+        const float reach = e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
+        if (!(reach < 1e4f)) continue;                 /* far-flung or non-finite parcel: left to no surface */
+        const V3 lp = ss_to_local_pt(v3(e[0], e[1], e[2]));
+        const float rin = v->rb + v->k * lp.y - v->wall + 0.012f;
+        if (lp.y < v->base - 0.03f || lp.y > v->h + 0.05f || rin <= 0.0f || lp.x * lp.x + lp.z * lp.z > rin * rin) continue;
+        g_contained[i] = 1;
+        ++nc;
+        const float gu = (e[0] - g_scene.surf_x0) * g_scene.surf_inv, gv = (e[2] - g_scene.surf_z0) * g_scene.surf_inv;
+        int x0 = ss_ifloor(gu - rk) + 1, x1 = ss_ifloor(gu + rk);
+        int z0 = ss_ifloor(gv - rk) + 1, z1 = ss_ifloor(gv + rk);
+        if (x0 < 0) x0 = 0;
+        if (z0 < 0) z0 = 0;
+        if (x1 > N - 1) x1 = N - 1;
+        if (z1 > N - 1) z1 = N - 1;
+        const float spd = ss_sqrt(e[3] * e[3] + e[4] * e[4] + e[5] * e[5]);
+        const float y = e[1];
+        for (int z = z0; z <= z1; ++z) {
+            const float dz = (float)z - gv;
+            const float qz = dz * dz * inv_rk2;
+            if (qz >= 1.0f) continue;
+            for (int x = x0; x <= x1; ++x) {
+                const float dx = (float)x - gu;
+                const float q = 1.0f - (qz + dx * dx * inv_rk2);
+                if (q <= 0.0f) continue;
+                const float wgt = q * q;
+                float *m = g_surf_m + (z * N + x) * 4;
+                const float cap = y + 0.012f * q;          /* parcel cap: half a parcel spacing at its centre */
+                if (cap > g_surf_h[z * N + x]) g_surf_h[z * N + x] = cap;
+                m[0] += wgt;
+                m[1] += wgt * y;
+                m[2] += wgt * y * y;
+                m[3] += wgt * spd;
+            }
+        }
+    }
+    if (nc < 8u) {
+        __builtin_memset(g_contained, 0, sizeof(g_contained));
+        return;
+    }
+
+    /* Four separable binomial passes over the moment sums: the same statistics under a wider,
+     * near-Gaussian kernel (sigma about 0.05 world units) at a fraction of the splat cost */
+    for (int pass = 0; pass < 4; ++pass) {
+        for (int z = 0; z < N; ++z) {
+            float *row = g_surf_m + z * N * 4;
+            float p0 = row[0], p1 = row[1], p2 = row[2], p3 = row[3];
+            for (int x = 0; x < N; ++x) {
+                float *m = row + x * 4;
+                const float *nx = x < N - 1 ? m + 4 : m;
+                const float c0 = m[0], c1 = m[1], c2 = m[2], c3 = m[3];
+                m[0] = 0.25f * (p0 + nx[0]) + 0.5f * c0;
+                m[1] = 0.25f * (p1 + nx[1]) + 0.5f * c1;
+                m[2] = 0.25f * (p2 + nx[2]) + 0.5f * c2;
+                m[3] = 0.25f * (p3 + nx[3]) + 0.5f * c3;
+                p0 = c0; p1 = c1; p2 = c2; p3 = c3;
+            }
+        }
+        for (int x = 0; x < N; ++x) {
+            float *col = g_surf_m + x * 4;
+            float p0 = col[0], p1 = col[1], p2 = col[2], p3 = col[3];
+            for (int z = 0; z < N; ++z) {
+                float *m = col + z * N * 4;
+                const float *nz = z < N - 1 ? m + N * 4 : m;
+                const float c0 = m[0], c1 = m[1], c2 = m[2], c3 = m[3];
+                m[0] = 0.25f * (p0 + nz[0]) + 0.5f * c0;
+                m[1] = 0.25f * (p1 + nz[1]) + 0.5f * c1;
+                m[2] = 0.25f * (p2 + nz[2]) + 0.5f * c2;
+                m[3] = 0.25f * (p3 + nz[3]) + 0.5f * c3;
+                p0 = c0; p1 = c1; p2 = c2; p3 = c3;
+            }
+        }
+    }
+
+    /* Columns carrying at least 30 % of the densest column's kernel mass define the surface */
+    float m_max = 0.0f;
+    for (int i = 0; i < SS_SURF_CELLS; ++i) if (g_surf_m[i * 4] > m_max) m_max = g_surf_m[i * 4];
+    const float m_min = ss_fmax(0.05f, 0.30f * m_max);
+    float level_sum = 0.0f;
+    int level_n = 0;
+    for (int i = 0; i < SS_SURF_CELLS; ++i) {
+        const float *m = g_surf_m + i * 4;
+        if (m[0] > m_min && g_surf_h[i] > -1e8f) {
+            const float mean = m[1] / m[0];
+            const float var = m[2] / m[0] - mean * mean;
+            const float moment_top = mean + 1.7320508f * ss_sqrt(var) + 0.05f;
+            if (g_surf_h[i] > moment_top) g_surf_h[i] = moment_top;
+            g_surf_agit[i] = m[3] / m[0];
+            g_surf_ok[i] = 1;
+            level_sum += g_surf_h[i];
+            ++level_n;
+        } else {
+            g_surf_h[i] = 0.0f;
+            g_surf_agit[i] = 0.0f;
+            g_surf_ok[i] = 0;
+        }
+    }
+    if (!level_n) {
+        __builtin_memset(g_contained, 0, sizeof(g_contained));
+        return;
+    }
+    const float level = level_sum / (float)level_n;
+
+    /* Continue the surface smoothly across dry columns (so it reaches and passes the wall) */
+    for (int pass = 0; pass < 14; ++pass) {
+        int grew = 0;
+        for (int z = 0; z < N; ++z) {
+            for (int x = 0; x < N; ++x) {
+                const int i = z * N + x;
+                if (g_surf_ok[i]) continue;
+                float sum = 0.0f;
+                int n = 0;
+                if (x > 0 && g_surf_ok[i - 1] == 1) { sum += g_surf_h[i - 1]; ++n; }
+                if (x < N - 1 && g_surf_ok[i + 1] == 1) { sum += g_surf_h[i + 1]; ++n; }
+                if (z > 0 && g_surf_ok[i - N] == 1) { sum += g_surf_h[i - N]; ++n; }
+                if (z < N - 1 && g_surf_ok[i + N] == 1) { sum += g_surf_h[i + N]; ++n; }
+                if (n) { g_surf_h[i] = sum / (float)n; g_surf_ok[i] = 2; grew = 1; }
+            }
+        }
+        for (int i = 0; i < SS_SURF_CELLS; ++i) if (g_surf_ok[i] == 2) g_surf_ok[i] = 1;
+        if (!grew) break;
+    }
+    for (int i = 0; i < SS_SURF_CELLS; ++i) if (!g_surf_ok[i]) g_surf_h[i] = level;
+
+    /* Two 3x3 binomial passes (the cubic B-spline normal adds its own smoothing) */
+    float *tmp = g_surf_m;
+    for (int pass = 0; pass < 2; ++pass) {
+    for (int z = 0; z < N; ++z) {
+        for (int x = 0; x < N; ++x) {
+            const int xm = x > 0 ? x - 1 : x, xp = x < N - 1 ? x + 1 : x;
+            tmp[z * N + x] = 0.25f * (g_surf_h[z * N + xm] + g_surf_h[z * N + xp]) + 0.5f * g_surf_h[z * N + x];
+        }
+    }
+    for (int z = 0; z < N; ++z) {
+        const int zm = z > 0 ? z - 1 : z, zp = z < N - 1 ? z + 1 : z;
+        for (int x = 0; x < N; ++x) {
+            g_surf_h[z * N + x] = 0.25f * (tmp[zm * N + x] + tmp[zp * N + x]) + 0.5f * tmp[z * N + x];
+        }
+    }
+    }
+
+    float top = -1e9f;
+    for (int i = 0; i < SS_SURF_CELLS; ++i) if (g_surf_h[i] > top) top = g_surf_h[i];
+    g_scene.surf_top = top + SS_MENISCUS_RISE + 0.01f;
+    g_scene.surf_level = level;
+    g_scene.liq_columns = level_n;
+    g_scene.liquid_on = 1;
+}
+
+/* Equal-flux key-light photons through the vessel: every photon that meets the glass removes
+ * its direct light from the straight-line landing point (shadow channel) and deposits its
+ * transmitted flux where the interface walk lands it (R, G, B channels; the exit refraction is
+ * evaluated per wavelength with the Cauchy spread). Splat radii follow the local landing
+ * spacing, so focused light stays crisp and spread light stays smooth. */
+static void ss_trace_photons(void) {
+    const SsVessel *v = &g_scene.ves;
+    const int NP = SS_PHOTON_N;
+    const V3 ld = g_scene.key_dir;
+    const float kx = ld.x / -ld.y, kz = ld.z / -ld.y;     /* horizontal drift per unit descent */
+    const float yl = v->by1 + 0.05f;
+    float xa = v->bx0 - yl * kx, xb = v->bx0 - 0.05f * kx, xc = v->bx1 - yl * kx, xd = v->bx1 - 0.05f * kx;
+    float za = v->bz0 - yl * kz, zb = v->bz0 - 0.05f * kz, zc = v->bz1 - yl * kz, zd = v->bz1 - 0.05f * kz;
+    const float lx0 = ss_fmin(xa, xb), lx1 = ss_fmax(xc, xd);
+    const float lz0 = ss_fmin(za, zb), lz1 = ss_fmax(zc, zd);
+    const float dx = (lx1 - lx0) / (float)NP, dz = (lz1 - lz0) / (float)NP;
+    const float scale = g_scene.caust_scale;
+    const float flux = dx * dz * scale * scale;           /* 1.0 = unobstructed key light per map cell */
+    const V3 dl = ss_to_local_dir(ld);
+    const float disp = g_scene.disp;
+    /* tents as wide as the launch pitch tile the straight-line shadow into a smooth unit field */
+    const float shadow_rad = ss_fmax(1.0f, ss_fmax(dx, dz) * scale);
+    float traced = 0.0f, landed = 0.0f;
+
+    for (int j = 0; j < NP; ++j) {
+        for (int i = 0; i < NP; ++i) {
+            const int idx = j * NP + i;
+            g_ph_flux[idx * 3] = -1.0f;
+            const V3 ow = v3(lx0 + ((float)i + 0.5f) * dx, yl, lz0 + ((float)j + 0.5f) * dz);
+            const V3 ol = ss_to_local_pt(ow);
+            SsVHit h;
+            if (!ss_vessel_hit(v, ol, dl, 0.0f, SS_M_ALL, &h)) continue;
+            traced += 1.0f;
+            ss_splat_world(3, ow.x + yl * kx, ow.z + yl * kz, shadow_rad, flux);
+
+            SsWalk w;
+            ss_walk(ol, dl, h, 1, 0.0f, &w);
+            if (!w.landed) continue;
+            float *land = g_ph_land + idx * 6;
+            if (w.landed == 2) {
+                const float gx = (w.p.x - g_scene.caust_min_x) * scale, gz = (w.p.z - g_scene.caust_min_z) * scale;
+                land[0] = gx; land[1] = gz; land[2] = gx; land[3] = gz; land[4] = gx; land[5] = gz;
+            } else {
+                const float tl = w.p.y / -w.d.y;
+                const float gx = (w.p.x + w.d.x * tl - g_scene.caust_min_x) * scale;
+                const float gz = (w.p.z + w.d.z * tl - g_scene.caust_min_z) * scale;
+                land[0] = gx; land[1] = gz; land[2] = gx; land[3] = gz; land[4] = gx; land[5] = gz;
+                if (w.n_from > 1.0f && disp > 1e-4f) {
+                    /* exit refraction per wavelength: red bends less, blue bends more */
+                    const V3 dr = ss_to_world_dir(v3_norm(v3_refract(w.d_in, w.n_in, w.n_from - disp)));
+                    const V3 db = ss_to_world_dir(v3_norm(v3_refract(w.d_in, w.n_in, w.n_from + disp)));
+                    if (dr.y < -0.02f) {
+                        const float tr = w.p.y / -dr.y;
+                        land[0] = (w.p.x + dr.x * tr - g_scene.caust_min_x) * scale;
+                        land[1] = (w.p.z + dr.z * tr - g_scene.caust_min_z) * scale;
+                    }
+                    if (db.y < -0.02f) {
+                        const float tb = w.p.y / -db.y;
+                        land[4] = (w.p.x + db.x * tb - g_scene.caust_min_x) * scale;
+                        land[5] = (w.p.z + db.z * tb - g_scene.caust_min_z) * scale;
+                    }
+                }
+            }
+            g_ph_flux[idx * 3] = w.T.x;
+            g_ph_flux[idx * 3 + 1] = w.T.y;
+            g_ph_flux[idx * 3 + 2] = w.T.z;
+            landed += 0.2126f * w.T.x + 0.7152f * w.T.y + 0.0722f * w.T.z;
+        }
+    }
+
+    for (int j = 0; j < NP; ++j) {
+        for (int i = 0; i < NP; ++i) {
+            const int idx = j * NP + i;
+            if (g_ph_flux[idx * 3] < 0.0f) continue;
+            const float *land = g_ph_land + idx * 6;
+            float spacing = -1.0f;
+            const int nb[4] = { i + 1 < NP ? idx + 1 : -1, j + 1 < NP ? idx + NP : -1, i > 0 ? idx - 1 : -1, j > 0 ? idx - NP : -1 };
+            for (int k = 0; k < 4; ++k) {
+                if (nb[k] < 0 || g_ph_flux[nb[k] * 3] < 0.0f) continue;
+                const float ex = g_ph_land[nb[k] * 6 + 2] - land[2], ez = g_ph_land[nb[k] * 6 + 3] - land[3];
+                const float dist = ss_sqrt(ex * ex + ez * ez);
+                if (dist > spacing) spacing = dist;
+            }
+            float rad = spacing < 0.0f ? 1.6f : 0.55f * spacing + 0.45f;
+            rad = rad < 0.9f ? 0.9f : (rad > 3.5f ? 3.5f : rad);
+            ss_splat(0, land[0], land[1], rad, flux * g_ph_flux[idx * 3]);
+            ss_splat(1, land[2], land[3], rad, flux * g_ph_flux[idx * 3 + 1]);
+            ss_splat(2, land[4], land[5], rad, flux * g_ph_flux[idx * 3 + 2]);
+        }
+    }
+    g_scene.ph_traced = traced;
+    g_scene.ph_landed = traced > 0.0f ? landed / traced : 0.0f;
+}
+
+void ss_opt_prepare_scene(void) {
+    /* Host inputs enter as data: non-finite or runaway uniforms and harmonics read as 0 */
+    for (int i = 0; i < SS_U_UNIFORM_COUNT; ++i) {
+        if (!(g_uniforms[i] > -1.0e9f && g_uniforms[i] < 1.0e9f)) g_uniforms[i] = 0.0f;
+    }
+    for (int i = 0; i < 96; ++i) {
+        if (!(g_harmonics[i] > -1.0e6f && g_harmonics[i] < 1.0e6f)) g_harmonics[i] = 0.0f;
+    }
+    uint32_t w = (uint32_t)(g_uniforms[SS_U_WIDTH] > 1.0f ? g_uniforms[SS_U_WIDTH] : 640.0f);
+    uint32_t h = (uint32_t)(g_uniforms[SS_U_HEIGHT] > 1.0f ? g_uniforms[SS_U_HEIGHT] : 360.0f);
+    if (w > SS_OPT_MAX_WIDTH) w = SS_OPT_MAX_WIDTH;
+    if (h > 65536u) h = 65536u;
+    g_scene.width = w;
+    g_scene.height = h;
+    g_scene.aspect = (float)w / (float)h;
+    g_scene.inv_w = 1.0f / (float)w;
+    g_scene.inv_h = 1.0f / (float)h;
+    {
+        float rad = 0.5f * (float)(w < h ? w : h) - 1.0f;
+        if (rad < 1.0f) rad = 1.0f;
+        g_scene.ap_cx = 0.5f * (float)w;
+        g_scene.ap_cy = 0.5f * (float)h;
+        g_scene.ap_r2 = rad * rad;
+        g_scene.ap_inv_r2 = 1.0f / (rad * rad);
+    }
+    g_caus_ix0 = SS_OPT_CAUSTIC_N; g_caus_ix1 = -1;
+    g_caus_iz0 = SS_OPT_CAUSTIC_N; g_caus_iz1 = -1;
+    g_scene.mode = (int)(g_uniforms[SS_U_MODE] + 0.5f);
+    g_scene.law = (int)(g_uniforms[SS_U_LAW] + 0.5f);
+
+    g_scene.pal0 = v3(g_uniforms[SS_U_PAL0_R], g_uniforms[SS_U_PAL0_G], g_uniforms[SS_U_PAL0_B]);
+    g_scene.pal1 = v3(g_uniforms[SS_U_PAL1_R], g_uniforms[SS_U_PAL1_G], g_uniforms[SS_U_PAL1_B]);
+    g_scene.pal2 = v3(g_uniforms[SS_U_PAL2_R], g_uniforms[SS_U_PAL2_G], g_uniforms[SS_U_PAL2_B]);
+    if (g_scene.mode == 0 && g_scene.pal0.x + g_scene.pal0.y + g_scene.pal0.z < 0.05f) {
+        g_scene.pal0 = v3(0.78f, 0.90f, 1.0f);
+        g_scene.pal1 = v3(0.97f, 0.96f, 0.93f);
+        g_scene.pal2 = v3(0.45f, 0.78f, 0.98f);
+    }
+    /* Stillness: near-zenith key over the hovering lens. World: a raking key from the far left,
+     * so the vessel throws its shadow and its refocused light across the near plinth. */
+    g_scene.key_dir = g_scene.mode == 0 ? v3_norm(v3(0.16f, -1.0f, 0.11f)) : v3_norm(v3(0.55f, -1.0f, 0.45f));
+    g_scene.key_u = g_scene.key_dir.x / g_scene.key_dir.y;
+    g_scene.key_w = g_scene.key_dir.z / g_scene.key_dir.y;
+    {
+        const float gain = g_uniforms[SS_U_CAUSTIC_GAIN];
+        g_scene.caust_gain = (gain > 0.5f && gain < 1.6f) ? gain : 1.0f;
+        g_scene.irid = ss_sat(g_uniforms[SS_U_IRIDESCENCE]);
+        const float disp = g_uniforms[SS_U_DISPERSION] * 0.75f;
+        g_scene.disp = disp < 0.0f ? 0.0f : (disp > 0.08f ? 0.08f : disp);
+        {
+            const float ud = g_uniforms[SS_U_DISPERSION];
+            float spread = ud > 0.0f ? ud / 0.018f : 1.0f;
+            spread = spread < 0.4f ? 0.4f : (spread > 2.7f ? 2.7f : spread);
+            g_scene.lens_dr = 0.026f * spread;
+            g_scene.lens_db = 0.032f * spread;
+            const float ur = g_uniforms[SS_U_ROUGHNESS] > 0.0f ? g_uniforms[SS_U_ROUGHNESS] : 0.035f;
+            const float uc = g_uniforms[SS_U_COHERENCE] > 0.0f ? ss_sat(g_uniforms[SS_U_COHERENCE]) : 0.94f;
+            const float skin = ss_sat(ur + (1.0f - uc) * 0.16f);
+            const float skin_ref = 0.035f + (1.0f - 0.94f) * 0.16f;
+            g_scene.lens_rough = (skin - skin_ref) * 1.6f;
+        }
+        const float ior = g_uniforms[SS_U_IOR];
+        g_scene.n_liq = ior > 1.03f ? (ior < 2.6f ? ior : 2.6f) : 1.333f;
+        const float ar = ss_fmax(0.0f, g_uniforms[SS_U_ABS_R]), ag = ss_fmax(0.0f, g_uniforms[SS_U_ABS_G]);
+        const float ab = ss_fmax(0.0f, g_uniforms[SS_U_ABS_B]);
+        g_scene.sig_a = v3(ar * 1.45f, ag * 1.45f, ab * 1.45f);
+        g_scene.sig_s = 0.10f + 0.06f * ss_fmin(4.0f, (ar + ag + ab) * (1.0f / 3.0f));
+    }
+
+    float yaw = g_uniforms[SS_U_YAW];
+    float pitch = g_uniforms[SS_U_PITCH];
+    float zoom = g_uniforms[SS_U_ZOOM] > 0.35f ? g_uniforms[SS_U_ZOOM] : 1.0f;
+    if (g_scene.mode == 0) {
+        /* Stillness camera: poised studio 3/4 view onto the hovering crystalline harmonic lens */
+        yaw = 0.22f;
+        pitch = 0.54f;
+        zoom = 1.08f;
+    }
+    float cy = ss_cos(yaw), sy = ss_sin(yaw);
+    float cp = ss_cos(pitch), sp = ss_sin(pitch);
+    float dist = 3.15f / zoom;
+    V3 target = v3(0.0f, g_scene.mode == 0 ? 0.34f : 0.48f, 0.0f);
+    g_scene.cam_dist = dist;
+    g_scene.eye = v3(target.x + dist * sy * cp, target.y + dist * sp, target.z + dist * cy * cp);
+    g_scene.fwd = v3_norm(v3_sub(target, g_scene.eye));
+    /* Right-handed screen orientation matching the softspace world */
+    g_scene.right = v3_norm(v3(-g_scene.fwd.z, 0.0f, g_scene.fwd.x));
+    g_scene.up = v3_cross(g_scene.right, g_scene.fwd);
+    g_scene.lens = 0.55f;
+    g_scene.lens_u = g_scene.lens * g_scene.aspect;
+
+    __builtin_memset(g_caustic, 0, sizeof(g_caustic));
+    g_scene.has_volume = 0;
+    g_scene.vol_parcels = 0;
+    g_scene.liquid_on = 0;
+    g_scene.liq_columns = 0;
+    g_scene.ph_traced = 0.0f;
+    g_scene.ph_landed = 0.0f;
+    g_scene.has_detail = 0;
+    ss_vessel_setup();
+
+    const float kx = g_scene.key_dir.x / -g_scene.key_dir.y, kz = g_scene.key_dir.z / -g_scene.key_dir.y;
+
+    if (g_scene.mode == 0) {
+        g_scene.caust_min_x = -1.25f;
+        g_scene.caust_min_z = -1.25f;
+        g_scene.caust_scale = (float)(SS_OPT_CAUSTIC_N - 1) / 2.50f;
+
+        /* Pre-sum the U(32) harmonic wheel channels */
+        float e0 = 0.0f, e1 = 0.0f, e2 = 0.0f, p0 = 0.0f, p1 = 0.0f, p2 = 0.0f;
+        for (int k = 0; k < 12; ++k) {
+            float a = g_harmonics[k] + g_harmonics[64 + k] * 0.95f;
+            float ph = g_harmonics[32 + k];
+            if (k < 4) { e0 += a; p0 += ph; }
+            else if (k < 8) { e1 += a; p1 += ph; }
+            else { e2 += a; p2 += ph; }
+        }
+        g_scene.h_e0 = e0 * 0.25f; g_scene.h_e1 = e1 * 0.25f; g_scene.h_e2 = e2 * 0.25f;
+        g_scene.h_p0 = p0 * 0.25f; g_scene.h_p1 = p1 * 0.25f; g_scene.h_p2 = p2 * 0.25f;
+
+        float sym = g_uniforms[SS_U_HABIT_SYM] >= 3.0f ? g_uniforms[SS_U_HABIT_SYM] : 12.0f;
+        float chiral = g_uniforms[SS_U_HABIT_CHIRAL] < 0.0f ? -1.0f : 1.0f;
+        float sharp = ss_sat(g_uniforms[SS_U_HABIT_SHARP]);
+        float h_phase = g_uniforms[SS_U_HABIT_PHASE];
+        float h_ior = g_uniforms[SS_U_HABIT_IOR] > 1.1f ? g_uniforms[SS_U_HABIT_IOR] : 1.62f;
+        float t = g_uniforms[SS_U_TIME];
+
+        /* Equal-flux key-light rays through the hovering crystalline lens onto y = 0, refocused
+         * per wavelength (Cauchy spread) on top of the plinth pool. */
+        const V3 light = g_scene.key_dir;
+        const float step = 1.65f / 71.0f;
+        const float flux = step * step * g_scene.caust_scale * g_scene.caust_scale;
+        const float tr = flux * (0.30f + 0.70f * g_scene.pal0.x);
+        const float tg = flux * (0.34f + 0.66f * g_scene.pal0.y);
+        const float tb = flux * (0.38f + 0.62f * (g_scene.pal0.z * 0.75f + g_scene.pal2.z * 0.25f));
+        for (int gz = 0; gz < 72; ++gz) {
+            float wz = ((float)gz / 71.0f - 0.5f) * 1.65f;
+            for (int gx = 0; gx < 72; ++gx) {
+                float wx = ((float)gx / 71.0f - 0.5f) * 1.65f;
+                float r = ss_sqrt(wx * wx + wz * wz);
+                if (r > 0.78f) continue;
+                float inv_r = 1.0f / (r + 1e-5f);
+                float cs = wx * inv_r, sn = wz * inv_r;
+                float ang = (sn >= 0.0f ? 1.0f : -1.0f) * (1.0f - cs) * 1.5707963f;
+                float th = ang * chiral + h_phase;
+                float slope_r = -0.36f * r + 0.14f * ss_sin(r * 14.0f - t * 0.45f + g_scene.h_p0)
+                              + sharp * 0.09f * ss_cos(sym * th + t * 0.18f * chiral);
+                V3 n = v3_norm(v3(-cs * slope_r, 1.0f, -sn * slope_r));
+                V3 q = v3_refract(light, n, 1.0f / (h_ior - g_scene.lens_dr));
+                float ht = 0.42f / ss_fmax(0.20f, -q.y);
+                ss_splat_world(0, wx + q.x * ht, wz + q.z * ht, 1.0f, tr);
+                q = v3_refract(light, n, 1.0f / h_ior);
+                ht = 0.42f / ss_fmax(0.20f, -q.y);
+                ss_splat_world(1, wx + q.x * ht, wz + q.z * ht, 1.0f, tg);
+                q = v3_refract(light, n, 1.0f / (h_ior + g_scene.lens_db));
+                ht = 0.42f / ss_fmax(0.20f, -q.y);
+                ss_splat_world(2, wx + q.x * ht, wz + q.z * ht, 1.0f, tb);
+            }
+        }
+    } else {
+        uint32_t count = (uint32_t)(g_uniforms[SS_U_COUNT] > 0.0f ? g_uniforms[SS_U_COUNT] : 0.0f);
+        if (count > SS_OPT_MAX_ENTITIES) count = SS_OPT_MAX_ENTITIES;
+        const SsVessel *v = &g_scene.ves;
+
+        /* Photon map window: fitted to the vessel and its shadow throw, else the whole plinth */
+        if (v->on) {
+            const float hx = 0.5f * (v->bx1 - v->bx0), hz = 0.5f * (v->bz1 - v->bz0);
+            const float throw_x = 0.5f * v->by1 * kx, throw_z = 0.5f * v->by1 * kz;
+            const float half = (hx > hz ? hx : hz) + ss_fmax(ss_abs(throw_x), ss_abs(throw_z)) + 0.55f;
+            g_scene.caust_min_x = 0.5f * (v->bx0 + v->bx1) + throw_x - half;
+            g_scene.caust_min_z = 0.5f * (v->bz0 + v->bz1) + throw_z - half;
+            g_scene.caust_scale = (float)(SS_OPT_CAUSTIC_N - 1) / (2.0f * half);
+        } else {
+            g_scene.caust_min_x = -1.75f;
+            g_scene.caust_min_z = -1.75f;
+            g_scene.caust_scale = (float)(SS_OPT_CAUSTIC_N - 1) / 3.50f;
+        }
+
+        ss_build_liquid(count);
+
+        /* Free matter (everything outside the contained liquid): bounds, blob photons, density volume */
+        float splat_r = g_uniforms[SS_U_SPLAT_RAD] > 0.02f ? g_uniforms[SS_U_SPLAT_RAD] : 0.11f;
+        float k_rad = ss_fmax(0.135f, splat_r * 1.85f);   /* generous support for a seamless C^2 skin */
+        float min_x = 1e6f, min_y = 1e6f, min_z = 1e6f;
+        float max_x = -1e6f, max_y = -1e6f, max_z = -1e6f;
+        uint32_t nfree = 0;
+        const float cr = 0.80f * (0.30f + 0.70f * g_scene.pal0.x), cg = 0.80f * (0.34f + 0.66f * g_scene.pal0.y);
+        const float cb = 0.80f * (0.38f + 0.62f * g_scene.pal0.z);
+        if (g_scene.law != 2) {
+            for (uint32_t i = 0; i < count; ++i) {
+                if (g_contained[i]) continue;
+                const float *e = g_entities + i * 6u;
+                float x = e[0], y = e[1], z = e[2];
+                if (!(x * x + y * y + z * z < 1e4f)) { g_contained[i] = 2; continue; }   /* non-finite / far-flung: skipped */
+                ++nfree;
+                if (x < min_x) min_x = x;
+                if (x > max_x) max_x = x;
+                if (y < min_y) min_y = y;
+                if (y > max_y) max_y = y;
+                if (z < min_z) min_z = z;
+                if (z > max_z) max_z = z;
+                /* blob photon: direct light removed at the straight landing point, refocused beside it */
+                float h_above = ss_fmax(0.02f, y);
+                float lx = x + h_above * kx, lz = z + h_above * kz;
+                ss_splat_world(3, lx, lz, 1.4f, 0.30f);
+                ss_splat_world(0, lx + h_above * 0.062f, lz + h_above * 0.03f, 1.2f, cr);
+                ss_splat_world(1, lx + h_above * 0.050f, lz + h_above * 0.03f, 1.2f, cg);
+                ss_splat_world(2, lx + h_above * 0.038f, lz + h_above * 0.03f, 1.2f, cb);
+            }
+        }
+        g_scene.vol_parcels = (int)nfree;
+
+        if (nfree > 0) {
+            float pad = k_rad * 1.45f + 0.06f;
+            g_scene.bmin = v3(min_x - pad, ss_fmax(-0.35f, min_y - pad), min_z - pad);
+            g_scene.bmax = v3(max_x + pad, max_y + pad, max_z + pad);
+            g_scene.bsize = v3(
+                ss_fmax(0.35f, g_scene.bmax.x - g_scene.bmin.x),
+                ss_fmax(0.35f, g_scene.bmax.y - g_scene.bmin.y),
+                ss_fmax(0.35f, g_scene.bmax.z - g_scene.bmin.z)
+            );
+            g_scene.inv_bsize = v3(1.0f / g_scene.bsize.x, 1.0f / g_scene.bsize.y, 1.0f / g_scene.bsize.z);
+
+            __builtin_memset(g_vol_rho, 0, sizeof(g_vol_rho));
+            __builtin_memset(g_vol_spd, 0, sizeof(g_vol_spd));
+            __builtin_memset(g_bricks, 0, sizeof(g_bricks));
+
+            const int N = SS_OPT_VOL_N;
+            const float nm1 = (float)(N - 1);
+            const float rx_g = ss_fmin(4.0f, ss_fmax(1.85f, k_rad * g_scene.inv_bsize.x * nm1));
+            const float ry_g = ss_fmin(4.0f, ss_fmax(1.85f, k_rad * g_scene.inv_bsize.y * nm1));
+            const float rz_g = ss_fmin(4.0f, ss_fmax(1.85f, k_rad * g_scene.inv_bsize.z * nm1));
+            const float eff_rx = (rx_g / nm1) * g_scene.bsize.x;
+            const float eff_ry = (ry_g / nm1) * g_scene.bsize.y;
+            const float eff_rz = (rz_g / nm1) * g_scene.bsize.z;
+            const float inv_rx2 = 1.0f / (eff_rx * eff_rx);
+            const float inv_ry2 = 1.0f / (eff_ry * eff_ry);
+            const float inv_rz2 = 1.0f / (eff_rz * eff_rz);
+            const float cell_wx = g_scene.bsize.x / nm1;
+            const float cell_wy = g_scene.bsize.y / nm1;
+            const float cell_wz = g_scene.bsize.z / nm1;
+
+            for (uint32_t i = 0; i < count; ++i) {
+                if (g_contained[i]) continue;
+                const float *e = g_entities + i * 6u;
+                float px = e[0], py = e[1], pz = e[2];
+                float spd = ss_sqrt(e[3] * e[3] + e[4] * e[4] + e[5] * e[5]);
+                float gx = (px - g_scene.bmin.x) * g_scene.inv_bsize.x * nm1;
+                float gy = (py - g_scene.bmin.y) * g_scene.inv_bsize.y * nm1;
+                float gz = (pz - g_scene.bmin.z) * g_scene.inv_bsize.z * nm1;
+
+                int x0 = (int)(gx - rx_g); if (x0 < 1) x0 = 1;
+                int x1 = (int)(gx + rx_g) + 1; if (x1 > N - 2) x1 = N - 2;
+                int y0 = (int)(gy - ry_g); if (y0 < 1) y0 = 1;
+                int y1 = (int)(gy + ry_g) + 1; if (y1 > N - 2) y1 = N - 2;
+                int z0 = (int)(gz - rz_g); if (z0 < 1) z0 = 1;
+                int z1 = (int)(gz + rz_g) + 1; if (z1 > N - 2) z1 = N - 2;
+
+                for (int iz = z0; iz <= z1; ++iz) {
+                    float dz = (g_scene.bmin.z + (float)iz * cell_wz) - pz;
+                    float qz = dz * dz * inv_rz2;
+                    if (qz >= 1.0f) continue;
+                    int z_off = iz * N * N;
+                    for (int iy = y0; iy <= y1; ++iy) {
+                        float dy = (g_scene.bmin.y + (float)iy * cell_wy) - py;
+                        float qyz = qz + dy * dy * inv_ry2;
+                        if (qyz >= 1.0f) continue;
+                        int yz_off = z_off + iy * N;
+                        for (int ix = x0; ix <= x1; ++ix) {
+                            float dx = (g_scene.bmin.x + (float)ix * cell_wx) - px;
+                            float q = 1.0f - (qyz + dx * dx * inv_rx2);
+                            if (q <= 0.0f) continue;
+                            /* C^2 cubic kernel q^3 for smooth normals */
+                            float wgt = q * q * q;
+                            g_vol_rho[yz_off + ix] += wgt;
+                            g_vol_spd[yz_off + ix] += wgt * spd;
+                        }
+                    }
+                }
+            }
+
+            /* One separable smoothing pass when coherence is high (glossy liquid / sculpture skin) */
+            if (g_uniforms[SS_U_COHERENCE] > 0.35f) {
+                for (int z = 1; z < N - 1; ++z) {
+                    for (int y = 1; y < N - 1; ++y) {
+                        int row = z * N * N + y * N;
+                        for (int x = 1; x < N - 1; ++x) {
+                            int idx = row + x;
+                            g_vol_tmp[idx] = 0.25f * (g_vol_rho[idx - 1] + g_vol_rho[idx + 1]) + 0.50f * g_vol_rho[idx];
+                        }
+                    }
+                }
+                for (int z = 1; z < N - 1; ++z) {
+                    for (int y = 1; y < N - 1; ++y) {
+                        int row = z * N * N + y * N;
+                        for (int x = 1; x < N - 1; ++x) {
+                            int idx = row + x;
+                            g_vol_rho[idx] = 0.25f * (g_vol_tmp[idx - N] + g_vol_tmp[idx + N]) + 0.50f * g_vol_tmp[idx];
+                        }
+                    }
+                }
+            }
+
+            float coh = ss_sat(g_uniforms[SS_U_COHERENCE]);
+            g_scene.iso_level = 0.22f + 0.16f * coh;
+            g_scene.has_volume = 1;
+
+            /* N3a occupancy bricks (each brick spans 4x4x4 volume cells + a 1-cell halo) */
+            const float brick_thresh = g_scene.iso_level * 0.45f;
+            for (int bz = 0; bz < SS_OPT_BRICK_N; ++bz) {
+                for (int by = 0; by < SS_OPT_BRICK_N; ++by) {
+                    for (int bx = 0; bx < SS_OPT_BRICK_N; ++bx) {
+                        int x0 = bx * 4 - 1; if (x0 < 0) x0 = 0;
+                        int x1 = bx * 4 + 4; if (x1 >= N) x1 = N - 1;
+                        int y0 = by * 4 - 1; if (y0 < 0) y0 = 0;
+                        int y1 = by * 4 + 4; if (y1 >= N) y1 = N - 1;
+                        int z0 = bz * 4 - 1; if (z0 < 0) z0 = 0;
+                        int z1 = bz * 4 + 4; if (z1 >= N) z1 = N - 1;
+                        uint8_t active = 0;
+                        for (int iz = z0; iz <= z1 && !active; ++iz) {
+                            for (int iy = y0; iy <= y1 && !active; ++iy) {
+                                int row = iz * N * N + iy * N;
+                                for (int ix = x0; ix <= x1; ++ix) {
+                                    if (g_vol_rho[row + ix] >= brick_thresh) { active = 1; break; }
+                                }
+                            }
+                        }
+                        g_bricks[(bz * SS_OPT_BRICK_N + by) * SS_OPT_BRICK_N + bx] = active;
+                    }
+                }
+            }
+        }
+
+        if (v->on) ss_trace_photons();
+    }
+
+    ss_blur_map();
+    ss_build_structure();
+}
+
+void ss_opt_active_rect(uint32_t *out_rect4) {
+    if (!out_rect4) return;
+    out_rect4[0] = g_scene.act_x0;
+    out_rect4[1] = g_scene.act_y0;
+    out_rect4[2] = g_scene.act_x1;
+    out_rect4[3] = g_scene.act_y1;
+}
+
+/* ── Mode 0: Sovereign Crystalline Stillness Lens ────────────────────────── */
+
+static V3 ss_shade_stillness_ray(V3 eye, V3 ray) {
+    const V3 pal0 = g_scene.pal0, pal2 = g_scene.pal2;
     float sym = g_uniforms[SS_U_HABIT_SYM] >= 3.0f ? g_uniforms[SS_U_HABIT_SYM] : 12.0f;
     float rings = g_uniforms[SS_U_HABIT_RINGS] >= 3.0f ? g_uniforms[SS_U_HABIT_RINGS] : 6.0f;
     float chiral = g_uniforms[SS_U_HABIT_CHIRAL] < 0.0f ? -1.0f : 1.0f;
@@ -911,12 +2317,12 @@ static V3 ss_shade_stillness_ray(V3 eye, V3 ray) {
     float t = g_uniforms[SS_U_TIME];
     float pulse = 1.0f + g_uniforms[SS_U_POINTER_ENERGY] * 0.40f + g_uniforms[SS_U_VOICE_ACTIVE] * 0.35f;
 
-    /* Background dark studio floor with focused cymatic caustics */
-    V3 bg = ss_studio_floor(eye, ray, pal0, pal2, 0.0f, 0.65f, 0);
+    /* Dark studio plinth with the lens's focused cymatic caustics and its key-light shadow */
+    int on;
+    V3 bg = ss_studio_floor(eye, ray, &on);
 
-    /* Intersect hovering crystal meniscus lens centered at (0, 0.38, 0), radius 0.80 */
+    /* Hovering crystal meniscus lens: ellipsoid x^2 + (2.45 (y - 0.38))^2 + z^2 = 0.78^2 */
     V3 oc = v3_sub(eye, v3(0.0f, 0.38f, 0.0f));
-    /* Ellipsoidal bounding lens (x^2 + (y*2.6)^2 + z^2 <= 0.82^2) */
     V3 sc_o = v3(oc.x, oc.y * 2.45f, oc.z);
     V3 sc_d = v3(ray.x, ray.y * 2.45f, ray.z);
     float a = v3_dot(sc_d, sc_d);
@@ -937,7 +2343,7 @@ static V3 ss_shade_stillness_ray(V3 eye, V3 ray) {
     float ang = (sn >= 0.0f ? 1.0f : -1.0f) * (1.0f - cs) * 1.5707963f;
     float th = ang * chiral + h_phase;
 
-    /* Sculpt normal with live U(32) cymatic standing waves & sovereign crystal facets */
+    /* Normal sculpted by the live U(32) cymatic standing waves and the sovereign crystal facets */
     float cym1 = ss_sin(r_xz * rings * SS_PI * 1.55f - t * 0.44f + g_scene.h_p0);
     float cym2 = ss_cos(sym * th + r_xz * 7.5f + t * 0.26f * chiral + g_scene.h_p1);
     float facet = sharp * 0.16f * ss_sin(sym * th + t * 0.14f * chiral);
@@ -949,19 +2355,19 @@ static V3 ss_shade_stillness_ray(V3 eye, V3 ray) {
     float cos_v = ss_sat(-v3_dot(n, ray));
     float F = ss_fresnel_dielectric(cos_v, ior);
 
-    /* Cauchy RGB chromatic dispersion through the hovering crystal lens */
-    V3 tr_r = v3_refract(ray, n, 1.0f / (ior - 0.026f));
+    /* Cauchy RGB dispersion through the lens */
+    V3 tr_r = v3_refract(ray, n, 1.0f / (ior - g_scene.lens_dr));
     V3 tr_g = v3_refract(ray, n, 1.0f / ior);
-    V3 tr_b = v3_refract(ray, n, 1.0f / (ior + 0.032f));
+    V3 tr_b = v3_refract(ray, n, 1.0f / (ior + g_scene.lens_db));
     float chord = ss_fmax(0.05f, (t2 - t1) * 0.85f);
     V3 exit_p = v3_add(hit, v3_mul(tr_g, chord));
 
-    V3 bg_r = ss_studio_floor(exit_p, tr_r, pal0, pal2, 0.0f, 0.65f, 0);
-    V3 bg_g = ss_studio_floor(exit_p, tr_g, pal0, pal2, 0.0f, 0.65f, 0);
-    V3 bg_b = ss_studio_floor(exit_p, tr_b, pal0, pal2, 0.0f, 0.65f, 0);
+    V3 bg_r = ss_studio_floor(exit_p, tr_r, &on);
+    V3 bg_g = ss_studio_floor(exit_p, tr_g, &on);
+    V3 bg_b = ss_studio_floor(exit_p, tr_b, &on);
     V3 refr = v3(bg_r.x, bg_g.y, bg_b.z);
 
-    /* Beer-Lambert crystal clarity + subtle internal Aquarius r* = 1/sqrt(2) harmonic glow */
+    /* Beer-Lambert crystal clarity + the internal r* = 1/sqrt(2) harmonic ring */
     float abs_k = 0.42f;
     refr.x *= ss_exp_minus((1.05f - pal0.x) * abs_k * chord);
     refr.y *= ss_exp_minus((1.05f - pal0.y) * abs_k * chord);
@@ -970,193 +2376,308 @@ static V3 ss_shade_stillness_ray(V3 eye, V3 ray) {
     float eq_ring = ss_peak(r_xz - 0.55f, 0.020f) * (0.14f + 0.22f * g_scene.h_e1) * pulse;
     refr = v3_add(refr, v3_mul(pal2, eq_ring));
 
-    V3 refl_dir = v3_mirror(ray, n);
-    V3 env = ss_studio_environment(refl_dir, 0.025f + (1.0f - sharp) * 0.04f, pal0, pal1);
+    /* Studio reflection with thin-film viewing-angle iridescence on the crystal skin */
+    V3 env = ss_studio_environment(v3_mirror(ray, n), 0.30f + (1.0f - sharp) * 0.08f + g_scene.lens_rough, 1.0f);
+    env = ss_film_tint(env, cos_v, 1.6f + 2.6f * r_xz, 0.5f * g_scene.irid);
 
     float edge_fade = ss_ramp(0.79f, 0.64f, r_xz);
     V3 glass_col = v3_mix(refr, env, F);
     return v3_mix(bg, glass_col, edge_fade);
 }
 
-/* ── Mode 1: Universal Photorealistic 3D Physical Matter & Glass Raytracer ── */
+/* ── Mode 1: Physical Matter and Glass ───────────────────────────────────── */
 
-static V3 ss_shade_world_ray(V3 eye, V3 ray, float pixel_footprint) {
-    V3 pal0 = v3(g_uniforms[SS_U_PAL0_R], g_uniforms[SS_U_PAL0_G], g_uniforms[SS_U_PAL0_B]);
-    V3 pal1 = v3(g_uniforms[SS_U_PAL1_R], g_uniforms[SS_U_PAL1_G], g_uniforms[SS_U_PAL1_B]);
-    V3 pal2 = v3(g_uniforms[SS_U_PAL2_R], g_uniforms[SS_U_PAL2_G], g_uniforms[SS_U_PAL2_B]);
-
-    int has_shell = g_uniforms[SS_U_SHELL_VISIBLE] >= 0.5f ? 1 : 0;
-    float sh_rbase = g_uniforms[SS_U_SHELL_RBASE];
-    float sh_angle = g_uniforms[SS_U_SHELL_ANGLE];
-    float sh_gx = sh_rbase - ss_cos(sh_angle) * sh_rbase;
-
-    /* Optional gravitational Schwarzschild/Einstein lensing around dark horizon core */
-    float horiz_r = g_uniforms[SS_U_HORIZON_RAD];
+static V3 ss_shade_world_ray(V3 eye, V3 ray, float pixel_fp) {
+    /* Optional Schwarzschild / Einstein lensing around a dark horizon core */
+    const float horiz_r = g_uniforms[SS_U_HORIZON_RAD];
     if (horiz_r > 0.01f) {
         V3 oc = v3_sub(eye, v3(0.0f, 0.50f, 0.0f));
         float b = v3_dot(oc, ray);
         float c = v3_dot(oc, oc) - horiz_r * horiz_r;
         float d2 = v3_dot(oc, oc) - b * b;
-        if (b < 0.0f && b * b - c > 0.0f) {
-            return v3(0.0f, 0.0f, 0.0f); /* Pure event horizon */
-        }
-        /* Smooth relativistic ray deflection toward horizon mass */
+        if (b < 0.0f && b * b - c > 0.0f) return v3(0.0f, 0.0f, 0.0f);    /* event horizon */
         float impact = ss_sqrt(ss_fmax(0.001f, d2));
         V3 closest = v3_add(oc, v3_mul(ray, -b));
         float bend_amt = (horiz_r * horiz_r * 0.42f) / (impact * impact + 0.02f);
         ray = v3_norm(v3_sub(ray, v3_mul(v3_norm(closest), bend_amt)));
     }
 
-    V3 color = ss_studio_floor(eye, ray, pal0, pal2, sh_gx, sh_rbase, has_shell);
+    const SsVessel *v = &g_scene.ves;
+    V3 color;
+    SsVHit vh;
+    int hv = 0;
+    V3 ol = eye, dl = ray;
+    if (v->on) {
+        ol = ss_to_local_pt(eye);
+        dl = ss_to_local_dir(ray);
+        hv = ss_vessel_hit(v, ol, dl, 0.05f, SS_M_ALL, &vh);
+    }
+    int hm = 0;
+    V3 mcol = v3(0.0f, 0.0f, 0.0f);
+    if (g_scene.has_volume || g_scene.law == 2) mcol = ss_shade_matter(eye, ray, pixel_fp, hv ? vh.t : 1e6f, &hm);
+    if (hm) {
+        color = mcol;
+    } else if (hv) {
+        SsWalk w;
+        ss_walk(ol, dl, vh, 0, pixel_fp, &w);
+        color = w.L;
+    } else {
+        int on;
+        color = ss_studio_floor(eye, ray, &on);
+    }
 
     if (horiz_r > 0.01f) {
         V3 oc = v3_sub(eye, v3(0.0f, 0.50f, 0.0f));
         float b = v3_dot(oc, ray);
         float impact = ss_sqrt(ss_fmax(0.0f, v3_dot(oc, oc) - b * b));
         float photon_ring = ss_peak(impact - horiz_r * 1.07f, 0.020f);
-        color = v3_add(color, v3_mul(pal1, photon_ring * 1.85f));
+        color = v3_add(color, v3_mul(g_scene.pal1, photon_ring * 1.85f));
+    }
+    return color;
+}
+
+/* ── Scanline Span Renderer [y_start, y_end) -> RGBA8888 ─────────────────── */
+
+typedef struct {
+    V3 base;                    /* fwd + up * lens * v */
+    int has_floor;              /* scanline sees the plinth plane */
+    float px0, pz0, dpx, dpz;   /* plinth point of pixel x: (px0 + x * dpx, pz0 + x * dpz) */
+    int fx0, fx1;               /* exact plinth disc span */
+    int dx0, dx1;               /* detailed plinth interval: photon map lookups and the satin mirror image */
+    int sx0, sx1;               /* satin mirror-image interval inside it */
+    int qx0, qx1;               /* per-pixel ray interval (everything standing above the plinth) */
+} SsRow;
+
+static void ss_row_setup(uint32_t y, SsRow *r) {
+    const int w = (int)g_scene.width;
+    float v_ndc = 1.0f - 2.0f * (((float)y + 0.5f) * g_scene.inv_h);
+    r->base = v3_add(g_scene.fwd, v3_mul(g_scene.up, g_scene.lens * v_ndc));
+    r->has_floor = 0;
+    r->fx0 = 0; r->fx1 = 0;
+    r->dx0 = 0; r->dx1 = 0;
+    r->sx0 = 0; r->sx1 = 0;
+    r->qx0 = 0; r->qx1 = 0;
+
+    if (!g_scene.straight) {
+        ss_aperture_chord(y, &r->qx0, &r->qx1);
+        return;
     }
 
-    SsGlassShellHit shell;
-    ss_trace_glass_shell(eye, ray, &shell);
-
-    /* Far glass wall subtle dielectric reflection & green-cyan soda-lime tint */
-    if (shell.hit_far) {
-        float cos_f = ss_sat(-v3_dot(shell.norm_far, ray));
-        float f_far = ss_fresnel_dielectric(cos_f, 1.50f);
-        V3 env_far = ss_studio_environment(v3_mirror(ray, shell.norm_far), 0.05f, pal0, pal1);
-        color = v3_add(v3_mul(color, 0.94f), v3_mul(env_far, f_far * 0.28f));
-    }
-
-    /* Intersect live matter: either exact wave tank (law == 2) or 48^3 smooth 3D isosurface */
-    int hit_matter = 0;
-    float t_matter = 1e6f;
-    float thickness = 0.25f;
-    V3 hit_p = v3(0.0f, 0.0f, 0.0f);
-    V3 hit_n = v3(0.0f, 1.0f, 0.0f);
-    int is_tank_side = 0;
-
-    if (g_scene.law == 2) {
-        hit_matter = ss_trace_wave_tank(eye, ray, &hit_p, &hit_n, &t_matter, &is_tank_side);
-        thickness = ss_fmax(0.05f, hit_p.y * 1.15f);
-    } else {
-        hit_matter = ss_trace_isosurface(eye, ray, &t_matter, &hit_p, &thickness);
-        if (hit_matter) {
-            hit_n = ss_sample_vol_normal(hit_p);
-        }
-    }
-
-    if (hit_matter) {
-        float ior = g_uniforms[SS_U_IOR] > 1.03f ? g_uniforms[SS_U_IOR] : 1.333f;
-        float metallic = ss_sat(g_uniforms[SS_U_METALLIC]);
-        float emissive = ss_sat(g_uniforms[SS_U_EMISSIVE]);
-        float coh = ss_sat(g_uniforms[SS_U_COHERENCE]);
-        float t = g_uniforms[SS_U_TIME];
-        float spd = g_scene.law == 2 ? 0.35f : ss_sample_vol_spd(hit_p) / ss_fmax(0.2f, ss_sample_vol_rho(hit_p));
-
-        /* Footprint-filtered capillary micro-wave normal closure (optics.c anti-aliased detail) */
-        float fp = pixel_footprint * t_matter;
-        float filter = 1.0f - ss_ramp(0.002f, 0.014f, fp);
-        if (filter > 0.01f && !is_tank_side && metallic < 0.7f) {
-            float a = ss_sin_turns(hit_p.x * 11.0f + hit_p.z * 7.0f - 0.48f * t);
-            float b = ss_sin_turns(hit_p.z * 17.0f - hit_p.x * 9.0f + 0.63f * t);
-            float cap = (0.012f + 0.032f * ss_sat(spd * 0.4f)) * filter * coh;
-            hit_n = v3_norm(v3(hit_n.x + cap * (a + 0.4f * b), hit_n.y, hit_n.z + cap * (0.4f * a - 0.8f * b)));
-        }
-
-        /* Ensure normal faces incoming ray */
-        if (v3_dot(hit_n, ray) > 0.0f) hit_n = v3_mul(hit_n, -1.0f);
-
-        float cos_v = ss_sat(-v3_dot(hit_n, ray));
-        float F_diel = ss_fresnel_dielectric(cos_v, ior);
-        float F = ss_mix(F_diel, 0.78f + 0.22f * F_diel, metallic);
-
-        float rough = ss_sat(g_uniforms[SS_U_ROUGHNESS] + (1.0f - coh) * 0.16f);
-        V3 refl_dir = v3_mirror(ray, hit_n);
-        V3 env = ss_studio_environment(refl_dir, rough, pal0, pal1);
-        /* Conductors (mercury / molten gold / copper) tint specular reflections by base albedo */
-        V3 refl_col = v3(
-            env.x * ss_mix(1.0f, pal0.x, metallic),
-            env.y * ss_mix(1.0f, pal0.y, metallic),
-            env.z * ss_mix(1.0f, pal0.z, metallic)
-        );
-
-        /* Refracted interior ray + optional Cauchy RGB dispersion for high-IOR crystals */
-        float disp = g_uniforms[SS_U_DISPERSION] + (ior > 1.58f ? (ior - 1.58f) * 0.06f : 0.0f);
-        V3 tr_g = v3_refract(ray, hit_n, 1.0f / ior);
-        V3 exit_p = v3_add(hit_p, v3_mul(tr_g, thickness));
-
-        V3 behind_g = ss_studio_floor(exit_p, tr_g, pal0, pal2, sh_gx, sh_rbase, has_shell);
-        if (tr_g.y > -0.02f) {
-            behind_g = v3_add(behind_g, v3_mul(ss_studio_environment(tr_g, rough + 0.08f, pal0, pal1), 0.38f));
-        }
-        V3 behind = behind_g;
-        if (disp > 0.002f && metallic < 0.3f) {
-            V3 tr_r = v3_refract(ray, hit_n, 1.0f / ss_fmax(1.05f, ior - disp));
-            V3 tr_b = v3_refract(ray, hit_n, 1.0f / (ior + disp));
-            V3 br = ss_studio_floor(exit_p, tr_r, pal0, pal2, sh_gx, sh_rbase, has_shell);
-            V3 bb = ss_studio_floor(exit_p, tr_b, pal0, pal2, sh_gx, sh_rbase, has_shell);
-            behind = v3(br.x, behind_g.y, bb.z);
-        }
-
-        /* Beer-Lambert exponential RGB extinction + deep volumetric in-scatter */
-        float trR = ss_exp_minus(g_uniforms[SS_U_ABS_R] * thickness * 1.45f);
-        float trG = ss_exp_minus(g_uniforms[SS_U_ABS_G] * thickness * 1.45f);
-        float trB = ss_exp_minus(g_uniforms[SS_U_ABS_B] * thickness * 1.45f);
-
-        V3 scatter = v3(pal0.x * 0.16f + pal2.x * 0.06f,
-                        pal0.y * 0.22f + pal2.y * 0.08f,
-                        pal0.z * 0.26f + pal2.z * 0.10f);
-        V3 body = v3(
-            behind.x * trR + scatter.x * (1.0f - trR),
-            behind.y * trG + scatter.y * (1.0f - trG),
-            behind.z * trB + scatter.z * (1.0f - trB)
-        );
-        body = v3_mul(body, 1.0f - metallic * 0.92f);
-
-        color = v3_mix(body, refl_col, F);
-
-        if (is_tank_side) {
-            /* Crisp waterline meniscus along vertical tank pane */
-            float edge = ss_peak(hit_p.y - 0.34f, 0.008f);
-            color = v3_mix(color, v3(0.55f, 0.86f, 0.88f), edge * 0.62f);
-        } else {
-            /* Subsurface crest glow & controlled emissive radiance */
-            float crest = ss_sat(spd * 0.28f + (1.0f - cos_v) * 0.25f);
-            float sub = (0.008f + 0.045f * crest) * (1.0f - metallic);
-            color = v3_add(color, v3_mul(pal0, sub));
-            if (emissive > 0.01f) {
-                float em = emissive * (0.45f + 0.75f * ss_sat(spd * 0.4f) + 0.35f * (1.0f - cos_v));
-                color = v3_add(color, v3_mul(v3_mix(pal0, pal1, 0.38f), em));
+    float dlo = 1e9f, dhi = -1e9f;      /* caustic-lit interval in pixel units */
+    if (r->base.y < -1e-5f) {
+        /* right.y == 0, so the plinth parameter is constant along the scanline */
+        float s = -g_scene.eye.y / r->base.y;
+        V3 a = v3_add(g_scene.eye, v3_mul(r->base, s));
+        float bux = s * g_scene.lens_u * g_scene.right.x;
+        float buz = s * g_scene.lens_u * g_scene.right.z;
+        r->dpx = bux * (2.0f * g_scene.inv_w);
+        r->dpz = buz * (2.0f * g_scene.inv_w);
+        r->px0 = a.x + bux * (g_scene.inv_w - 1.0f);
+        r->pz0 = a.z + buz * (g_scene.inv_w - 1.0f);
+        float qa = r->dpx * r->dpx + r->dpz * r->dpz;
+        float qb = 2.0f * (r->px0 * r->dpx + r->pz0 * r->dpz);
+        float qc = r->px0 * r->px0 + r->pz0 * r->pz0 - (SS_FLOOR_R - 1e-4f) * (SS_FLOOR_R - 1e-4f);
+        float disc = qb * qb - 4.0f * qa * qc;
+        if (qa > 1e-20f && disc > 0.0f) {
+            float sq = ss_sqrt(disc);
+            float xa = (-qb - sq) / (2.0f * qa), xb = (-qb + sq) / (2.0f * qa);
+            int x0 = ss_ifloor(xa) + 1, x1 = ss_ifloor(xb) + 1;
+            if (x0 < 0) x0 = 0;
+            if (x1 > w) x1 = w;
+            if (x1 > x0) {
+                r->has_floor = 1;
+                r->fx0 = x0; r->fx1 = x1;
+                if (g_scene.has_detail) {
+                    float lo = (float)x0, hi = (float)x1;
+                    if (ss_abs(r->dpx) > 1e-12f) {
+                        float u0 = (g_scene.det_x0 - r->px0) / r->dpx, u1 = (g_scene.det_x1 - r->px0) / r->dpx;
+                        if (u0 > u1) { float t = u0; u0 = u1; u1 = t; }
+                        if (u0 > lo) lo = u0;
+                        if (u1 < hi) hi = u1;
+                    } else if (r->px0 < g_scene.det_x0 || r->px0 > g_scene.det_x1) { hi = lo - 1.0f; }
+                    if (ss_abs(r->dpz) > 1e-12f) {
+                        float u0 = (g_scene.det_z0 - r->pz0) / r->dpz, u1 = (g_scene.det_z1 - r->pz0) / r->dpz;
+                        if (u0 > u1) { float t = u0; u0 = u1; u1 = t; }
+                        if (u0 > lo) lo = u0;
+                        if (u1 < hi) hi = u1;
+                    } else if (r->pz0 < g_scene.det_z0 || r->pz0 > g_scene.det_z1) { hi = lo - 1.0f; }
+                    if (hi > lo) { dlo = lo - 1.0f; dhi = hi + 2.0f; }
+                }
             }
         }
     }
 
-    /* Near Analytical Glass Wall Composite with True Wet-Contact Index Matching */
-    if (shell.hit_near && (!hit_matter || shell.t_near < t_matter + 0.045f)) {
-        float rho_wall = g_scene.has_volume ? ss_sample_vol_rho(shell.pos_near) : 0.0f;
-        float wet = ss_ramp(g_scene.iso_level * 0.45f, g_scene.iso_level * 1.05f, rho_wall);
-
-        float cos_g = ss_sat(-v3_dot(shell.norm_near, ray));
-        float f_dry = ss_fresnel_dielectric(cos_g, 1.50f);
-        /* Below the wet meniscus, internal glass->liquid IOR ratio is 1.333/1.50 -> reflection vanishes! */
-        float f_wet = ss_fresnel_dielectric(cos_g, 1.50f) * 0.48f;
-        float f_glass = ss_mix(f_dry, f_wet, wet);
-
-        /* Capillary wetting meniscus line right where wet transitions 0 -> 1 */
-        float meniscus = 4.0f * wet * (1.0f - wet);
-
-        V3 env_glass = ss_studio_environment(v3_mirror(ray, shell.norm_near), 0.022f, pal0, pal1);
-        /* Subtle optical soda-lime edge absorption + toroidal rim & base highlights */
-        color = v3(color.x * 0.955f, color.y * 0.980f, color.z * 0.985f);
-        color = v3_add(color, v3_mul(env_glass, f_glass * 0.88f));
-        color = v3_add(color, v3_mul(v3(0.68f, 0.88f, 0.94f), meniscus * 0.32f + shell.rim_band * 0.44f + shell.base_band * 0.20f));
+    if (dhi > dlo) {
+        int d0 = ss_ifloor(dlo), d1 = ss_ifloor(dhi) + 1;
+        if (d0 < r->fx0) d0 = r->fx0;
+        if (d1 > r->fx1) d1 = r->fx1;
+        if (d1 > d0) { r->dx0 = d0; r->dx1 = d1; }
     }
+    if (r->has_floor && g_scene.has_mir && (int)y >= g_scene.mir_y0 && (int)y < g_scene.mir_y1) {
+        int s0 = g_scene.mir_x0 > r->fx0 ? g_scene.mir_x0 : r->fx0;
+        int s1 = g_scene.mir_x1 < r->fx1 ? g_scene.mir_x1 : r->fx1;
+        if (s1 > s0) {
+            r->sx0 = s0; r->sx1 = s1;
+            if (r->dx1 > r->dx0) {
+                if (s0 < r->dx0) r->dx0 = s0;
+                if (s1 > r->dx1) r->dx1 = s1;
+            } else {
+                r->dx0 = s0; r->dx1 = s1;
+            }
+        }
+    }
+    int q0 = w, q1 = 0;
+    if (g_scene.has_obj && (int)y >= g_scene.obj_y0 && (int)y < g_scene.obj_y1 && g_scene.obj_x1 > g_scene.obj_x0) {
+        if (g_scene.obj_x0 < q0) q0 = g_scene.obj_x0;
+        if (g_scene.obj_x1 > q1) q1 = g_scene.obj_x1;
+    }
+    if (q1 > q0) { r->qx0 = q0; r->qx1 = q1; }
 
-    return color;
+    /* Everything outside the aperture chord of this scanline is #000000 */
+    int ax0, ax1;
+    ss_aperture_chord(y, &ax0, &ax1);
+    if (r->has_floor) {
+        if (r->fx0 < ax0) r->fx0 = ax0;
+        if (r->fx1 > ax1) r->fx1 = ax1;
+        if (r->fx1 <= r->fx0) { r->has_floor = 0; r->fx0 = 0; r->fx1 = 0; }
+    }
+    if (r->qx1 > r->qx0) {
+        if (r->qx0 < ax0) r->qx0 = ax0;
+        if (r->qx1 > ax1) r->qx1 = ax1;
+        if (r->qx1 <= r->qx0) { r->qx0 = 0; r->qx1 = 0; }
+    }
 }
 
-/* ── Parallel Scanline Strip Renderer [y_start, y_end) -> RGBA8888 ───────── */
+/* Smooth plinth outside the photon-lit rectangle: radial table x 10 cm calibration grid */
+static void ss_fill_plinth(const SsRow *r, int x0, int x1) {
+    const float scale = g_scene.lut_scale;
+    const float top = (float)(SS_LUT_N - 1);
+    for (int x = x0; x < x1; ++x) {
+        float fx = (float)x;
+        float px = r->px0 + fx * r->dpx, pz = r->pz0 + fx * r->dpz;
+        float f = (px * px + pz * pz) * scale;
+        if (f > top) f = top;
+        int i = (int)f;
+        float t = f - (float)i;
+        float lum = g_lut[i] + t * (g_lut[i + 1] - g_lut[i]);
+        float gx = ss_abs(ss_frac(px * 5.0f + 0.5f) - 0.5f);
+        float gz = ss_abs(ss_frac(pz * 5.0f + 0.5f) - 0.5f);
+        float grid = ss_fmax(ss_peak(gx, 0.012f), ss_peak(gz, 0.012f));
+        lum *= 1.0f - 0.12f * grid;
+        g_row_r[x] = lum * 0.88f;
+        g_row_g[x] = lum * 0.98f;
+        g_row_b[x] = lum * 1.08f;
+    }
+}
+
+/* Photon-lit plinth: the same table, the key-light shadow and the transmitted R, G, B flux read
+ * from the map wherever its coarse occupancy grid reports light or shadow */
+static void ss_fill_plinth_detail(const SsRow *r, int x0, int x1) {
+    const int N = SS_OPT_CAUSTIC_N;
+    const float scale = g_scene.lut_scale;
+    const float top = (float)(SS_LUT_N - 1);
+    const float cs = g_scene.caust_scale, mx = g_scene.caust_min_x, mz = g_scene.caust_min_z;
+    const float gm1 = g_scene.caust_gain - 1.0f;
+    for (int x = x0; x < x1; ++x) {
+        float fx = (float)x;
+        float px = r->px0 + fx * r->dpx, pz = r->pz0 + fx * r->dpz;
+        float f = (px * px + pz * pz) * scale;
+        if (f > top) f = top;
+        int i = (int)f;
+        float t = f - (float)i;
+        float lum = g_lut[i] + t * (g_lut[i + 1] - g_lut[i]);
+        float gx = ss_abs(ss_frac(px * 5.0f + 0.5f) - 0.5f);
+        float gz = ss_abs(ss_frac(pz * 5.0f + 0.5f) - 0.5f);
+        float grid = ss_fmax(ss_peak(gx, 0.012f), ss_peak(gz, 0.012f));
+        lum *= 1.0f - 0.12f * grid;
+        float cr = 0.0f, cg = 0.0f, cb = 0.0f;
+        const float mu = (px - mx) * cs, mv = (pz - mz) * cs;
+        if (mu > 0.0f && mv > 0.0f && mu < (float)(N - 1) && mv < (float)(N - 1)) {
+            const int ix = (int)mu, iz = (int)mv;
+            if (g_caus_occ[(iz >> 2) * SS_OCC_N + (ix >> 2)]) {
+                const float fu = mu - (float)ix, fv = mv - (float)iz;
+                const float *p = g_caustic + (iz * N + ix) * 4;
+                const float *q = p + N * 4;
+                const float w00 = (1.0f - fu) * (1.0f - fv), w10 = fu * (1.0f - fv), w01 = (1.0f - fu) * fv, w11 = fu * fv;
+                cr = p[0] * w00 + p[4] * w10 + q[0] * w01 + q[4] * w11;
+                cg = p[1] * w00 + p[5] * w10 + q[1] * w01 + q[5] * w11;
+                cb = p[2] * w00 + p[6] * w10 + q[2] * w01 + q[6] * w11;
+                const float sh = p[3] * w00 + p[7] * w10 + q[3] * w01 + q[7] * w11;
+                lum *= 1.0f - SS_KEY_SHADOW * ss_sat(sh);
+                if (gm1 != 0.0f) {
+                    cr *= 1.0f + gm1 * (cr - 1.0f) / (cr + 1.0f);
+                    cg *= 1.0f + gm1 * (cg - 1.0f) / (cg + 1.0f);
+                    cb *= 1.0f + gm1 * (cb - 1.0f) / (cb + 1.0f);
+                }
+                const float e = g_lut_e[i] + t * (g_lut_e[i + 1] - g_lut_e[i]);
+                cr *= e; cg *= e; cb *= e;
+            }
+        }
+        if (x >= r->sx0 && x < r->sx1) {
+            const float r2 = px * px + pz * pz;
+            if (r2 > g_scene.ves.rb * g_scene.ves.rb) {
+                const float u_ndc = 2.0f * ((fx + 0.5f) * g_scene.inv_w) - 1.0f;
+                const V3 sh = ss_plinth_sheen(px, pz, r2, v3_add(r->base, v3_mul(g_scene.right, g_scene.lens_u * u_ndc)));
+                if (sh.x + sh.y + sh.z > 0.0f) {
+                    const float vig = ss_ramp(1.95f, 0.48f, ss_sqrt(r2));
+                    cr += sh.x * vig; cg += sh.y * vig; cb += sh.z * vig;
+                }
+            }
+        }
+        g_row_r[x] = lum * 0.88f + cr;
+        g_row_g[x] = lum * 0.98f + cg;
+        g_row_b[x] = lum * 1.08f + cb;
+    }
+}
+
+/* Plinth span [x0, x1): table fill, with the map-lit interval [dx0, dx1) taking the detail path */
+static void ss_fill_floor(const SsRow *r, int x0, int x1) {
+    if (r->dx1 <= r->dx0) { ss_fill_plinth(r, x0, x1); return; }
+    int d0 = r->dx0 < x0 ? x0 : (r->dx0 > x1 ? x1 : r->dx0);
+    int d1 = r->dx1 < x0 ? x0 : (r->dx1 > x1 ? x1 : r->dx1);
+    if (d0 > x0) ss_fill_plinth(r, x0, d0);
+    if (d1 > d0) ss_fill_plinth_detail(r, d0, d1);
+    if (x1 > d1) ss_fill_plinth(r, d1, x1);
+}
+
+/* Aperture window on linear radiance, soft-shouldered filmic response, TPDF dither whose
+ * amplitude scales to zero at zero (so exact zero stays #000000) -> RGBA8888 */
+static uint32_t ss_pack_span(uint32_t *restrict row32, uint32_t y, int x0, int x1) {
+    uint32_t lit = 0;
+    const float *restrict rr = g_row_r;
+    const float *restrict gg = g_row_g;
+    const float *restrict bb = g_row_b;
+    const float ady = ((float)y + 0.5f) - g_scene.ap_cy;
+    for (int x = x0; x < x1; ++x) {
+        const float ap = ss_aperture_weight(((float)x + 0.5f) - g_scene.ap_cx, ady);
+        uint32_t h1 = ((uint32_t)x * 0x1f123bb5u) ^ (y * 0x5f356495u) ^ 0x9e3779b9u;
+        h1 ^= h1 >> 15; h1 *= 0x85ebca6bu; h1 ^= h1 >> 13;
+        uint32_t h2 = h1 * 0xc2b2ae35u; h2 ^= h2 >> 16;
+        float dth = ((float)(int32_t)(h1 & 0xffffu) - (float)(int32_t)(h2 & 0xffffu)) * (0.75f / (255.0f * 65535.0f));
+        float r = (rr[x] > 0.0f ? rr[x] : 0.0f) * ap;
+        float g = (gg[x] > 0.0f ? gg[x] : 0.0f) * ap;
+        float b = (bb[x] > 0.0f ? bb[x] : 0.0f) * ap;
+        r = (r * (2.40f * r + 0.13f)) / (r * (2.32f * r + 0.85f) + 0.14f);
+        g = (g * (2.40f * g + 0.13f)) / (g * (2.32f * g + 0.85f) + 0.14f);
+        b = (b * (2.40f * b + 0.13f)) / (b * (2.32f * b + 0.85f) + 0.14f);
+        r = __builtin_sqrtf(r < 1.0f ? r : 1.0f);
+        g = __builtin_sqrtf(g < 1.0f ? g : 1.0f);
+        b = __builtin_sqrtf(b < 1.0f ? b : 1.0f);
+        float kr = r * 24.0f, kg = g * 24.0f, kb = b * 24.0f;
+        r += dth * (kr < 1.0f ? kr : 1.0f);
+        g += dth * (kg < 1.0f ? kg : 1.0f);
+        b += dth * (kb < 1.0f ? kb : 1.0f);
+        r = r < 0.0f ? 0.0f : (r > 1.0f ? 1.0f : r);
+        g = g < 0.0f ? 0.0f : (g > 1.0f ? 1.0f : g);
+        b = b < 0.0f ? 0.0f : (b > 1.0f ? 1.0f : b);
+        uint32_t qr = (uint32_t)(int32_t)(r * 255.0f + 0.5f);
+        uint32_t qg = (uint32_t)(int32_t)(g * 255.0f + 0.5f);
+        uint32_t qb = (uint32_t)(int32_t)(b * 255.0f + 0.5f);
+        row32[x] = qr | (qg << 8) | (qb << 16) | 0xff000000u;
+        lit += ((qr | qg | qb) > 4u) ? 1u : 0u;
+    }
+    return lit;
+}
 
 uint32_t ss_opt_render_rows(uint32_t y_start, uint32_t y_end, uint8_t *dst_rgba) {
     if (!dst_rgba || g_scene.width == 0 || g_scene.height == 0) return 0;
@@ -1164,59 +2685,174 @@ uint32_t ss_opt_render_rows(uint32_t y_start, uint32_t y_end, uint8_t *dst_rgba)
     if (y_end > g_scene.height) y_end = g_scene.height;
     if (y_end <= y_start) return 0;
 
-    const uint32_t w = g_scene.width;
-    const uint32_t h = g_scene.height;
-    const uint32_t ax0 = g_scene.act_x0;
-    const uint32_t ax1 = g_scene.act_x1;
-    const uint32_t ay0 = g_scene.act_y0;
-    const uint32_t ay1 = g_scene.act_y1;
-
-    const float inv_w = 1.0f / (float)w;
-    const float inv_h = 1.0f / (float)h;
-    const float lens_u = g_scene.lens * g_scene.aspect;
-    const float lens_v = g_scene.lens;
-    const float pixel_fp = (2.0f * g_scene.lens) * inv_h;
+    const int w = (int)g_scene.width;
+    const float pixel_fp = (2.0f * g_scene.lens) * g_scene.inv_h;
     const int is_still = (g_scene.mode == 0);
-
     uint32_t lit_pixels = 0;
 
     for (uint32_t y = y_start; y < y_end; ++y) {
-        uint8_t *row_out = dst_rgba + (size_t)(y - y_start) * (size_t)w * 4u;
+        uint32_t *row32 = (uint32_t *)(void *)(dst_rgba + (size_t)(y - y_start) * (size_t)w * 4u);
+        SsRow r;
+        ss_row_setup(y, &r);
 
-        /* N3a fast horizontal scanline skip outside active bounding box -> pure #000000 */
-        if (y < ay0 || y >= ay1 || ax0 >= ax1) {
-            uint32_t *row32 = (uint32_t *)(void *)row_out;
-            for (uint32_t x = 0; x < w; ++x) row32[x] = 0xff000000u;
+        int lo = w, hi = 0;
+        if (r.has_floor) { lo = r.fx0; hi = r.fx1; }
+        if (r.qx1 > r.qx0) {
+            if (r.qx0 < lo) lo = r.qx0;
+            if (r.qx1 > hi) hi = r.qx1;
+        }
+        if (hi <= lo) {
+            for (int x = 0; x < w; ++x) row32[x] = 0xff000000u;
             continue;
         }
+        for (int x = 0; x < lo; ++x) row32[x] = 0xff000000u;
+        for (int x = hi; x < w; ++x) row32[x] = 0xff000000u;
 
-        uint32_t *row32 = (uint32_t *)(void *)row_out;
-        for (uint32_t x = 0; x < ax0; ++x) row32[x] = 0xff000000u;
-        for (uint32_t x = ax1; x < w; ++x) row32[x] = 0xff000000u;
+        /* 1. plinth on both sides of the per-pixel ray interval */
+        if (r.has_floor) {
+            int a1 = (r.qx1 > r.qx0) ? (r.qx0 < r.fx1 ? r.qx0 : r.fx1) : r.fx1;
+            if (a1 > r.fx0) ss_fill_floor(&r, r.fx0, a1);
+            if (r.qx1 > r.qx0) {
+                int b0 = r.qx1 > r.fx0 ? r.qx1 : r.fx0;
+                if (r.fx1 > b0) ss_fill_floor(&r, b0, r.fx1);
+            }
+        }
 
-        float v_ndc = 1.0f - 2.0f * (((float)y + 0.5f) * inv_h);
-        V3 base_ray = v3_add(g_scene.fwd, v3_mul(g_scene.up, lens_v * v_ndc));
-
-        for (uint32_t x = ax0; x < ax1; ++x) {
-            float u_ndc = 2.0f * (((float)x + 0.5f) * inv_w) - 1.0f;
-            V3 ray = v3_norm(v3_add(base_ray, v3_mul(g_scene.right, lens_u * u_ndc)));
-
+        /* 2. per-pixel rays: everything standing above the plinth */
+        for (int x = r.qx0; x < r.qx1; ++x) {
+            float u_ndc = 2.0f * (((float)x + 0.5f) * g_scene.inv_w) - 1.0f;
+            V3 ray = v3_norm(v3_add(r.base, v3_mul(g_scene.right, g_scene.lens_u * u_ndc)));
             V3 hdr = is_still
                 ? ss_shade_stillness_ray(g_scene.eye, ray)
                 : ss_shade_world_ray(g_scene.eye, ray, pixel_fp);
-
-            float dither = ss_tpdf_dither(x, y);
-            uint8_t r8 = ss_tonemap_u8(hdr.x, dither);
-            uint8_t g8 = ss_tonemap_u8(hdr.y, dither);
-            uint8_t b8 = ss_tonemap_u8(hdr.z, dither);
-            if ((r8 | g8 | b8) > 4u) ++lit_pixels;
-
-            size_t off = (size_t)x * 4u;
-            row_out[off]     = r8;
-            row_out[off + 1] = g8;
-            row_out[off + 2] = b8;
-            row_out[off + 3] = 255u;
+            g_row_r[x] = hdr.x;
+            g_row_g[x] = hdr.y;
+            g_row_b[x] = hdr.z;
         }
+
+        /* 3. horizontal edge refinement: where two neighbouring ray pixels differ strongly (a
+         * silhouette, a panel edge, a waterline), both take the mean of three sub-pixel samples.
+         * The decision reads this scanline only, so every band partition yields the same bytes. */
+        if (r.qx1 - r.qx0 > 2) {
+            int flagged = 0;
+            const int budget = (r.qx1 - r.qx0) / 4 + 8;
+            g_row_edge[r.qx0] = 0;
+            float prev = 0.2126f * g_row_r[r.qx0] + 0.7152f * g_row_g[r.qx0] + 0.0722f * g_row_b[r.qx0];
+            for (int x = r.qx0 + 1; x < r.qx1; ++x) {
+                const float lum = 0.2126f * g_row_r[x] + 0.7152f * g_row_g[x] + 0.0722f * g_row_b[x];
+                const float diff = ss_abs(lum - prev);
+                const int edge = (diff > 0.008f && diff > 0.26f * (lum + prev + 0.02f) && flagged < budget) ? 1 : 0;
+                g_row_edge[x] = (uint8_t)edge;
+                if (edge) { g_row_edge[x - 1] = 1; ++flagged; }
+                prev = lum;
+            }
+            if (flagged) {
+                for (int x = r.qx0; x < r.qx1; ++x) {
+                    if (!g_row_edge[x]) continue;
+                    V3 acc = v3(g_row_r[x], g_row_g[x], g_row_b[x]);
+                    for (int k = 0; k < 2; ++k) {
+                        const float sub = k == 0 ? 0.1667f : 0.8333f;
+                        float u_ndc = 2.0f * (((float)x + sub) * g_scene.inv_w) - 1.0f;
+                        V3 ray = v3_norm(v3_add(r.base, v3_mul(g_scene.right, g_scene.lens_u * u_ndc)));
+                        acc = v3_add(acc, is_still ? ss_shade_stillness_ray(g_scene.eye, ray)
+                                                   : ss_shade_world_ray(g_scene.eye, ray, pixel_fp));
+                    }
+                    g_row_r[x] = acc.x * (1.0f / 3.0f);
+                    g_row_g[x] = acc.y * (1.0f / 3.0f);
+                    g_row_b[x] = acc.z * (1.0f / 3.0f);
+                }
+            }
+        }
+
+        lit_pixels += ss_pack_span(row32, y, lo, hi);
     }
     return lit_pixels;
+}
+
+uint32_t ss_opt_band_void(uint32_t y_start, uint32_t y_end) {
+    if (g_scene.width == 0 || g_scene.height == 0) return 1;
+    if (y_end > g_scene.height) y_end = g_scene.height;
+    for (uint32_t y = y_start; y < y_end; ++y) {
+        SsRow r;
+        ss_row_setup(y, &r);
+        if (r.has_floor || r.qx1 > r.qx0) return 0;
+    }
+    return 1;
+}
+
+/* ── Metrology Probes ────────────────────────────────────────────────────── */
+
+static float    g_probe_sdf = 0.0f, g_probe_nrm = 0.0f;
+static uint32_t g_probe_hits = 0;
+
+static inline float ss_probe_hash(uint32_t i, uint32_t k) {
+    uint32_t x = i * 0x9e3779b9u + k * 0x85ebca6bu + 0x7f4a7c15u;
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return (float)(x >> 8) * (1.0f / 16777216.0f);
+}
+
+static inline float ss_vessel_sdf3(const SsVessel *v, V3 p) {
+    return ss_vessel_sdf(v, ss_sqrt(p.x * p.x + p.z * p.z), p.y);
+}
+
+/* Audits the analytic vessel intersector against the exact meridional sdf: `samples` rays from
+ * a surrounding sphere cross the glass along straight lines; every crossing must lie on the sdf
+ * zero set and carry a normal parallel to the sdf gradient. */
+static void ss_probe_vessel(uint32_t samples) {
+    const SsVessel *v = &g_scene.ves;
+    g_probe_sdf = 0.0f;
+    g_probe_nrm = 0.0f;
+    g_probe_hits = 0;
+    if (!v->on) return;
+    if (samples > 65536u) samples = 65536u;
+    const float e = 1.0e-3f;
+    for (uint32_t i = 0; i < samples; ++i) {
+        const float cy = 2.0f * ss_probe_hash(i, 0) - 1.0f;
+        const float sy = ss_sqrt(1.0f - cy * cy);
+        const float ph = ss_probe_hash(i, 1);
+        const V3 o = v3(2.2f * sy * ss_sin_turns(ph + 0.25f), 0.5f * v->h + 2.2f * cy, 2.2f * sy * ss_sin_turns(ph));
+        const V3 tgt = v3((2.0f * ss_probe_hash(i, 2) - 1.0f) * v->rmax, ss_probe_hash(i, 3) * v->ytop,
+                          (2.0f * ss_probe_hash(i, 4) - 1.0f) * v->rmax);
+        const V3 d = v3_norm(v3_sub(tgt, o));
+        float tmin = 0.0f;
+        for (int k = 0; k < 8; ++k) {
+            SsVHit h;
+            if (!ss_vessel_hit(v, o, d, tmin, SS_M_ALL, &h)) break;
+            const V3 p = v3_add(o, v3_mul(d, h.t));
+            const float sd = ss_abs(ss_vessel_sdf3(v, p));
+            if (sd > g_probe_sdf) g_probe_sdf = sd;
+            const float gx = ss_vessel_sdf3(v, v3(p.x + e, p.y, p.z)) - ss_vessel_sdf3(v, v3(p.x - e, p.y, p.z));
+            const float gy = ss_vessel_sdf3(v, v3(p.x, p.y + e, p.z)) - ss_vessel_sdf3(v, v3(p.x, p.y - e, p.z));
+            const float gz = ss_vessel_sdf3(v, v3(p.x, p.y, p.z + e)) - ss_vessel_sdf3(v, v3(p.x, p.y, p.z - e));
+            const float gl = ss_sqrt(gx * gx + gy * gy + gz * gz);
+            const float unit = gl / (2.0f * e);
+            /* the finite-difference gradient is unit-length away from edges and the medial axis */
+            if (unit > 0.996f && unit < 1.004f) {
+                const float res = 1.0f - ss_abs(h.n.x * gx + h.n.y * gy + h.n.z * gz) / gl;
+                if (res > g_probe_nrm) g_probe_nrm = res;
+            }
+            ++g_probe_hits;
+            tmin = h.t + 1e-4f;
+        }
+    }
+}
+
+float ss_opt_probe(uint32_t which, uint32_t samples) {
+    switch (which) {
+        case SS_PROBE_SDF_RESIDUAL:
+            if (samples > 0) ss_probe_vessel(samples);
+            return g_probe_sdf;
+        case SS_PROBE_NORMAL_RESIDUAL:
+            if (samples > 0 && g_probe_hits == 0) ss_probe_vessel(samples);
+            return g_probe_nrm;
+        case SS_PROBE_HIT_COUNT: return (float)g_probe_hits;
+        case SS_PROBE_PHOTON_TRACED: return g_scene.ph_traced;
+        case SS_PROBE_PHOTON_LANDED: return g_scene.ph_landed;
+        case SS_PROBE_FLOOR_EDGE: return g_lut[SS_LUT_N - 1];
+        case SS_PROBE_LIQUID_COLUMNS: return (float)g_scene.liq_columns;
+        case SS_PROBE_VOLUME_PARCELS: return (float)g_scene.vol_parcels;
+        case SS_PROBE_APERTURE_RADIUS: return ss_sqrt(g_scene.ap_r2);
+        case SS_PROBE_APERTURE_FLAT: return SS_AP_FLAT;
+        default: return 0.0f;
+    }
 }

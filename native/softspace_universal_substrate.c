@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "softspace_universal_substrate.h"
+#include "softspace_ct.h"
 
 #include <limits.h>
 #include <math.h>
@@ -9,6 +10,37 @@
 
 _Static_assert(sizeof(SsCarrier16) == 16, "Pass-H carriers occupy 16 bytes");
 _Static_assert(INT32_MIN == -INT32_MAX - 1, "two's-complement state words");
+
+/* ── Constant-Time Boundary Primitives (shared header-only core in softspace_ct.h) ── */
+
+int ss_ct_memeq(const void *a, const void *b, size_t n) {
+    if (n == 0) return 1;
+    if (!a || !b) return 0;
+    return ss_ct_memeq_impl(a, b, n);
+}
+
+void ss_secure_zero(void *p, size_t n) {
+    if (p && n) ss_secure_zero_impl(p, n);
+}
+
+/* Branchless 32-bit equality: 1 iff a == b, with a redundant complemented comparison. */
+static inline int ss_ct_eq32(uint32_t a, uint32_t b) {
+    volatile uint32_t d1 = a ^ b;
+    volatile uint32_t d2 = ~a ^ ~b;
+    uint32_t x = d1 | d2;
+    return (int)(((x | (0u - x)) >> 31) ^ 1u);
+}
+
+/* Checked size arithmetic for binary decoders: 1 on success, 0 on zero factor or overflow. */
+static int ss_grid_cells(uint32_t gx, uint32_t gy, uint32_t gz, size_t *out) {
+    if (!gx || !gy || !gz) return 0;
+    uint64_t plane = (uint64_t)gx * (uint64_t)gy;          /* < 2^64 */
+    if (plane > UINT64_MAX / (uint64_t)gz) return 0;
+    uint64_t n = plane * (uint64_t)gz;
+    if (n > (uint64_t)(SIZE_MAX / 2u)) return 0;
+    *out = (size_t)n;
+    return 1;
+}
 
 /* ── Pass-H Carrier Primitives & SipHash-2-4 Anti-Splice Macrostate Hash ──── */
 
@@ -70,12 +102,14 @@ static int ss_valid_carrier(SsCarrier16 p, uint32_t trit,
     uint32_t c = p.w[2] & SS_MANTISSA;
     uint32_t lo = a | (b << 23);
     uint32_t hi = (b >> 9) | ((c & 1023u) << 14);
-    return ((p.w[0] & ~SS_MANTISSA) == SS_PREFIX)
-        && ((p.w[1] & ~SS_MANTISSA) == SS_PREFIX)
-        && ((p.w[2] & ~SS_MANTISSA) == SS_PREFIX)
-        && (((c >> 10) & 3u) == trit)
-        && ((c >> 12) == ((lo ^ hi ^ (trit * 0x5a5u)) & 2047u))
-        && (p.w[3] == ss_arx_mac32(a, b, c, idx, key));
+    /* Every field difference is OR-accumulated; no branch depends on which field differs. */
+    uint32_t diff = ((p.w[0] & ~(uint32_t)SS_MANTISSA) ^ (uint32_t)SS_PREFIX)
+                  | ((p.w[1] & ~(uint32_t)SS_MANTISSA) ^ (uint32_t)SS_PREFIX)
+                  | ((p.w[2] & ~(uint32_t)SS_MANTISSA) ^ (uint32_t)SS_PREFIX)
+                  | (((c >> 10) & 3u) ^ trit)
+                  | ((c >> 12) ^ ((lo ^ hi ^ (trit * 0x5a5u)) & 2047u))
+                  | (p.w[3] ^ ss_arx_mac32(a, b, c, idx, key));
+    return ss_ct_eq32(diff, 0u);
 }
 
 static inline SsCarrier16 ss_xor_carrier(SsCarrier16 a, SsCarrier16 b) {
@@ -187,19 +221,26 @@ static int ss_authentic(SsVault *v, uint32_t epoch, const SsCarrier16 header[3],
                         const SsCarrier16 *delta) {
     uint32_t key = ss_page_key(v->key, v->domain, epoch);
     SsSipHash h = ss_page_hash(v, epoch);
+    /* Full pass over every carrier: running time is independent of where an altered carrier
+     * sits. Validity is AND-accumulated and the macrostate header is compared in constant time. */
+    volatile uint32_t all_valid = 1u;
     for (size_t i = 0; i < v->count; ++i) {
         SsCarrier16 p = v->particles[i];
         if (delta) p = ss_xor_carrier(p, delta[i]);
-        if (!ss_valid_carrier(p, 0, (uint32_t)i, key)) {
-            v->traffic.carrier_read += (i + 1u) * 16u * (delta ? 2u : 1u);
-            return 0;
-        }
+        all_valid &= (uint32_t)ss_valid_carrier(p, 0, (uint32_t)i, key);
         ss_hash_carrier(&h, p);
     }
     SsCarrier16 expected[3];
     ss_make_header(v, epoch, ss_hash_finish(h), expected);
     v->traffic.carrier_read += v->count * 16u * (delta ? 2u : 1u) + sizeof(expected);
-    return memcmp(header, expected, sizeof(expected)) == 0;
+    uint32_t header_ok = (uint32_t)ss_ct_memeq_impl(header, expected, sizeof(expected));
+    /* Redundant decision: both conditions are re-read before the verdict (glitch check). */
+    uint32_t verdict = all_valid & header_ok;
+    uint32_t recheck = (uint32_t)all_valid & (uint32_t)ss_ct_memeq_impl(expected, header, sizeof(expected));
+    ss_secure_zero_impl(&h, sizeof(h));
+    ss_secure_zero_impl(expected, sizeof(expected));
+    ss_secure_zero_impl(&key, sizeof(key));
+    return (int)(verdict & recheck);
 }
 
 int ss_vault_init(SsVault *v, const void *data, size_t n, uint32_t domain,
@@ -225,9 +266,12 @@ int ss_vault_init(SsVault *v, const void *data, size_t n, uint32_t domain,
 
 void ss_vault_free(SsVault *v) {
     if (!v) return;
+    /* Scrub carrier slabs before releasing them (count is the allocation length in carriers). */
+    if (v->scratch) ss_secure_zero_impl(v->scratch, v->count * sizeof(*v->scratch));
+    if (v->particles) ss_secure_zero_impl(v->particles, v->count * sizeof(*v->particles));
     free(v->scratch);
     free(v->particles);
-    memset(v, 0, sizeof(*v));
+    ss_secure_zero_impl(v, sizeof(*v));
 }
 
 int ss_vault_read(SsVault *v, uint32_t expected_epoch, void *out, size_t n) {
@@ -292,10 +336,10 @@ int ss_patch_toggle(SsVault *v, const SsPatch *p) {
     }
     const SsCarrier16 *target;
     uint32_t epoch;
-    if (v->epoch == p->from_epoch && memcmp(v->header, p->before, sizeof(v->header)) == 0) {
+    if (v->epoch == p->from_epoch && ss_ct_memeq_impl(v->header, p->before, sizeof(v->header))) {
         target = p->after;
         epoch = p->to_epoch;
-    } else if (v->epoch == p->to_epoch && memcmp(v->header, p->after, sizeof(v->header)) == 0) {
+    } else if (v->epoch == p->to_epoch && ss_ct_memeq_impl(v->header, p->after, sizeof(v->header))) {
         target = p->before;
         epoch = p->from_epoch;
     } else {
@@ -310,8 +354,9 @@ int ss_patch_toggle(SsVault *v, const SsPatch *p) {
 
 void ss_patch_free(SsPatch *p) {
     if (!p) return;
+    if (p->delta) ss_secure_zero_impl(p->delta, p->count * sizeof(*p->delta));
     free(p->delta);
-    memset(p, 0, sizeof(*p));
+    ss_secure_zero_impl(p, sizeof(*p));
 }
 
 static __attribute__((noinline)) int ss_observe_block(const SsCarrier16 *p, uint8_t *dst,
@@ -363,8 +408,8 @@ int ss_branch_root_init(SsBranchRoot *root, uint64_t word, uint32_t key) {
 }
 
 int ss_branch_read_root(const SsBranchRoot *root, uint64_t *word) {
-    if (!root || !word || !ss_valid_carrier(root->p[0], 2, 0, root->key)
-        || !ss_valid_carrier(root->p[1], 2, 1, root->key)) {
+    if (!root || !word) return 0;
+    if (!(ss_valid_carrier(root->p[0], 2, 0, root->key) & ss_valid_carrier(root->p[1], 2, 1, root->key))) {
         return 0;
     }
     uint64_t hi = ss_extract_carrier(root->p[1], 1);
@@ -401,7 +446,7 @@ static int ss_open_view(const SsBranchRoot *root, const SsBranch *b,
     for (unsigned i = 0; i < 2; ++i) {
         view->p[i] = ss_xor_carrier(root->p[i], b->overlay[i]);
     }
-    return ss_branch_read_root(view, word) && b->tag == ss_trial_tag(root, b->id, *word);
+    return ss_branch_read_root(view, word) && ss_ct_eq32(b->tag, ss_trial_tag(root, b->id, *word));
 }
 
 int ss_branch_value(const SsBranchRoot *root, const SsBranch *b, uint64_t *word) {
@@ -426,8 +471,10 @@ int ss_branch_close(const SsBranchRoot *root, SsBranch *b) {
     for (unsigned i = 0; i < 2; ++i) {
         view.p[i] = ss_xor_carrier(view.p[i], b->overlay[i]);
     }
-    if (memcmp(view.p, root->p, sizeof(view.p)) != 0) return 0;
-    memset(b, 0, sizeof(*b));
+    int same = ss_ct_memeq_impl(view.p, root->p, sizeof(view.p));
+    ss_secure_zero_impl(&view, sizeof(view));
+    if (!same) return 0;
+    ss_secure_zero_impl(b, sizeof(*b));
     return 1;
 }
 
@@ -442,6 +489,8 @@ int ss_branch_commit(SsBranchRoot *root, SsBranch *b) {
         SsCarrier16 ov = overlay[i];
         root->p[i] = ss_xor_carrier(root->p[i], ov);
     }
+    ss_secure_zero_impl((void *)overlay, sizeof(overlay));
+    ss_secure_zero_impl(&next, sizeof(next));
     return 1;
 }
 
@@ -566,7 +615,7 @@ static void ss_drift(SsLattice *lat, int forward) {
 }
 
 void ss_lattice_step(SsLattice *lat, int direction) {
-    if (!lat || (direction != 1 && direction != -1)) return;
+    if (!lat || !lat->potential || !lat->momentum || (direction != 1 && direction != -1)) return;
     int fwd = direction > 0;
     for (int sub = 0; sub < SS_SUBSTEPS; ++sub) {
         if (fwd) {
@@ -580,13 +629,20 @@ void ss_lattice_step(SsLattice *lat, int direction) {
     lat->epoch = (uint32_t)((int64_t)lat->epoch + direction);
 }
 
+static int ss_lattice_ready(const SsLattice *lat) {
+    return lat && lat->potential && lat->momentum && lat->nx >= 4u && lat->nz >= 4u
+        && lat->cells == lat->nx * lat->nz && lat->population != 0u;
+}
+
 int64_t ss_lattice_total_momentum(const SsLattice *lat) {
+    if (!ss_lattice_ready(lat)) return 0;
     int64_t sum = 0;
     for (uint32_t i = 0; i < lat->cells; ++i) sum += lat->momentum[i];
     return sum;
 }
 
 int64_t ss_lattice_total_potential(const SsLattice *lat) {
+    if (!ss_lattice_ready(lat)) return 0;
     int64_t sum = 0;
     for (uint32_t i = 0; i < lat->cells; ++i) sum += lat->potential[i];
     return sum;
@@ -600,7 +656,7 @@ static inline uint64_t ss_first_id(const SsLattice *lat, uint32_t cell) {
 
 void ss_lattice_cell_range(const SsLattice *lat, uint32_t cell,
                            uint64_t *lo, uint64_t *hi) {
-    if (!lat || cell >= lat->cells) {
+    if (!ss_lattice_ready(lat) || cell >= lat->cells) {
         if (lo) *lo = 0;
         if (hi) *hi = 0;
         return;
@@ -610,6 +666,8 @@ void ss_lattice_cell_range(const SsLattice *lat, uint32_t cell,
 }
 
 uint32_t ss_lattice_entity_cell(const SsLattice *lat, uint64_t id) {
+    /* Out-of-range identifiers map to UINT32_MAX (also keeps the base == 0 division unreachable). */
+    if (!ss_lattice_ready(lat) || id >= lat->population) return UINT32_MAX;
     const uint64_t base = lat->population / lat->cells;
     const uint64_t rem = lat->population % lat->cells;
     const uint64_t split = (base + 1u) * rem;
@@ -683,7 +741,7 @@ static SsEntityProbe ss_probe_lane(const SsLattice *lat, const SsCellObs *c, uin
 }
 
 SsEntityProbe ss_lattice_probe(const SsLattice *lat, uint64_t id) {
-    if (!lat || id >= lat->population) {
+    if (!ss_lattice_ready(lat) || id >= lat->population) {
         return (SsEntityProbe){0.0, 0.0, 0.0, UINT64_MAX, UINT32_MAX};
     }
     SsCellObs c = ss_observe_cell(lat, ss_lattice_entity_cell(lat, id));
@@ -692,7 +750,7 @@ SsEntityProbe ss_lattice_probe(const SsLattice *lat, uint64_t id) {
 
 size_t ss_lattice_probe_span(const SsLattice *lat, uint64_t first,
                              size_t count, SsEntityProbe *out) {
-    if (!lat || !out || first >= lat->population) return 0;
+    if (!ss_lattice_ready(lat) || !out || first >= lat->population) return 0;
     uint64_t avail = lat->population - first;
     if (avail < count) count = (size_t)avail;
     size_t done = 0;
@@ -711,14 +769,15 @@ size_t ss_lattice_probe_span(const SsLattice *lat, uint64_t first,
 }
 
 void ss_lattice_surface(const SsLattice *lat, int x, int z, SsCellSurface *out) {
-    if (!lat || !out) return;
+    if (!out) return;
+    if (!ss_lattice_ready(lat)) { memset(out, 0, sizeof(*out)); return; }
     x = ss_clamp_i(x, (int)lat->nx);
     z = ss_clamp_i(z, (int)lat->nz);
     int cell = z * (int)lat->nx + x;
     float crest;
     ss_gradients(lat, x, z, &out->dx, &out->dz, &crest);
     out->value = (float)lat->potential[cell] / (float)SS_HEIGHT_SCALE;
-    out->speed = fabsf((float)lat->momentum[cell]) * ((SS_SUBSTEPS * 30.0f) / (float)SS_HEIGHT_SCALE);
+    out->speed = fabsf((float)lat->momentum[cell]) * (((float)SS_SUBSTEPS * 30.0f) / (float)SS_HEIGHT_SCALE);
     float convex = fmaxf(0.0f, crest);
     float slope = fabsf(out->dx) + fabsf(out->dz);
     out->compression = fminf(1.0f, convex * (0.025f + 0.015f * slope) + 0.11f * out->speed);
@@ -773,8 +832,10 @@ SsReconBasis ss_recon_basis(const SsCellSurface q[4], float u, float v,
 }
 
 SsReconstruction ss_apply_policy(const SsPolicy64 *p, const SsReconBasis *b) {
-    float blend = (float)p->p[2u * b->context] * (1.0f / 255.0f);
-    float width = (float)p->p[2u * b->context + 1u] * (1.0f / 255.0f);
+    if (!p || !b) return (SsReconstruction){0.0f, 0.0f, 0.0f};
+    const unsigned ctx = b->context & 3u; /* four variation regimes; index stays inside p[8] */
+    float blend = (float)p->p[2u * ctx] * (1.0f / 255.0f);
+    float width = (float)p->p[2u * ctx + 1u] * (1.0f / 255.0f);
     SsReconstruction out = {
         b->dx + blend * b->dx_span,
         b->dz + blend * b->dz_span,
@@ -1036,13 +1097,14 @@ int ss_ipr_search(SsPolicy64 *winner, SsIprStats *stats,
     size_t fsize = offsetof(SsSearchState, root);
     uint32_t epoch = 0;
     int ok = ss_vault_init(&frontier, &s, fsize, 0x49505246u, 0, s.root.key);
-    for (unsigned first = 0; first < total_scouts && ok; first += wave) {
+    for (unsigned first = 0; first < total_scouts && ok;) {
         unsigned n = (total_scouts - first < wave) ? (total_scouts - first) : wave;
         if (!ss_vault_read(&frontier, epoch, &s, fsize)) { ok = 0; break; }
         ok = ss_scout_wave(&s, ds, slots, first, n, seed);
         if (ok) ok = ss_vault_commit(&frontier, epoch, epoch + 1u, &s, fsize);
         memset(&s, 0, fsize);
         ++epoch;
+        first += n; /* n <= total_scouts - first, so the cursor cannot wrap */
     }
     if (ok) ok = ss_vault_read(&frontier, epoch, &s, fsize);
     s.stats.frontier_commits = epoch;
@@ -1218,7 +1280,8 @@ static int ss_varint_get(const uint8_t *in, size_t len, size_t *pos, uint64_t *v
 
 void ss_field_lorenzo_encode(const uint8_t *field, uint8_t *residuals,
                              uint32_t gx, uint32_t gy, uint32_t gz) {
-    if (!field || !residuals || !gx || !gy || !gz) return;
+    size_t cells = 0;
+    if (!field || !residuals || !ss_grid_cells(gx, gy, gz, &cells)) return;
     size_t stride_y = gx;
     size_t stride_z = (size_t)gx * gy;
     for (uint32_t k = 0; k < gz; ++k) {
@@ -1242,11 +1305,11 @@ void ss_field_lorenzo_encode(const uint8_t *field, uint8_t *residuals,
 
 void ss_field_lorenzo_decode(const uint8_t *residuals, uint8_t *field,
                              uint32_t gx, uint32_t gy, uint32_t gz) {
-    if (!residuals || !field || !gx || !gy || !gz) return;
+    size_t n = 0;
+    if (!residuals || !field || !ss_grid_cells(gx, gy, gz, &n)) return;
     size_t stride_y = gx;
     size_t stride_z = (size_t)gx * gy;
-    size_t n = stride_z * gz;
-    if (field != residuals) memcpy(field, residuals, n);
+    if (field != residuals) memmove(field, residuals, n);
 
     /* Three commuting mod-256 prefix sums along x, then y, then z */
     for (uint32_t k = 0; k < gz; ++k) {
@@ -1280,8 +1343,8 @@ void ss_field_lorenzo_decode(const uint8_t *residuals, uint8_t *field,
 
 size_t ss_field_encode_adaptive(const uint8_t *field, uint32_t gx, uint32_t gy, uint32_t gz,
                                 uint8_t *out, size_t out_cap, SsFieldCoding *coding_out) {
-    if (!field || !out || !gx || !gy || !gz) return 0;
-    size_t n = (size_t)gx * gy * gz;
+    size_t n = 0;
+    if (!field || !out || !ss_grid_cells(gx, gy, gz, &n)) return 0;
     size_t nonzero = 0;
     size_t gap_bytes = 0;
     size_t prev_idx = 0;
@@ -1322,8 +1385,8 @@ size_t ss_field_encode_adaptive(const uint8_t *field, uint32_t gx, uint32_t gy, 
 
 int ss_field_decode_adaptive(const uint8_t *in, size_t in_len, SsFieldCoding coding,
                              uint32_t gx, uint32_t gy, uint32_t gz, uint8_t *field_out) {
-    if (!in || !field_out || !gx || !gy || !gz) return 0;
-    size_t n = (size_t)gx * gy * gz;
+    size_t n = 0;
+    if (!in || !field_out || !ss_grid_cells(gx, gy, gz, &n)) return 0;
     if (coding == SS_FIELD_DELTA_LORENZO) {
         if (in_len != n) return 0;
         ss_field_lorenzo_decode(in, field_out, gx, gy, gz);
@@ -1331,30 +1394,36 @@ int ss_field_decode_adaptive(const uint8_t *in, size_t in_len, SsFieldCoding cod
     }
     if (coding != SS_FIELD_SPARSE_VARINT) return 0;
 
-    memset(field_out, 0, n);
+    /* Pass 1 validates the whole stream without touching the output: count, every gap, exact
+     * length, and nonzero values. Pass 2 replays the gaps and writes. No heap, no partial write. */
     size_t pos = 0;
     uint64_t k_cnt = 0;
     if (!ss_varint_get(in, in_len, &pos, &k_cnt) || k_cnt > (uint64_t)n) return 0;
-
-    size_t *indices = k_cnt > 0 ? (size_t *)malloc((size_t)k_cnt * sizeof(size_t)) : NULL;
-    if (k_cnt > 0 && !indices) return 0;
-
+    const size_t gaps_at = pos;
     uint64_t cur = 0;
     for (uint64_t i = 0; i < k_cnt; ++i) {
         uint64_t gap = 0;
-        if (!ss_varint_get(in, in_len, &pos, &gap)) { free(indices); return 0; }
-        uint64_t idx = (i == 0) ? gap : (cur + 1u + gap);
-        if (idx >= (uint64_t)n) { free(indices); return 0; }
-        indices[i] = (size_t)idx;
+        if (!ss_varint_get(in, in_len, &pos, &gap)) return 0;
+        if (gap >= (uint64_t)n) return 0;
+        uint64_t idx = (i == 0) ? gap : (cur + 1u + gap); /* cur < n and gap < n: no wrap */
+        if (idx >= (uint64_t)n) return 0;
         cur = idx;
     }
-    if (pos + (size_t)k_cnt != in_len) { free(indices); return 0; }
+    if ((uint64_t)(in_len - pos) != k_cnt) return 0; /* pos <= in_len is maintained by the reader */
+    const size_t values_at = pos;
     for (uint64_t i = 0; i < k_cnt; ++i) {
-        uint8_t v = in[pos++];
-        if (v == 0) { free(indices); return 0; } /* zero value forbidden in sparse coding */
-        field_out[indices[i]] = v;
+        if (in[values_at + (size_t)i] == 0) return 0; /* zero value forbidden in sparse coding */
     }
-    free(indices);
+
+    memset(field_out, 0, n);
+    pos = gaps_at;
+    cur = 0;
+    for (uint64_t i = 0; i < k_cnt; ++i) {
+        uint64_t gap = 0;
+        if (!ss_varint_get(in, in_len, &pos, &gap)) { memset(field_out, 0, n); return 0; }
+        cur = (i == 0) ? gap : (cur + 1u + gap);
+        field_out[(size_t)cur] = in[values_at + (size_t)i];
+    }
     return 1;
 }
 
@@ -1441,7 +1510,7 @@ static int ss_cmp_u64(const void *a, const void *b) {
 size_t ss_cloud_encode_hilbert(const float *xyz_unit, size_t count,
                                uint8_t *out, size_t out_cap) {
     if (!out || (count > 0 && !xyz_unit)) return 0;
-    if (count == 0) return 0;
+    if (count == 0 || count > SIZE_MAX / (3u * sizeof(float)) || count > SIZE_MAX / sizeof(uint64_t)) return 0;
     uint64_t *keys = (uint64_t *)malloc(count * sizeof(uint64_t));
     if (!keys) return 0;
     for (size_t i = 0; i < count; ++i) {
@@ -1456,7 +1525,7 @@ size_t ss_cloud_encode_hilbert(const float *xyz_unit, size_t count,
     for (size_t i = 0; i < count; ++i) {
         uint64_t diff = (i == 0) ? keys[0] : (keys[i] - prev);
         size_t need = ss_varint_len(diff);
-        if (pos + need > out_cap) { free(keys); return 0; }
+        if (need > out_cap - pos) { free(keys); return 0; } /* pos <= out_cap is an invariant */
         pos += ss_varint_put(out + pos, diff);
         prev = keys[i];
     }
@@ -1467,6 +1536,7 @@ size_t ss_cloud_encode_hilbert(const float *xyz_unit, size_t count,
 int ss_cloud_decode_hilbert(const uint8_t *in, size_t in_len, size_t expected_count,
                             float *xyz_unit_out) {
     if ((expected_count > 0 && (!in || !xyz_unit_out))) return 0;
+    if (expected_count > SIZE_MAX / (3u * sizeof(float))) return 0;
     size_t pos = 0;
     uint64_t key = 0;
     const uint64_t limit48 = UINT64_C(1) << 48;
@@ -1497,6 +1567,7 @@ int ss_field_apportion_quantize(const double *density, size_t cells, uint64_t ta
                                 uint32_t *counts_out, uint8_t *field_u8_out,
                                 SsQuantizeReport *report) {
     if (!density || !counts_out || !field_u8_out || cells == 0) return 0;
+    if ((uint64_t)cells > (uint64_t)UINT32_MAX) return 0; /* keeps every product below 2^64 */
     if (target_mass > (uint64_t)UINT32_MAX * (uint64_t)cells) return 0;
 
     if (target_mass == 0) {
@@ -1669,6 +1740,7 @@ size_t ss_ir_pack(const uint8_t *src, size_t src_len, uint32_t domain,
                   uint32_t epoch, uint32_t key, uint8_t *out, size_t out_cap) {
     if (!src || !out || !ss_size_valid(src_len)) return 0;
     size_t count = ss_group_count(src_len);
+    if (count > (SIZE_MAX - 68u) / 16u) return 0;
     size_t total = 20u + 48u + count * 16u;
     if (out_cap < total) return 0;
 
@@ -1713,8 +1785,9 @@ size_t ss_ir_unpack(const uint8_t *packed, size_t packed_len,
     uint32_t key     = ss_get_u32_le(packed + 16);
     if (!ss_size_valid(src_len) || out_cap < src_len) return 0;
     size_t count = ss_group_count(src_len);
+    if (count > (SIZE_MAX - 68u) / 16u) return 0;
     size_t expected = 20u + 48u + count * 16u;
-    if (packed_len != expected) return 0;
+    if (packed_len != expected) return 0; /* truncated and oversized containers both stop here */
 
     SsVault v;
     memset(&v, 0, sizeof(v));
@@ -1746,6 +1819,7 @@ size_t ss_ir_unpack(const uint8_t *packed, size_t packed_len,
 
     int ok = ss_vault_read(&v, epoch, out, src_len);
     ss_vault_free(&v);
+    if (!ok) memset(out, 0, src_len); /* nothing recoverable leaves a rejected container */
     return ok ? (size_t)src_len : 0;
 }
 
@@ -1754,7 +1828,8 @@ size_t ss_ir_unpack(const uint8_t *packed, size_t packed_len,
 static inline float ss_aces_tonemap(float x) {
     float a = 2.51f, b = 0.03f, c = 2.43f, d = 0.59f, e = 0.14f;
     float y = (x * (a * x + b)) / (x * (c * x + d) + e);
-    return y < 0.0f ? 0.0f : (y > 1.0f ? 1.0f : y);
+    /* NaN compares false on both sides and lands on 0, so the 8-bit conversion stays defined. */
+    return y > 0.0f ? (y > 1.0f ? 1.0f : y) : 0.0f;
 }
 
 static inline float ss_clamp01(float x) {
@@ -1787,8 +1862,12 @@ static void ss_studio_env(float dx, float dy, float dz, float out_rgb[3]) {
 
 int ss_render_optical_tile_rgba(const SsLattice *lat, const SsPolicy64 *policy,
                                 const SsOpticalTileSpec *spec, uint8_t *rgba_out) {
-    if (!lat || !spec || !rgba_out || !spec->full_width || !spec->full_height
+    if (!ss_lattice_ready(lat) || !spec || !rgba_out || !spec->full_width || !spec->full_height
         || !spec->tile_w || !spec->tile_h) {
+        return 0;
+    }
+    if (!isfinite(spec->ior) || !isfinite(spec->yaw) || !isfinite(spec->pitch)
+        || !isfinite(spec->absorption[0]) || !isfinite(spec->absorption[1]) || !isfinite(spec->absorption[2])) {
         return 0;
     }
     SsPolicy64 pol = policy ? *policy : ss_baseline_policy();
@@ -1945,7 +2024,7 @@ void ss_crystal_project_habit(uint64_t personal_salt, uint64_t monolayers,
     float e_low = 0.0f, e_mid = 0.0f, e_high = 0.0f;
     if (spectrum32) {
         for (int k = 0; k < 32; ++k) {
-            float v = fabsf(spectrum32[k]);
+            float v = isfinite(spectrum32[k]) ? fminf(fabsf(spectrum32[k]), 1.0e6f) : 0.0f;
             if (k < 10) e_low += v;
             else if (k < 21) e_mid += v;
             else e_high += v;

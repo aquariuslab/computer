@@ -20,6 +20,8 @@
 import {
   BASELINE_POLICY64,
   SoftspacePassHVault,
+  PASS_H_MAX_PAYLOAD_BYTES,
+  readPassHWire,
   runIprScoutWaveSearch,
   n5Close,
   n5Commit,
@@ -29,13 +31,14 @@ import {
   n5RootRead,
   n5Value,
   splitmix64,
-} from './softspaceUniversal.ts';
+} from './softspaceUniversal.js';
 import {
   MAX_MONAD_PATHWAYS,
   MAX_SAVED_IR_MODULES,
   composePathways,
   computeConceptSpectrum,
   computeIdentityVaultSeal,
+  resealMonadPathway,
   computeStageProgress,
   packIdentityCrystal,
   queryMonadPathways,
@@ -48,8 +51,8 @@ import {
   type PathwayShell,
   type RenderTopology,
   type SavedIrModule,
-} from './monadPathways.ts';
-import { compileLegacyToSoftspace, exportSoftspaceToLegacy, type LegacyLanguage } from './softspaceTranscompiler.ts';
+} from './monadPathways.js';
+import { compileLegacyToSoftspace, exportSoftspaceToLegacy, type LegacyLanguage } from './softspaceTranscompiler.js';
 
 export const CRYSTAL_MODULUS = 1474560000;
 export const CRYSTAL_GOLDEN_STEP = 563231801;
@@ -57,6 +60,10 @@ export const CRYSTAL_GOLDEN_INV = 1185608201;
 export const AQUARIUS_STAGNATION_K = Math.SQRT1_2; // r* / R = 1 / sqrt(2)
 export const CRYSTAL_GOLDEN_ANGLE_RAD = Math.PI * (3 - Math.sqrt(5));
 export const SCREEN_COORD_DOMAIN = 0x53434f4f; // 'SCOO'
+export const MAX_CRYSTAL_MORPHISMS = 1024;
+export const MAX_CRYSTAL_OPERATORS = 1024;
+export const MAX_CRYSTAL_TWINNING = 1024;
+export const MAX_CRYSTAL_CRITICS = 256;
 
 const TWO_PI = Math.PI * 2;
 const MASK64 = 0xffffffffffffffffn;
@@ -85,6 +92,13 @@ export interface CrystallizedOperator {
   siliconVerified?: boolean;
   siliconLanguage?: string;
   siliconProofSummary?: string;
+  execVerified?: boolean;
+  execProofSummary?: string;
+  ioSignature?: string;
+  invariants?: string[];
+  dependsOn?: string[];
+  hilbertKey?: number;
+  stratum?: number;
   aqssSealHex: string;
 }
 
@@ -151,6 +165,8 @@ export interface PersonalCrystalState {
   opticalEvolution?: OpticalEvolutionState;
   expressiveEvolution?: ExpressiveEvolutionState;
   triAxis?: TriAxisEvolutionMetrics;
+  foundingImageDigest?: string;
+  criticWords?: Record<string, string>;
 }
 
 export interface CrystalTypographyHabit {
@@ -292,6 +308,235 @@ export function ensurePersonalCrystalState(
   const base: Omit<MonadIdentity, 'vaultSealHex'> = {
     ...identity,
     crystal,
+  };
+  return { ...base, vaultSealHex: computeIdentityVaultSeal(base) };
+}
+
+/**
+ * Locality-preserving 32-bit Hilbert key over the leading spectral modes of an operator's
+ * H_32 spectrum (enabling O(log N) spectral-neighborhood lookup inside the Sovereign Crystal).
+ */
+export function hilbertKeyFromSpectrum32(spec: readonly number[]): number {
+  let x = 0;
+  let y = 0;
+  for (let i = 0; i < Math.min(16, spec.length); i++) {
+    const v = Number.isFinite(spec[i]) ? spec[i] : 0;
+    const bit = v >= 0 ? 1 : 0;
+    if ((i & 1) === 0) x = (x << 1) | bit;
+    else y = (y << 1) | bit;
+  }
+  x &= 0xffff;
+  y &= 0xffff;
+  let d = 0;
+  for (let s = 1 << 15; s > 0; s >>= 1) {
+    const rx = (x & s) > 0 ? 1 : 0;
+    const ry = (y & s) > 0 ? 1 : 0;
+    d = (d + s * s * ((3 * rx) ^ ry)) >>> 0;
+    if (ry === 0) {
+      if (rx === 1) {
+        x = (s - 1 - x) & 0xffff;
+        y = (s - 1 - y) & 0xffff;
+      }
+      const t = x;
+      x = y;
+      y = t;
+    }
+  }
+  return d >>> 0;
+}
+
+/**
+ * Lossless Golomb-Rice encoder for sorted non-negative integer gaps + signed int16 payloads
+ * (compact `.n2gr` sparse cartridge packing with 0 decode error).
+ */
+export function encodeGolombRiceDeltas(indices: readonly number[], values: readonly number[], k = 4): Uint8Array {
+  const n = Math.min(indices.length, values.length);
+  const kSafe = Math.max(1, Math.min(12, k | 0));
+  const bytes: number[] = [0x4e, 0x32, 0x47, 0x52, kSafe & 0xff, n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff];
+  let acc = 0;
+  let bits = 0;
+  const pushBit = (b: number) => {
+    acc = (acc << 1) | (b & 1);
+    bits++;
+    if (bits === 8) {
+      bytes.push(acc & 0xff);
+      acc = 0;
+      bits = 0;
+    }
+  };
+  const pushBits = (val: number, count: number) => {
+    for (let i = count - 1; i >= 0; i--) pushBit((val >>> i) & 1);
+  };
+  const pushGR = (u: number) => {
+    const q = u >>> kSafe;
+    const r = u & ((1 << kSafe) - 1);
+    for (let i = 0; i < q; i++) pushBit(1);
+    pushBit(0);
+    pushBits(r, kSafe);
+  };
+  let prev = 0;
+  for (let i = 0; i < n; i++) {
+    const idx = Math.max(prev, indices[i] >>> 0);
+    const gap = idx - prev;
+    prev = idx;
+    pushGR(gap >>> 0);
+    const sv = (values[i] | 0);
+    const zz = ((sv << 1) ^ (sv >> 31)) >>> 0;
+    pushGR(zz);
+  }
+  if (bits > 0) bytes.push((acc << (8 - bits)) & 0xff);
+  return new Uint8Array(bytes);
+}
+
+/** Lossless Golomb-Rice decoder returning null on any malformed header or truncated stream. */
+export function decodeGolombRiceDeltas(buf: Uint8Array): { indices: number[]; values: number[]; k: number } | null {
+  if (!(buf instanceof Uint8Array) || buf.length < 9) return null;
+  if (buf[0] !== 0x4e || buf[1] !== 0x32 || buf[2] !== 0x47 || buf[3] !== 0x52) return null;
+  const k = buf[4];
+  if (k < 1 || k > 12) return null;
+  const n = (buf[5] | (buf[6] << 8) | (buf[7] << 16) | (buf[8] << 24)) >>> 0;
+  if (n > 2_000_000) return null;
+  let bytePos = 9;
+  let bitPos = 0;
+  const readBit = (): number => {
+    if (bytePos >= buf.length) return -1;
+    const b = (buf[bytePos] >>> (7 - bitPos)) & 1;
+    bitPos++;
+    if (bitPos === 8) {
+      bitPos = 0;
+      bytePos++;
+    }
+    return b;
+  };
+  const readGR = (): number => {
+    let q = 0;
+    while (true) {
+      const b = readBit();
+      if (b < 0) return -1;
+      if (b === 0) break;
+      q++;
+      if (q > 1_000_000) return -1;
+    }
+    let r = 0;
+    for (let i = 0; i < k; i++) {
+      const b = readBit();
+      if (b < 0) return -1;
+      r = (r << 1) | b;
+    }
+    return ((q << k) | r) >>> 0;
+  };
+  const indices: number[] = [];
+  const values: number[] = [];
+  let prev = 0;
+  for (let i = 0; i < n; i++) {
+    const gap = readGR();
+    if (gap < 0) return null;
+    prev = (prev + gap) >>> 0;
+    const zz = readGR();
+    if (zz < 0) return null;
+    const sv = (zz >>> 1) ^ -(zz & 1);
+    indices.push(prev);
+    values.push(sv);
+  }
+  return { indices, values, k };
+}
+
+/**
+ * Digest of a sealed `MCRY` image taken from its geometry fields and SipHash-2-4 macrostate
+ * header (bytes 4..68) so a later boot recognises an already united founding crystal in O(1).
+ */
+export function crystalImageDigest(bytes: Uint8Array): string {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 68) return '';
+  let out = '';
+  for (let i = 4; i < 68; i++) out += bytes[i].toString(16).padStart(2, '0');
+  return out;
+}
+
+function uniteById<T extends { id: string }>(
+  mine: readonly T[],
+  theirs: readonly T[],
+  cap: number,
+  prefer?: (own: T, other: T) => T
+): T[] {
+  const own = new Map<string, T>();
+  for (const x of mine) if (x && typeof x.id === 'string') own.set(x.id, x);
+  const arrivals: T[] = [];
+  const seen = new Set<string>();
+  for (const r of theirs) {
+    if (!r || typeof r.id !== 'string' || seen.has(r.id)) continue;
+    seen.add(r.id);
+    const held = own.get(r.id);
+    if (!held) arrivals.push(r);
+    else if (prefer) own.set(r.id, prefer(held, r));
+  }
+  return [...arrivals, ...Array.from(own.values())].slice(-cap);
+}
+
+/**
+ * Unites the lattice of a founding or peer crystal with the local sovereign crystal while
+ * keeping personal salt, phase, monolayers, habit spectrum, and locked coordinate sovereign.
+ */
+export function mergeCrystalLattice(
+  local: PersonalCrystalState | undefined,
+  remote: PersonalCrystalState | undefined
+): PersonalCrystalState | undefined {
+  if (!remote) return local;
+  if (!local) return remote;
+  const preferVerified = (own: CrystallizedOperator, other: CrystallizedOperator): CrystallizedOperator => {
+    if (!own.execVerified && other.execVerified) return other;
+    if (!own.siliconVerified && other.siliconVerified) return other;
+    return own;
+  };
+  const mergedCriticWords: Record<string, string> = {
+    ...(remote.criticWords || {}),
+    ...(local.criticWords || {}),
+  };
+  return {
+    ...local,
+    zipperMorphisms: uniteById(local.zipperMorphisms ?? [], remote.zipperMorphisms ?? [], MAX_CRYSTAL_MORPHISMS),
+    operators: uniteById(local.operators ?? [], remote.operators ?? [], MAX_CRYSTAL_OPERATORS, preferVerified),
+    twinningPlanes: uniteById(local.twinningPlanes ?? [], remote.twinningPlanes ?? [], MAX_CRYSTAL_TWINNING),
+    critics: uniteById(local.critics ?? [], remote.critics ?? [], MAX_CRYSTAL_CRITICS),
+    ...(Object.keys(mergedCriticWords).length > 0 ? { criticWords: mergedCriticWords } : {}),
+    ...(local.opticalEvolution ?? remote.opticalEvolution
+      ? { opticalEvolution: local.opticalEvolution ?? remote.opticalEvolution }
+      : {}),
+    ...(local.expressiveEvolution ?? remote.expressiveEvolution
+      ? { expressiveEvolution: local.expressiveEvolution ?? remote.expressiveEvolution }
+      : {}),
+    ...(local.triAxis ?? remote.triAxis ? { triAxis: local.triAxis ?? remote.triAxis } : {}),
+  };
+}
+
+/**
+ * Distills a large sovereign archive into a compact browser-ready founding crystal while
+ * retaining 100% of preserved Layer-0 ids and the highest-signal verified operators per domain.
+ */
+export function distillFoundingCrystal(
+  sovereign: MonadIdentity,
+  layer0PathwayIds: ReadonlySet<string>,
+  layer0ModuleIds: ReadonlySet<string>,
+  maxSavedModules = 96
+): MonadIdentity {
+  const ensured = ensurePersonalCrystalState(sovereign);
+  const mods = ensured.savedModules ?? [];
+  const layer0Mods = mods.filter((m) => layer0ModuleIds.has(m.moduleId));
+  const extraMods = mods.filter((m) => !layer0ModuleIds.has(m.moduleId));
+  const budget = Math.max(0, maxSavedModules - layer0Mods.length);
+  const keptExtra = extraMods.slice(-budget);
+  const keptMods = [...layer0Mods, ...keptExtra];
+  const pathways = ensured.pathways.slice();
+  const keptPathways =
+    pathways.length <= 256
+      ? pathways
+      : [
+          ...pathways.filter((p) => layer0PathwayIds.has(p.id)),
+          ...pathways.filter((p) => !layer0PathwayIds.has(p.id)).slice(-Math.max(0, 256 - layer0PathwayIds.size)),
+        ];
+  const base: Omit<MonadIdentity, 'vaultSealHex'> = {
+    ...ensured,
+    pathways: keptPathways,
+    savedModules: keptMods,
   };
   return { ...base, vaultSealHex: computeIdentityVaultSeal(base) };
 }
@@ -532,6 +777,12 @@ export interface WorkshopCrystallizationInput {
   siliconVerified?: boolean;
   siliconLanguage?: string;
   siliconProofSummary?: string;
+  execVerified?: boolean;
+  execProofSummary?: string;
+  ioSignature?: string;
+  invariants?: string[];
+  dependsOn?: string[];
+  stratum?: number;
 }
 
 /**
@@ -625,6 +876,13 @@ export function crystallizeWorkshopTurn(
     siliconVerified: input.siliconVerified,
     siliconLanguage: input.siliconLanguage,
     siliconProofSummary: input.siliconProofSummary,
+    execVerified: input.execVerified,
+    execProofSummary: input.execProofSummary,
+    ioSignature: input.ioSignature,
+    invariants: input.invariants,
+    dependsOn: input.dependsOn,
+    hilbertKey: hilbertKeyFromSpectrum32(ir.u32Spectrum),
+    stratum: input.stratum,
     aqssSealHex: ir.vaultHeaderHex,
   };
 
@@ -676,12 +934,12 @@ export function crystallizeWorkshopTurn(
     lutDigestHex,
   };
 
-  const nextMorphisms = [...cr.zipperMorphisms.filter((m) => m.id !== morphism.id), morphism].slice(-128);
-  const nextOps = [...cr.operators.filter((o) => o.id !== operator.id), operator].slice(-128);
+  const nextMorphisms = [...cr.zipperMorphisms.filter((m) => m.id !== morphism.id), morphism].slice(-MAX_CRYSTAL_MORPHISMS);
+  const nextOps = [...cr.operators.filter((o) => o.id !== operator.id), operator].slice(-MAX_CRYSTAL_OPERATORS);
   const nextTwins = twinning
-    ? [...cr.twinningPlanes.filter((t) => t.id !== twinning!.id), twinning].slice(-128)
+    ? [...cr.twinningPlanes.filter((t) => t.id !== twinning!.id), twinning].slice(-MAX_CRYSTAL_TWINNING)
     : cr.twinningPlanes.slice();
-  const nextCritics = [...cr.critics.filter((c) => c.id !== critic.id), critic].slice(-64);
+  const nextCritics = [...cr.critics.filter((c) => c.id !== critic.id), critic].slice(-MAX_CRYSTAL_CRITICS);
 
   const nextMono = cr.monolayers + 1;
   const nextCrystal: PersonalCrystalState = {
@@ -701,8 +959,8 @@ export function crystallizeWorkshopTurn(
   if (codeSnippet && codeSnippet.trim().length >= 16) {
     // Avoid double-Pass-H inflation: store compact readable source + full IR metadata & graph (outer MCRY seals everything in Pass-H!)
     const trimmedSrc =
-      codeSnippet.length > 14000
-        ? codeSnippet.slice(0, 14000) + '\n/* [sealed-prefix] */'
+      codeSnippet.length > 48000
+        ? codeSnippet.slice(0, 48000) + '\n/* [sealed-prefix] */'
         : codeSnippet;
     const compactIr = { ...ir, sealedPayloadB64: '', sealedSource: trimmedSrc };
     const savedMod: SavedIrModule = {
@@ -899,8 +1157,9 @@ export function growCrystalAutopoieticallyN5(
     fitness: Number(Math.max(0.75, Math.min(0.999, 1 - bestLoss)).toFixed(4)),
     updatedAt: new Date().toISOString(),
   };
+  const sealedEmergent = resealMonadPathway(emergent);
 
-  const nextPathways = [...ensured.pathways.filter((p) => p.id !== emergent.id), emergent];
+  const nextPathways = [...ensured.pathways.filter((p) => p.id !== sealedEmergent.id), sealedEmergent];
   if (nextPathways.length > MAX_MONAD_PATHWAYS) {
     nextPathways.splice(0, nextPathways.length - MAX_MONAD_PATHWAYS);
   }
@@ -925,7 +1184,7 @@ export function growCrystalAutopoieticallyN5(
   };
   return {
     identity: { ...nextBase, vaultSealHex: computeIdentityVaultSeal(nextBase) },
-    emergentPathway: emergent,
+    emergentPathway: sealedEmergent,
     branchesEvaluated: evaluated,
     nestedUnfolds,
     criticImprovement: Number(Math.max(0, initialLoss - bestLoss).toFixed(6)),
@@ -955,6 +1214,21 @@ function b64ToBytes(b64: string): Uint8Array | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Packs a complete screen + crystal state into a tamperproof Pass-H `SCOO` binary coordinate
+ * so two distinct vessels can render bit-identical reality BY CHOICE (fail-closed on 1-bit tamper).
+ */
+function screenCoordinateId(vaultSealHex: string, phaseCoord: number, world: ScreenWorldSnapshot): string {
+  const rawDigest = `${vaultSealHex}|${phaseCoord}|${world.fieldKind}|${world.law}|${world.yaw.toFixed(4)}|${world.pitch.toFixed(4)}|${world.simTime.toFixed(3)}`;
+  const h1 = fnv1a32(rawDigest).toString(16).padStart(8, '0');
+  const h2 = fnv1a32('coord:' + rawDigest).toString(16).padStart(8, '0');
+  return `${h1}${h2.slice(0, 4)}`;
+}
+
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
 }
 
 /**
@@ -1025,7 +1299,7 @@ export function packScreenCoordinate(
 export function unpackScreenCoordinate(
   bytes: Uint8Array
 ): { envelope: ScreenCoordinateEnvelope; identity: MonadIdentity } | null {
-  if (!(bytes instanceof Uint8Array) || bytes.length < 68) return null;
+  if (!(bytes instanceof Uint8Array) || bytes.length < 68 + 16) return null;
   if (bytes[0] !== 0x53 || bytes[1] !== 0x43 || bytes[2] !== 0x4f || bytes[3] !== 0x4f) {
     return null;
   }
@@ -1034,41 +1308,42 @@ export function unpackScreenCoordinate(
   const epoch = dv.getUint32(8, true);
   const key = dv.getUint32(12, true);
   const count = dv.getUint32(16, true);
-  if (len === 0 || len > 32 * 1024 * 1024) return null;
+  if (len === 0 || len > PASS_H_MAX_PAYLOAD_BYTES) return null;
   if (count !== Math.ceil(len / 7) || bytes.length !== 20 + 48 + count * 16) return null;
 
-  const vault = new SoftspacePassHVault(new Uint8Array(len), SCREEN_COORD_DOMAIN, epoch, key);
-  let off = 20;
-  for (let h = 0; h < 3; h++) {
-    vault.header[h] = [
-      dv.getUint32(off, true),
-      dv.getUint32(off + 4, true),
-      dv.getUint32(off + 8, true),
-      dv.getUint32(off + 12, true),
-    ];
-    off += 16;
-  }
-  for (let i = 0; i < count; i++) {
-    vault.particles[i] = [
-      dv.getUint32(off, true),
-      dv.getUint32(off + 4, true),
-      dv.getUint32(off + 8, true),
-      dv.getUint32(off + 12, true),
-    ];
-    off += 16;
-  }
-
-  const plain = vault.read(epoch);
-  if (!plain) return null;
   try {
-    const env = JSON.parse(new TextDecoder().decode(plain)) as ScreenCoordinateEnvelope;
-    if (!env || env.schema !== 'plato.crystal.coordinate.v1' || !env.identityCrystalB64) {
+    const plain = readPassHWire(bytes, 20, len, SCREEN_COORD_DOMAIN, epoch, key);
+    if (!plain) return null;
+    const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(plain));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    const env = parsed as ScreenCoordinateEnvelope;
+    if (env.schema !== 'plato.crystal.coordinate.v1') return null;
+    if (typeof env.coordId !== 'string' || !/^[0-9a-f]{12}$/.test(env.coordId)) return null;
+    if (typeof env.identityCrystalB64 !== 'string' || env.identityCrystalB64.length === 0) return null;
+    const habit = env.habit as CrystalHabit | undefined;
+    const world = env.world as ScreenWorldSnapshot | undefined;
+    if (!habit || typeof habit !== 'object' || !Number.isInteger(habit.phaseCoord) || habit.phaseCoord < 0) return null;
+    if (
+      !world ||
+      typeof world !== 'object' ||
+      typeof world.fieldKind !== 'string' ||
+      typeof world.law !== 'string' ||
+      !isFiniteNumber(world.yaw) ||
+      !isFiniteNumber(world.pitch) ||
+      !isFiniteNumber(world.simTime)
+    ) {
       return null;
     }
+
+    if (fnv1a32(env.coordId) !== key) return null;
+    if ((habit.phaseCoord & 0xffff) >>> 0 !== epoch) return null;
+
     const cryBytes = b64ToBytes(env.identityCrystalB64);
     if (!cryBytes) return null;
     const identity = unpackIdentityCrystal(cryBytes);
     if (!identity) return null;
+
+    if (screenCoordinateId(identity.vaultSealHex, habit.phaseCoord, world) !== env.coordId) return null;
     return { envelope: env, identity };
   } catch {
     return null;
@@ -1338,6 +1613,125 @@ ${input.prompt}`, {
 
 // ── 6. Tri-Axis Recursive Co-Evolution Across Billions of Parallel Softerspaces ─
 
+export interface OfflineComposedUnit {
+  language: 'c11' | 'typescript' | 'python';
+  selectedOperatorIds: string[];
+  selectedDomains: string[];
+  invariants: string[];
+  code: string;
+  hilbertMatches: number;
+  remoteModelCalls: 0;
+}
+
+/**
+ * Offline typed multi-operator composition (`remoteModelCalls === 0`):
+ * ranks sealed operators across Hilbert spectral locality, H_32 cosine, lexical resonance,
+ * and executable silicon provenance, extracts matching self-contained sealed modules, and
+ * synthesizes one composed candidate artifact for local compilation & live execution.
+ */
+export function composeOperatorsOffline(
+  identity: MonadIdentity,
+  prompt: string,
+  targetLanguage: 'c11' | 'typescript' | 'python' = 'c11',
+  maxOperators = 3
+): OfflineComposedUnit | null {
+  const ensured = ensurePersonalCrystalState(identity);
+  const cr = ensured.crystal!;
+  const savedById = new Map<string, SavedIrModule>();
+  for (const m of ensured.savedModules ?? []) savedById.set(m.moduleId, m);
+
+  const tokens = prompt
+    .toLowerCase()
+    .replace(/[^a-z0-9_+-]+/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 3);
+  const tokenSet = new Set(tokens);
+  const probeSpec = compileLegacyToSoftspace(prompt, { moduleId: 'probe_compose', languageHint: 'spec' }).u32Spectrum;
+  const probeHilbert = hilbertKeyFromSpectrum32(probeSpec);
+
+  const langMatch = (srcLang: string): boolean => {
+    const l = (srcLang || '').toLowerCase();
+    if (targetLanguage === 'c11') return l === 'c' || l === 'c11';
+    if (targetLanguage === 'typescript') return l === 'ts' || l === 'typescript';
+    return l === 'py' || l === 'python';
+  };
+
+  const scored: Array<{ op: CrystallizedOperator; src: string; score: number }> = [];
+  for (const op of cr.operators) {
+    if (!langMatch(op.siliconLanguage || op.sourceLanguage)) continue;
+    const mod = savedById.get(op.id);
+    if (!mod || !mod.irJson) continue;
+    let sealedSource = '';
+    try {
+      const parsed = JSON.parse(mod.irJson) as { sealedSource?: string };
+      sealedSource = typeof parsed.sealedSource === 'string' ? parsed.sealedSource.trim() : '';
+    } catch {
+      continue;
+    }
+    if (sealedSource.length < 24) continue;
+    const hay = `${op.name} ${op.domain} ${op.lawSummary} ${op.ioSignature || ''} ${(op.invariants || []).join(' ')}`.toLowerCase();
+    let lexHits = 0;
+    for (const tok of tokenSet) if (hay.includes(tok)) lexHits++;
+    const cos = Math.abs(spectrumCosine(probeSpec, op.u32Spectrum));
+    const hKey = op.hilbertKey ?? hilbertKeyFromSpectrum32(op.u32Spectrum);
+    const hDist = Math.abs(hKey - probeHilbert) / 0xffffffff;
+    const isTruncated = sealedSource.includes('[sealed-prefix]');
+    const execBonus = op.execVerified ? 1.6 : op.siliconVerified ? 0.35 : 0;
+    const truncPenalty = isTruncated ? -1.2 : 0;
+    const score = lexHits * 0.45 + cos * 0.55 + (1 - hDist) * 0.25 + execBonus + truncPenalty;
+    scored.push({ op, src: sealedSource, score });
+  }
+
+  if (scored.length === 0) return null;
+  scored.sort((a, b) => b.score - a.score);
+
+  const picked = scored.slice(0, Math.max(1, maxOperators));
+  // Expand any direct declared dependencies that exist in the same language
+  const pickedIds = new Set(picked.map((p) => p.op.id));
+  for (const item of picked.slice()) {
+    for (const dep of item.op.dependsOn ?? []) {
+      if (pickedIds.has(dep) || picked.length >= maxOperators + 2) continue;
+      const found = scored.find((x) => x.op.id === dep);
+      if (found) {
+        picked.push(found);
+        pickedIds.add(found.op.id);
+      }
+    }
+  }
+
+  // Emit composed source cleanly (deduplicating standard C #include lines at top)
+  let composedCode = '';
+  if (targetLanguage === 'c11') {
+    const includes = new Set<string>(['#include <stdint.h>', '#include <stddef.h>', '#include <stdbool.h>', '#include <math.h>']);
+    const bodies: string[] = [];
+    for (const item of picked) {
+      const lines = item.src.split('\n');
+      const bodyLines: string[] = [];
+      for (const ln of lines) {
+        const trimmed = ln.trim();
+        if (/^#include\s*<[^>]+>/.test(trimmed)) includes.add(trimmed);
+        else bodyLines.push(ln);
+      }
+      bodies.push(`/* --- Sealed Operator: ${item.op.id} (${item.op.domain}) --- */\n${bodyLines.join('\n').trim()}`);
+    }
+    composedCode = `${Array.from(includes).join('\n')}\n\n${bodies.join('\n\n')}\n`;
+  } else {
+    composedCode = picked
+      .map((item) => `// --- Sealed Operator: ${item.op.id} (${item.op.domain}) ---\n${item.src}`)
+      .join('\n\n');
+  }
+
+  return {
+    language: targetLanguage,
+    selectedOperatorIds: picked.map((p) => p.op.id),
+    selectedDomains: Array.from(new Set(picked.map((p) => p.op.domain))),
+    invariants: picked.flatMap((p) => p.op.invariants ?? [p.op.lawSummary]).slice(0, 8),
+    code: composedCode,
+    hilbertMatches: scored.length,
+    remoteModelCalls: 0,
+  };
+}
+
 export interface TriAxisCoEvolutionResult {
   identity: MonadIdentity;
   softerspacesEvaluatedThisRun: string; // BigInt string
@@ -1376,30 +1770,33 @@ export function coEvolveSofterspaceBillions(
   const cr0 = cur.crystal!;
   const habit0 = projectCrystalHabit(cur);
 
-  // 1. Axis 3 (Optical Boundary Quality): Run nested N5 Hermite-IPR optical scout wave search
+  // 1. Axis 3 (Optical Boundary Quality): nested N5 Hermite-IPR optical scout wave search.
+  // Policy word and optical fitness update together strictly on improvement (no drift).
   const optSeed = BigInt(cr0.phaseCurrent ^ fnv1a32(cur.vaultSealHex)) | 1n;
   const ipr = runIprScoutWaveSearch(optSeed, Math.min(32, Math.max(8, Math.floor(rounds / 2))), 64);
   const prevOpt = habit0.opticalEvolution;
   const optGain = Math.max(0, ipr.baseValLoss - ipr.winnerValLoss);
-  const nextOptFit = Number(
-    Math.min(0.999, Math.max(prevOpt.opticalFitness, 0.84 + Math.min(0.15, optGain * 4.5))).toFixed(4)
-  );
+  const candOptFit = Number(Math.min(0.999, 0.84 + Math.min(0.159, optGain * 4.5)).toFixed(4));
+  const improvedOpt = candOptFit > prevOpt.opticalFitness;
+  const nextOptFit = improvedOpt ? candOptFit : prevOpt.opticalFitness;
   const polLow = Number(ipr.policyWord & 0xffffn);
   const polMid = Number((ipr.policyWord >> 16n) & 0xffffn);
-  const nextOptical: OpticalEvolutionState = {
-    policyWordHex: ipr.policyWord.toString(16).padStart(16, '0'),
-    coherenceGain: Number((1.0 + 0.14 * (nextOptFit - 0.75) + (polLow % 17) * 0.002).toFixed(4)),
-    dispersionStrength: Number((0.016 + 0.024 * ((polMid % 256) / 255)).toFixed(4)),
-    surfaceRoughness: Number(Math.max(0.012, 0.038 - 0.022 * (nextOptFit - 0.75)).toFixed(4)),
-    causticSharpness: Number((1.05 + 0.25 * (nextOptFit - 0.75)).toFixed(4)),
-    opticalFitness: nextOptFit,
-  };
+  const nextOptical: OpticalEvolutionState = improvedOpt
+    ? {
+        policyWordHex: ipr.policyWord.toString(16).padStart(16, '0'),
+        coherenceGain: Number((1.0 + 0.14 * (nextOptFit - 0.75) + (polLow % 17) * 0.002).toFixed(4)),
+        dispersionStrength: Number((0.016 + 0.024 * ((polMid % 256) / 255)).toFixed(4)),
+        surfaceRoughness: Number(Math.max(0.012, 0.038 - 0.022 * (nextOptFit - 0.75)).toFixed(4)),
+        causticSharpness: Number((1.05 + 0.25 * (nextOptFit - 0.75)).toFixed(4)),
+        opticalFitness: nextOptFit,
+      }
+    : prevOpt;
 
-  // 2. Axes 1 & 2 (Capability + Expression): Nested two-carrier Pass-H N5 Pareto pocket swarm
+  // 2. Axes 1 & 2 (Capability + Expression): Decoupled per-critic N5 pocket evolution.
+  // Each critic retains its own persisted 64-bit capability word inside crystal.criticWords,
+  // and each pocket steps capability and expression independently so convergence on one axis
+  // never starves progress on the other.
   const prevExpr = habit0.expressiveEvolution;
-  let capWord = BigInt('0x' + (cur.vaultSealHex.slice(0, 16) || '123456789abcdef0')) & MASK64;
-  let exprWord = BigInt('0x' + (prevExpr.voiceWordHex.slice(0, 16) || 'fedcba9876543210')) & MASK64;
-
   const activeCritic: SeparableN5Critic =
     cr0.critics.length > 0
       ? cr0.critics[cr0.autopoieticGrowths % cr0.critics.length]
@@ -1411,6 +1808,13 @@ export function coEvolveSofterspaceBillions(
           calibrationGain: 1.0,
           lutDigestHex: 'triaxis0',
         };
+
+  const criticWords: Record<string, string> = { ...(cr0.criticWords || {}) };
+  const savedCapHex = criticWords[activeCritic.id];
+  let capWord =
+    BigInt('0x' + ((savedCapHex && /^[0-9a-fA-F]{16}$/.test(savedCapHex) ? savedCapHex : cur.vaultSealHex.slice(0, 16)) || '123456789abcdef0')) &
+    MASK64;
+  let exprWord = BigInt('0x' + (prevExpr.voiceWordHex.slice(0, 16) || 'fedcba9876543210')) & MASK64;
 
   const exprTarget = [212, 198, 224, 186, 208, 192, 220, 204];
   const scoreExpr = (w: bigint): number => {
@@ -1428,7 +1832,7 @@ export function coEvolveSofterspaceBillions(
   let bestCapLoss = evaluateWithInternalCritic(activeCritic, capWord);
   let bestExprLoss = scoreExpr(exprWord);
 
-  const capRoot = n5RootInit(capWord, fnv1a32('cap:' + cur.vaultSealHex));
+  const capRoot = n5RootInit(capWord, fnv1a32('cap:' + activeCritic.id + ':' + cur.vaultSealHex));
   const exprRoot = n5RootInit(exprWord, fnv1a32('expr:' + cur.vaultSealHex));
 
   let pocketsEvaluated = 0;
@@ -1440,10 +1844,9 @@ export function coEvolveSofterspaceBillions(
   const safePockets = Math.max(8, Math.min(512, Math.floor(pocketsPerRound)));
 
   for (let r = 0; r < safeRounds; r++) {
-    // Open outer Softerspace cavity (N5 parent)
     rng = splitmix64(rng + BigInt(r + 1));
-    const capParent = n5Open(capRoot, rng & 0x00ff00ff00ff00ffn, r + 1);
-    const exprParent = n5Open(exprRoot, (rng >> 8n) & 0x00ff00ff00ff00ffn, r + 1);
+    const capParent = n5Open(capRoot, 0n, r + 1);
+    const exprParent = n5Open(exprRoot, 0n, r + 1);
     if (!capParent || !exprParent) break;
 
     const capNested = n5Mount(capRoot, capParent);
@@ -1454,7 +1857,8 @@ export function coEvolveSofterspaceBillions(
       break;
     }
 
-    let roundImproved = false;
+    let capImproved = false;
+    let exprImproved = false;
     let bestDeltaCap = 0n;
     let bestDeltaExpr = 0n;
 
@@ -1472,46 +1876,64 @@ export function coEvolveSofterspaceBillions(
       const candExpr = n5Value(exprNested, childExpr);
       pocketsEvaluated++;
 
-      if (candCap !== null && candExpr !== null) {
-        const cLoss = evaluateWithInternalCritic(activeCritic, candCap);
+      if (candCap !== null) {
+        // Exact single-channel lower-bound pre-screen before full 8-channel evaluation
+        const byteCh = Number((candCap >> BigInt(ch * 8)) & 0xffn);
+        const wCh = activeCritic.weights8[ch] ?? 0.125;
+        const tCh = activeCritic.targetBytes8[ch] ?? 128;
+        const lbCh = wCh * Math.pow((byteCh - tCh) / 255, 2);
+        if (lbCh < bestCapLoss) {
+          const cLoss = evaluateWithInternalCritic(activeCritic, candCap);
+          if (cLoss < bestCapLoss) {
+            bestCapLoss = cLoss;
+            bestDeltaCap = stepMask;
+            capImproved = true;
+          }
+        }
+      }
+      if (candExpr !== null) {
         const eLoss = scoreExpr(candExpr);
-        const jointPrev = bestCapLoss + bestExprLoss;
-        const jointCand = cLoss + eLoss;
-        if (jointCand < jointPrev && cLoss <= bestCapLoss * 1.03 && eLoss <= bestExprLoss * 1.03) {
-          bestCapLoss = cLoss;
+        if (eLoss < bestExprLoss) {
           bestExprLoss = eLoss;
-          capWord = candCap;
-          exprWord = candExpr;
-          bestDeltaCap = stepMask;
           bestDeltaExpr = stepMaskExpr;
-          roundImproved = true;
+          exprImproved = true;
         }
       }
 
-      // Unfold every child softerspace pocket cleanly to exact zero residual
       if (n5Close(capNested, childCap) && n5Close(exprNested, childExpr)) {
         unfoldedZeroResidual++;
       }
     }
 
-    // Close outer cavity & commit strictly verified Pareto improvement
     n5Close(capRoot, capParent);
     n5Close(exprRoot, exprParent);
-    if (roundImproved) {
+
+    if (capImproved) {
       const cWin = n5Open(capRoot, bestDeltaCap, safeRounds + r + 1);
+      if (cWin && n5Commit(capRoot, cWin)) {
+        capWord = n5RootRead(capRoot) ?? capWord;
+        paretoCommits++;
+      }
+    }
+    if (exprImproved) {
       const eWin = n5Open(exprRoot, bestDeltaExpr, safeRounds + r + 1);
-      if (cWin && eWin && n5Commit(capRoot, cWin) && n5Commit(exprRoot, eWin)) {
+      if (eWin && n5Commit(exprRoot, eWin)) {
+        exprWord = n5RootRead(exprRoot) ?? exprWord;
         paretoCommits++;
       }
     }
   }
 
+  criticWords[activeCritic.id] = capWord.toString(16).padStart(16, '0');
+
   // 3. Synthesize one emergent autopoietic pathway inheriting the evolved tri-axis balance
   const grown = growCrystalAutopoieticallyN5(cur, 48);
   cur = grown.identity;
 
-  const capFit = Number(Math.max(0.75, Math.min(0.999, 1.0 - bestCapLoss)).toFixed(4));
-  const exprFit = Number(Math.max(0.75, Math.min(0.999, 1.0 - bestExprLoss)).toFixed(4));
+  const prevCapFit = cr0.triAxis?.capabilityFitness ?? 0.75;
+  const candCapFit = Number(Math.max(0.75, Math.min(0.999, 1.0 - bestCapLoss)).toFixed(4));
+  const capFit = Number(Math.max(prevCapFit, candCapFit).toFixed(4));
+  const exprFit = Number(Math.max(prevExpr.expressiveFitness, Math.min(0.999, 1.0 - bestExprLoss)).toFixed(4));
 
   const motifs = Array.from(
     new Set([
@@ -1530,7 +1952,6 @@ export function coEvolveSofterspaceBillions(
     synthesizedMotifs: motifs,
   };
 
-  // Each nested N5 pocket indexes 2^26 (67,108,864) parallel softerspace phase configurations
   const thisRunSpaces = BigInt(pocketsEvaluated + ipr.scouts) * 67_108_864n;
   const prevSpaces = BigInt(cur.crystal?.triAxis?.softerspacesExplored || '0');
   const totalSpaces = prevSpaces + thisRunSpaces;
@@ -1547,6 +1968,7 @@ export function coEvolveSofterspaceBillions(
 
   const nextCrystal: PersonalCrystalState = {
     ...cur.crystal!,
+    criticWords,
     opticalEvolution: nextOptical,
     expressiveEvolution: nextExpressive,
     triAxis: nextTriAxis,

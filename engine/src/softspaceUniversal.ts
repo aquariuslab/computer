@@ -61,81 +61,187 @@ export function extractParticle56(p: Particle16Words, idx: number): bigint {
   return BigInt(lo) | (BigInt(hi) << 32n);
 }
 
-export function validParticle56(p: Particle16Words, trit: number, idx: number, key: number): boolean {
+/**
+ * Branchless carrier defect word: 0 iff the three prefix planes, the trit, the 11-bit parity and
+ * the ARX MAC all hold. Every term is evaluated for every carrier (no short-circuit), so the
+ * work per carrier is independent of which field an alteration touched.
+ */
+function particleDefect(p: Particle16Words, trit: number, idx: number, key: number): number {
   const a = p[0] & MANTISSA;
   const b = p[1] & MANTISSA;
   const c = p[2] & MANTISSA;
   const lo = (a | (b << 23)) >>> 0;
   const hi = ((b >>> 9) | ((c & 1023) << 14)) >>> 0;
   return (
-    ((p[0] & ~MANTISSA) >>> 0) === PREFIX &&
-    ((p[1] & ~MANTISSA) >>> 0) === PREFIX &&
-    ((p[2] & ~MANTISSA) >>> 0) === PREFIX &&
-    ((c >>> 10) & 3) === (trit & 3) &&
-    (c >>> 12) === ((lo ^ hi ^ Math.imul(trit & 3, 0x5a5)) & 0x7ff) &&
-    p[3] === arxMac32(a, b, c, idx, key)
-  );
+    ((p[0] & ~MANTISSA) ^ PREFIX) |
+    ((p[1] & ~MANTISSA) ^ PREFIX) |
+    ((p[2] & ~MANTISSA) ^ PREFIX) |
+    (((c >>> 10) & 3) ^ (trit & 3)) |
+    ((c >>> 12) ^ ((lo ^ hi ^ Math.imul(trit & 3, 0x5a5)) & 0x7ff)) |
+    (p[3] ^ arxMac32(a, b, c, idx, key))
+  ) | 0;
+}
+
+/** Maps 0 -> 1 and any nonzero 32-bit accumulator -> 0 without a branch. */
+function isZero32(acc: number): number {
+  return (((acc | -acc) >>> 31) ^ 1) >>> 0;
+}
+
+export function validParticle56(p: Particle16Words, trit: number, idx: number, key: number): boolean {
+  return isZero32(particleDefect(p, trit, idx, key)) === 1;
 }
 
 function xorParticle(a: Particle16Words, b: Particle16Words): Particle16Words {
   return [(a[0] ^ b[0]) >>> 0, (a[1] ^ b[1]) >>> 0, (a[2] ^ b[2]) >>> 0, (a[3] ^ b[3]) >>> 0];
 }
 
-function eqHeader(a: Particle16Words[], b: Particle16Words[]): boolean {
-  for (let i = 0; i < 3; i++) {
-    for (let j = 0; j < 4; j++) if (a[i][j] !== b[i][j]) return false;
-  }
-  return true;
+/**
+ * Constant-time word / byte range comparison (TypeScript mirror of `ss_ct_memeq`).
+ * Pass 1 OR-accumulates every difference front to back; pass 2 repeats it complemented and back
+ * to front. Neither pass branches on data or exits early, and both verdicts must agree before
+ * `true` is returned (redundant glitch check). Running time depends on the length only.
+ */
+export function ctEqualWords(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
+  const n = a.length;
+  let acc = (n ^ b.length) | 0;
+  for (let i = 0; i < n; i++) acc |= a[i] ^ b[i];
+  let inv = (~n ^ ~b.length) | 0;
+  for (let i = n - 1; i >= 0; i--) inv |= ~a[i] ^ ~b[i];
+  const pass1 = isZero32(acc);
+  const pass2 = isZero32(inv);
+  return (pass1 & pass2 & (pass1 ^ pass2 ^ 1)) === 1;
 }
 
+export function ctEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return ctEqualWords(a, b);
+}
+
+/** Overwrites a transient buffer with zeros once its contents are no longer needed. */
+export function secureZero(buf: Uint8Array | Uint32Array | number[]): void {
+  buf.fill(0);
+}
+
+function eqHeader(a: Particle16Words[], b: Particle16Words[]): boolean {
+  if (a.length !== 3 || b.length !== 3) return false;
+  let acc = 0;
+  let inv = 0;
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 4; j++) acc |= a[i][j] ^ b[i][j];
+  }
+  for (let i = 2; i >= 0; i--) {
+    for (let j = 3; j >= 0; j--) inv |= ~a[i][j] ^ ~b[i][j];
+  }
+  const pass1 = isZero32(acc);
+  const pass2 = isZero32(inv);
+  return (pass1 & pass2 & (pass1 ^ pass2 ^ 1)) === 1;
+}
+
+/**
+ * SipHash-2-4 over 64-bit words, held as pairs of 32-bit halves so the carrier loop runs on
+ * plain integers (bit-identical to the BigInt formulation and to the C11 vault).
+ */
 class SipHash24 {
-  a: bigint;
-  b: bigint;
-  c: bigint;
-  d: bigint;
-  bytes = 0n;
+  private al: number;
+  private ah: number;
+  private bl: number;
+  private bh: number;
+  private cl: number;
+  private ch: number;
+  private dl: number;
+  private dh: number;
+  private bytes = 0;
 
   constructor(key: number) {
-    const k0 = (BigInt(key >>> 0) << 32n) | BigInt((key ^ 0xa511e9b3) >>> 0);
-    const k1 = (BigInt((key ^ 0x63d83595) >>> 0) << 32n) | BigInt(Math.imul(key, 0x9e3779b9) >>> 0);
-    this.a = k0 ^ 0x736f6d6570736575n;
-    this.b = k1 ^ 0x646f72616e646f6dn;
-    this.c = k0 ^ 0x6c7967656e657261n;
-    this.d = k1 ^ 0x7465646279746573n;
+    const k0l = (key ^ 0xa511e9b3) >>> 0;
+    const k0h = key >>> 0;
+    const k1l = Math.imul(key, 0x9e3779b9) >>> 0;
+    const k1h = (key ^ 0x63d83595) >>> 0;
+    this.al = (k0l ^ 0x70736575) >>> 0;
+    this.ah = (k0h ^ 0x736f6d65) >>> 0;
+    this.bl = (k1l ^ 0x6e646f6d) >>> 0;
+    this.bh = (k1h ^ 0x646f7261) >>> 0;
+    this.cl = (k0l ^ 0x6e657261) >>> 0;
+    this.ch = (k0h ^ 0x6c796765) >>> 0;
+    this.dl = (k1l ^ 0x79746573) >>> 0;
+    this.dh = (k1h ^ 0x74656462) >>> 0;
   }
 
   private round(): void {
-    this.a = (this.a + this.b) & MASK64;
-    this.b = rol64(this.b, 13n) ^ this.a;
-    this.a = rol64(this.a, 32n);
-    this.c = (this.c + this.d) & MASK64;
-    this.d = rol64(this.d, 16n) ^ this.c;
-    this.a = (this.a + this.d) & MASK64;
-    this.d = rol64(this.d, 21n) ^ this.a;
-    this.c = (this.c + this.b) & MASK64;
-    this.b = rol64(this.b, 17n) ^ this.c;
-    this.c = rol64(this.c, 32n);
+    let al = this.al, ah = this.ah, bl = this.bl, bh = this.bh;
+    let cl = this.cl, ch = this.ch, dl = this.dl, dh = this.dh;
+    let t: number;
+    // a += b
+    t = al + bl;
+    ah = (ah + bh + (t > 0xffffffff ? 1 : 0)) >>> 0;
+    al = t >>> 0;
+    // b = rotl(b, 13) ^ a
+    t = ((bl << 13) | (bh >>> 19)) >>> 0;
+    bh = (((bh << 13) | (bl >>> 19)) ^ ah) >>> 0;
+    bl = (t ^ al) >>> 0;
+    // a = rotl(a, 32)
+    t = al;
+    al = ah;
+    ah = t;
+    // c += d
+    t = cl + dl;
+    ch = (ch + dh + (t > 0xffffffff ? 1 : 0)) >>> 0;
+    cl = t >>> 0;
+    // d = rotl(d, 16) ^ c
+    t = ((dl << 16) | (dh >>> 16)) >>> 0;
+    dh = (((dh << 16) | (dl >>> 16)) ^ ch) >>> 0;
+    dl = (t ^ cl) >>> 0;
+    // a += d
+    t = al + dl;
+    ah = (ah + dh + (t > 0xffffffff ? 1 : 0)) >>> 0;
+    al = t >>> 0;
+    // d = rotl(d, 21) ^ a
+    t = ((dl << 21) | (dh >>> 11)) >>> 0;
+    dh = (((dh << 21) | (dl >>> 11)) ^ ah) >>> 0;
+    dl = (t ^ al) >>> 0;
+    // c += b
+    t = cl + bl;
+    ch = (ch + bh + (t > 0xffffffff ? 1 : 0)) >>> 0;
+    cl = t >>> 0;
+    // b = rotl(b, 17) ^ c
+    t = ((bl << 17) | (bh >>> 15)) >>> 0;
+    bh = (((bh << 17) | (bl >>> 15)) ^ ch) >>> 0;
+    bl = (t ^ cl) >>> 0;
+    // c = rotl(c, 32)
+    t = cl;
+    cl = ch;
+    ch = t;
+    this.al = al; this.ah = ah; this.bl = bl; this.bh = bh;
+    this.cl = cl; this.ch = ch; this.dl = dl; this.dh = dh;
+  }
+
+  /** Absorbs one 64-bit word given as its low and high 32-bit halves. */
+  private absorb(lo: number, hi: number): void {
+    this.dl = (this.dl ^ lo) >>> 0;
+    this.dh = (this.dh ^ hi) >>> 0;
+    this.round();
+    this.round();
+    this.al = (this.al ^ lo) >>> 0;
+    this.ah = (this.ah ^ hi) >>> 0;
+    this.bytes += 8;
   }
 
   word(w: bigint): void {
-    const ww = w & MASK64;
-    this.d ^= ww;
-    this.round();
-    this.round();
-    this.a ^= ww;
-    this.bytes += 8n;
+    this.absorb(Number(w & 0xffffffffn), Number((w >> 32n) & 0xffffffffn));
   }
 
   particle(p: Particle16Words): void {
-    this.word(BigInt(p[0] >>> 0) | (BigInt(p[1] >>> 0) << 32n));
-    this.word(BigInt(p[2] >>> 0) | (BigInt(p[3] >>> 0) << 32n));
+    this.absorb(p[0] >>> 0, p[1] >>> 0);
+    this.absorb(p[2] >>> 0, p[3] >>> 0);
   }
 
   finish(): bigint {
-    this.word((this.bytes << 56n) & MASK64);
-    this.c ^= 0xffn;
+    // length word: (bytes << 56) mod 2^64
+    this.absorb(0, ((this.bytes & 0xff) << 24) >>> 0);
+    this.cl = (this.cl ^ 0xff) >>> 0;
     for (let i = 0; i < 4; i++) this.round();
-    return (this.a ^ this.b ^ this.c ^ this.d) & MASK64;
+    const lo = (this.al ^ this.bl ^ this.cl ^ this.dl) >>> 0;
+    const hi = (this.ah ^ this.bh ^ this.ch ^ this.dh) >>> 0;
+    return (BigInt(hi) << 32n) | BigInt(lo);
   }
 }
 
@@ -163,6 +269,21 @@ export interface PassHN2Patch {
   to: number;
 }
 
+/**
+ * Largest Pass-H payload any wire decoder accepts. A full identity crystal is bounded by its
+ * structural maxima (512 pathways of about 2 KB, 256 sealed modules whose sources are cut at
+ * 14,000 characters, 128-entry operator / zipper / twinning lists and 64 critics), which stays
+ * below 16 MiB; the ceiling leaves a factor of two above that and holds decoders to bounded work.
+ */
+export const PASS_H_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024;
+
+/** Carriers read from a wire image. Nothing in a mount is trusted until `read()` authenticates it. */
+export interface PassHCarrierMount {
+  nbytes: number;
+  header: Particle16Words[];
+  particles: Particle16Words[];
+}
+
 /** 1 & 2. Pass-H Exact Byte Vault + SipHash-2-4 Anti-Splice Seal + Involutory N2 Patches */
 export class SoftspacePassHVault {
   readonly nbytes: number;
@@ -174,15 +295,25 @@ export class SoftspacePassHVault {
   particles: Particle16Words[];
   traffic = { logicalRead: 0, logicalWritten: 0, carrierRead: 0, carrierWritten: 0 };
 
-  constructor(data: Uint8Array, domain: number, epoch: number, key: number) {
-    this.nbytes = data.length;
-    this.count = Math.ceil(this.nbytes / 7);
+  constructor(data: Uint8Array | PassHCarrierMount, domain: number, epoch: number, key: number) {
     this.domain = domain >>> 0;
     this.epoch = epoch >>> 0;
     this.key = key >>> 0;
-    this.particles = new Array(this.count);
-    this.header = [];
-    this.header = this.materialize(this.epoch, data, this.particles, false);
+    if (data instanceof Uint8Array) {
+      this.nbytes = data.length;
+      this.count = Math.ceil(this.nbytes / 7);
+      this.particles = new Array(this.count);
+      this.header = [];
+      this.header = this.materialize(this.epoch, data, this.particles, false);
+    } else {
+      this.nbytes = data.nbytes >>> 0;
+      this.count = Math.ceil(this.nbytes / 7);
+      if (data.nbytes !== this.nbytes || data.header.length !== 3 || data.particles.length !== this.count) {
+        throw new RangeError('Pass-H carrier mount geometry');
+      }
+      this.header = data.header;
+      this.particles = data.particles;
+    }
   }
 
   private makeHeader(epoch: number, tag: bigint): Particle16Words[] {
@@ -216,14 +347,22 @@ export class SoftspacePassHVault {
     const h = new SipHash24(this.key);
     h.word(BigInt(this.domain) | (BigInt(epoch >>> 0) << 32n));
     h.word(BigInt(this.nbytes));
+    // Every carrier is checked and absorbed. The defect accumulator has no early exit, so the
+    // running time depends on the carrier count only, never on where an alteration sits.
+    let defect = 0;
     for (let i = 0; i < this.count; i++) {
       const p = delta ? xorParticle(this.particles[i], delta[i]) : this.particles[i];
-      if (!validParticle56(p, 0, i, k)) return false;
+      defect |= particleDefect(p, 0, i, k);
       h.particle(p);
     }
     const exp = this.makeHeader(epoch, h.finish());
     this.traffic.carrierRead += this.count * 16 * (delta ? 2 : 1) + 48;
-    return eqHeader(header, exp);
+    const carriersOk = isZero32(defect);
+    const headerOk = eqHeader(header, exp) ? 1 : 0;
+    // Redundant decision: the header comparison is repeated with swapped operands and has to
+    // agree with the first verdict and with the carrier verdict (glitch check, as in the C11 vault).
+    const recheck = carriersOk & (eqHeader(exp, header) ? 1 : 0);
+    return (carriersOk & headerOk & recheck) === 1;
   }
 
   read(expectedEpoch: number): Uint8Array | null {
@@ -292,6 +431,43 @@ export class SoftspacePassHVault {
     this.epoch = targetEpoch;
     return true;
   }
+}
+
+/**
+ * Reads a Pass-H wire image `[3 * 16 B macrostate header][count * 16 B carriers]` that starts at
+ * `offset` and runs to the exact end of `bytes`. Geometry is checked before any carrier is
+ * touched (payload length in 1 .. PASS_H_MAX_PAYLOAD_BYTES, carrier count = ceil(nbytes / 7),
+ * exact total length: a truncated or oversized image never reaches the authenticator), then every
+ * carrier and the SipHash-2-4 macrostate header are verified fail-closed. Returns the exact
+ * payload bytes, or null.
+ */
+export function readPassHWire(
+  bytes: Uint8Array,
+  offset: number,
+  nbytes: number,
+  domain: number,
+  epoch: number,
+  key: number
+): Uint8Array | null {
+  if (!(bytes instanceof Uint8Array)) return null;
+  if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(nbytes)) return null;
+  if (nbytes < 1 || nbytes > PASS_H_MAX_PAYLOAD_BYTES) return null;
+  const count = Math.ceil(nbytes / 7);
+  if (bytes.length !== offset + 48 + count * 16) return null;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let off = offset;
+  const header: Particle16Words[] = new Array(3);
+  for (let h = 0; h < 3; h++) {
+    header[h] = [dv.getUint32(off, true), dv.getUint32(off + 4, true), dv.getUint32(off + 8, true), dv.getUint32(off + 12, true)];
+    off += 16;
+  }
+  const particles: Particle16Words[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    particles[i] = [dv.getUint32(off, true), dv.getUint32(off + 4, true), dv.getUint32(off + 8, true), dv.getUint32(off + 12, true)];
+    off += 16;
+  }
+  const vault = new SoftspacePassHVault({ nbytes, header, particles }, domain, epoch, key);
+  return vault.read(epoch);
 }
 
 /** 3. Nested Two-Carrier N5 Speculative Branch Mounting */
@@ -851,6 +1027,22 @@ export function runIprScoutWaveSearch(
 
 export type FieldCodingMode = 0 | 1; // 0 = 3D Lorenzo delta, 1 = LEB128 gap sparse
 
+/** Largest grid a field codec addresses (typed-array length ceiling). */
+const MAX_FIELD_CELLS = 2 ** 31 - 1;
+
+/**
+ * Checked grid size (mirror of `ss_grid_cells`): positive 32-bit integer dimensions whose
+ * product is an exact integer within MAX_FIELD_CELLS. Returns 0 for every other input.
+ */
+function gridCells(gx: number, gy: number, gz: number): number {
+  if (!Number.isInteger(gx) || !Number.isInteger(gy) || !Number.isInteger(gz)) return 0;
+  if (gx < 1 || gy < 1 || gz < 1 || gx > 0xffffffff || gy > 0xffffffff || gz > 0xffffffff) return 0;
+  const plane = gx * gy;
+  if (plane > MAX_FIELD_CELLS) return 0;
+  const n = plane * gz;
+  return n > MAX_FIELD_CELLS ? 0 : n;
+}
+
 function varintLen(v: bigint): number {
   let n = 1;
   let cur = v;
@@ -897,6 +1089,10 @@ export function lorenzo3dEncode(
   gy: number,
   gz: number
 ): Uint8Array {
+  const cells = gridCells(gx, gy, gz);
+  if (cells === 0 || !(field instanceof Uint8Array) || field.length !== cells) {
+    throw new RangeError('lorenzo3dEncode: field length differs from the grid');
+  }
   const sy = gx;
   const sz = gx * gy;
   const out = new Uint8Array(sz * gz);
@@ -926,6 +1122,10 @@ export function lorenzo3dDecode(
   gy: number,
   gz: number
 ): Uint8Array {
+  const cells = gridCells(gx, gy, gz);
+  if (cells === 0 || !(residuals instanceof Uint8Array) || residuals.length !== cells) {
+    throw new RangeError('lorenzo3dDecode: residual length differs from the grid');
+  }
   const sy = gx;
   const sz = gx * gy;
   const out = residuals.slice();
@@ -965,7 +1165,10 @@ export function encodeFieldAdaptive(
   gy: number,
   gz: number
 ): { coding: FieldCodingMode; bytes: Uint8Array } {
-  const n = gx * gy * gz;
+  const n = gridCells(gx, gy, gz);
+  if (n === 0 || !(field instanceof Uint8Array) || field.length !== n) {
+    throw new RangeError('encodeFieldAdaptive: field length differs from the grid');
+  }
   let nonzero = 0;
   let gapBytes = 0;
   let prev = 0;
@@ -1006,33 +1209,46 @@ export function decodeFieldAdaptive(
   gy: number,
   gz: number
 ): Uint8Array | null {
-  const n = gx * gy * gz;
+  const n = gridCells(gx, gy, gz);
+  if (n === 0 || !(bytes instanceof Uint8Array)) return null;
   if (coding === 0) {
     if (bytes.length !== n) return null;
     return lorenzo3dDecode(bytes, gx, gy, gz);
   }
   if (coding !== 1) return null;
+
+  // Pass 1 validates the whole stream before any output exists: count, every gap, exact length
+  // and nonzero values. Pass 2 replays the gaps and writes (same order as the C11 decoder).
+  const cells = BigInt(n);
   const kRead = varintGet(bytes, 0);
-  if (!kRead || kRead.value > BigInt(n)) return null;
+  if (!kRead || kRead.value > cells) return null;
   const k = Number(kRead.value);
-  let pos = kRead.next;
-  const indices = new Uint32Array(k);
+  const gapsAt = kRead.next;
+  let pos = gapsAt;
   let cur = 0n;
+  for (let i = 0; i < k; i++) {
+    const gRead = varintGet(bytes, pos);
+    if (!gRead || gRead.value >= cells) return null;
+    pos = gRead.next;
+    const idx = i === 0 ? gRead.value : cur + 1n + gRead.value;
+    if (idx >= cells) return null;
+    cur = idx;
+  }
+  if (bytes.length - pos !== k) return null;
+  const valuesAt = pos;
+  for (let i = 0; i < k; i++) {
+    if (bytes[valuesAt + i] === 0) return null;
+  }
+
+  const out = new Uint8Array(n);
+  pos = gapsAt;
+  cur = 0n;
   for (let i = 0; i < k; i++) {
     const gRead = varintGet(bytes, pos);
     if (!gRead) return null;
     pos = gRead.next;
-    const idx = i === 0 ? gRead.value : cur + 1n + gRead.value;
-    if (idx >= BigInt(n)) return null;
-    indices[i] = Number(idx);
-    cur = idx;
-  }
-  if (pos + k !== bytes.length) return null;
-  const out = new Uint8Array(n);
-  for (let i = 0; i < k; i++) {
-    const v = bytes[pos++];
-    if (v === 0) return null;
-    out[indices[i]] = v;
+    cur = i === 0 ? gRead.value : cur + 1n + gRead.value;
+    out[Number(cur)] = bytes[valuesAt + i];
   }
   return out;
 }
@@ -1143,6 +1359,10 @@ export function decodePointCloudHilbert(
   wire: Uint8Array,
   expectedCount: number
 ): Float32Array | null {
+  // Every key occupies at least one wire byte, so a count above the wire length is unsatisfiable;
+  // rejecting it here keeps the output allocation proportional to the input.
+  if (!(wire instanceof Uint8Array) || !Number.isInteger(expectedCount)) return null;
+  if (expectedCount < 0 || expectedCount > wire.length) return null;
   const out = new Float32Array(expectedCount * 3);
   let pos = 0;
   let key = 0n;

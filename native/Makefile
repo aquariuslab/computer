@@ -1,9 +1,7 @@
-# Aquarius Native C/C++ Shared Library & Host Example Makefile (`S07` / `S14`)
-# Builds `lib/libaquarius.dylib` on macOS (`arm64`/`x86_64`) and `lib/libaquarius.so` on Linux.
+UNAME_S := $(shell uname -s)
 
 CXX      ?= c++
 CC       ?= cc
-UNAME_S  := $(shell uname -s)
 INC_DIR  := ../include
 LIB_DIR  := ../lib
 BIN_DIR  := ../bin
@@ -11,13 +9,19 @@ BIN_DIR  := ../bin
 CXXFLAGS := -O3 -std=c++17 -fPIC -Wall -Wextra -I$(INC_DIR)
 CFLAGS   := -O3 -std=c11 -fPIC -Wall -Wextra -I$(INC_DIR)
 
+# `make lib STRICT=1` promotes every warning to an error (certification builds).
+ifeq ($(STRICT),1)
+  CXXFLAGS += -Werror
+  CFLAGS   += -Werror
+endif
+
 ifeq ($(UNAME_S),Darwin)
   SHARED_LIB   := $(LIB_DIR)/libaquarius.dylib
   SHARED_FLAGS := -dynamiclib -install_name @rpath/libaquarius.dylib
-  APP_LDFLAGS  := -L$(LIB_DIR) -laquarius -Wl,-rpath,@executable_path/../lib
+  APP_LDFLAGS  := -L$(LIB_DIR) -laquarius -Wl,-rpath,@executable_path/../lib -lm
 else
   SHARED_LIB   := $(LIB_DIR)/libaquarius.so
-  SHARED_FLAGS := -shared -Wl,-soname,libaquarius.so -ldl -lm
+  SHARED_FLAGS := -shared
   APP_LDFLAGS  := -L$(LIB_DIR) -laquarius -Wl,-rpath,'$$ORIGIN/../lib' -lm
 endif
 
@@ -25,15 +29,26 @@ SUBSTRATE_OBJ := $(LIB_DIR)/softspace_universal_substrate.o
 OPTICS_OBJ    := $(LIB_DIR)/softspace_optics_wasm.o
 EXAMPLE_BIN   := $(BIN_DIR)/native_c_app
 
-.PHONY: all lib app clean
+# `make wasm` builds the freestanding wasm32-simd128 optical kernel (0 imports, no libc, no libm)
+# from the same source that links into libaquarius.
+WASM_CC      ?= /opt/homebrew/opt/llvm/bin/clang
+WASM_OUT     ?= ../../aquarius-website/computer/public/space/softspace_optics.wasm
+WASM_EXPORTS := ss_opt_uniforms_ptr ss_opt_entities_ptr ss_opt_lattice_ptr ss_opt_harmonics_ptr \
+                ss_opt_rgba_ptr ss_opt_prepare_scene ss_opt_active_rect ss_opt_render_rows \
+                ss_opt_band_void ss_opt_probe
+WASM_FLAGS   := --target=wasm32 -O3 -std=c11 -msimd128 -mbulk-memory -fno-builtin -nostdlib \
+                -Wall -Wextra -Werror -Wl,--no-entry -Wl,--strip-all
+
+.PHONY: all lib app clean wasm
+
+wasm: softspace_optics_wasm.c $(INC_DIR)/softspace_optics_wasm.h
+	$(WASM_CC) $(WASM_FLAGS) $(foreach f,$(WASM_EXPORTS),-Wl,--export=$(f)) -o $(WASM_OUT) softspace_optics_wasm.c
 
 all: lib app
 
 lib: $(SHARED_LIB)
 
-app: $(EXAMPLE_BIN)
-
-$(SUBSTRATE_OBJ): softspace_universal_substrate.c $(INC_DIR)/softspace_universal_substrate.h
+$(SUBSTRATE_OBJ): softspace_universal_substrate.c $(INC_DIR)/softspace_universal_substrate.h $(INC_DIR)/softspace_ct.h
 	@mkdir -p $(LIB_DIR)
 	$(CC) $(CFLAGS) -c softspace_universal_substrate.c -o $(SUBSTRATE_OBJ)
 
