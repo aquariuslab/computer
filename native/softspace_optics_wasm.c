@@ -1589,7 +1589,7 @@ static void ss_build_structure(void) {
             g_scene.has_mir = (g_scene.mir_x1 > g_scene.mir_x0 && g_scene.mir_y1 > g_scene.mir_y0) ? 1 : 0;
         }
     }
-    g_scene.straight = (g_scene.mode == 1 && g_uniforms[SS_U_HORIZON_RAD] > 0.01f) ? 0 : 1;
+    g_scene.straight = ((g_scene.mode == 1 && g_uniforms[SS_U_HORIZON_RAD] > 0.01f) || g_scene.mode == 2) ? 0 : 1;
     g_scene.has_obj = any;
     if (any) {
         if (acc.behind || !g_scene.straight) {
@@ -2039,7 +2039,16 @@ void ss_opt_prepare_scene(void) {
     float dist = 3.15f / zoom;
     V3 target = v3(0.0f, g_scene.mode == 0 ? 0.34f : 0.48f, 0.0f);
     g_scene.cam_dist = dist;
-    g_scene.eye = v3(target.x + dist * sy * cp, target.y + dist * sp, target.z + dist * cy * cp);
+    if (g_scene.mode == 2) {
+        float eye_y = g_harmonics[45] > 0.2f ? g_harmonics[45] : 1.20f;
+        float look_y = g_harmonics[46] > -2.0f ? g_harmonics[46] : 0.45f;
+        float f_pitch = ss_fmin(0.65f, ss_fmax(-0.35f, (pitch - 0.35f) * 0.75f));
+        float f_dist = 2.60f / zoom;
+        g_scene.eye = v3(f_dist * sy, eye_y + f_dist * ss_sin(f_pitch) * 0.45f, f_dist * cy);
+        target = v3(0.0f, look_y, -3.2f);
+    } else {
+        g_scene.eye = v3(target.x + dist * sy * cp, target.y + dist * sp, target.z + dist * cy * cp);
+    }
     g_scene.fwd = v3_norm(v3_sub(target, g_scene.eye));
     /* Right-handed screen orientation matching the softspace world */
     g_scene.right = v3_norm(v3(-g_scene.fwd.z, 0.0f, g_scene.fwd.x));
@@ -2115,7 +2124,7 @@ void ss_opt_prepare_scene(void) {
                 ss_splat_world(2, wx + q.x * ht, wz + q.z * ht, 1.0f, tb);
             }
         }
-    } else {
+    } else if (g_scene.mode == 1) {
         uint32_t count = (uint32_t)(g_uniforms[SS_U_COUNT] > 0.0f ? g_uniforms[SS_U_COUNT] : 0.0f);
         if (count > SS_OPT_MAX_ENTITIES) count = SS_OPT_MAX_ENTITIES;
         const SsVessel *v = &g_scene.ves;
@@ -2436,6 +2445,481 @@ static V3 ss_shade_world_ray(V3 eye, V3 ray, float pixel_fp) {
     return color;
 }
 
+
+/* ── Mode 2: Universal Crystal Field Observer (96-Float Bytecode in g_harmonics) ─ */
+
+typedef struct {
+    int kind;
+    int mat;
+    V3 c;
+    float sc, sm, m6, hue, br;
+} SsCfPrim;
+
+static struct {
+    V3 sun_dir, cl_col;
+    float max_y, top_y, ter_ceil;
+    float freq, ridge, amp2, ox, oz, cov, ch, wind;
+    float bx0, by0, bz0, bx1, by1, bz1, slack, far_thr;
+    int terrain_on, n_prims;
+    SsCfPrim prims[4];
+} g_cf;
+
+/* N3a march hints: surface distance of each pixel on the current scanline, plus the start hint and result of the ray in flight */
+static float g_cf_row_t[SS_OPT_MAX_WIDTH];
+static float g_cf_t_hint = 0.0f;
+static float g_cf_t_out = 22.0f;
+
+/* Per-frame invariants of the crystal field: computed once per band, never per pixel */
+static void ss_cf_prepare(void) {
+    const V3 sun_col = v3(g_harmonics[10], g_harmonics[11], g_harmonics[12]);
+    const V3 horizon = v3(g_harmonics[7], g_harmonics[8], g_harmonics[9]);
+    g_cf.sun_dir = v3_norm(v3(g_harmonics[1], g_harmonics[2], g_harmonics[3]));
+    g_cf.cl_col = v3_mix(horizon, v3_add(v3(0.95f, 0.96f, 0.98f), v3_mul(sun_col, 0.25f)), 0.65f);
+    g_cf.terrain_on = g_harmonics[16] < 0.5f ? 0 : 1;
+    g_cf.freq = g_harmonics[18] > 0.01f ? g_harmonics[18] : 0.30f;
+    g_cf.ridge = ss_sat(g_harmonics[19]);
+    g_cf.amp2 = 2.0f * g_harmonics[17];
+    g_cf.ox = g_harmonics[47] * 0.25f;
+    g_cf.oz = -(g_harmonics[47] * 0.18f);
+    g_cf.cov = ss_sat(g_harmonics[26]);
+    g_cf.ch = g_harmonics[27];
+    g_cf.wind = g_harmonics[28];
+    g_cf.ter_ceil = g_harmonics[17] * 1.25f;
+    float legacy = g_cf.ter_ceil + g_harmonics[27] + 0.25f;
+    float top_y = legacy;
+    float sm_max = 0.0f;
+    g_cf.n_prims = 0;
+    g_cf.bx0 = 1e9f; g_cf.by0 = 1e9f; g_cf.bz0 = 1e9f;
+    g_cf.bx1 = -1e9f; g_cf.by1 = -1e9f; g_cf.bz1 = -1e9f;
+    for (int i = 0; i < 4; ++i) {
+        const int o = 48 + i * 8;
+        const int kind = (int)(g_harmonics[o] + 0.5f);
+        if (g_harmonics[o] > 0.5f) {
+            const float ltop = g_harmonics[o + 2] + g_harmonics[o + 4] * 1.6f;
+            if (ltop > legacy) legacy = ltop;
+        }
+        if (kind <= 0) continue;
+        SsCfPrim *pr = &g_cf.prims[g_cf.n_prims];
+        g_cf.n_prims += 1;
+        const float sc = g_harmonics[o + 4] > 0.04f ? g_harmonics[o + 4] : 0.4f;
+        float ex, ey, ez, br;
+        if (kind == 1) {
+            ex = sc * 1.12f; ey = ex; ez = ex; br = ex;
+        } else if (kind == 2) {
+            ex = sc * 1.4f + 0.05f; ey = sc * 0.65f + 0.05f; ez = sc * 0.85f + 0.05f; br = sc * 1.77f + 0.05f;
+        } else if (kind == 3) {
+            ex = sc; ey = sc * 4.5f; ez = sc; br = sc * 4.62f;
+        } else {
+            ex = sc * 1.16f; ey = ex; ez = sc * 0.16f; br = ex;
+        }
+        pr->kind = kind;
+        pr->mat = (int)(g_harmonics[o + 6] + 0.5f);
+        pr->c = v3(g_harmonics[o + 1], g_harmonics[o + 2], g_harmonics[o + 3]);
+        pr->sc = sc;
+        pr->sm = g_harmonics[o + 5];
+        pr->m6 = g_harmonics[o + 6];
+        pr->hue = g_harmonics[o + 7];
+        pr->br = br;
+        if (pr->sm > sm_max) sm_max = pr->sm;
+        if (pr->c.x - ex < g_cf.bx0) g_cf.bx0 = pr->c.x - ex;
+        if (pr->c.y - ey < g_cf.by0) g_cf.by0 = pr->c.y - ey;
+        if (pr->c.z - ez < g_cf.bz0) g_cf.bz0 = pr->c.z - ez;
+        if (pr->c.x + ex > g_cf.bx1) g_cf.bx1 = pr->c.x + ex;
+        if (pr->c.y + ey > g_cf.by1) g_cf.by1 = pr->c.y + ey;
+        if (pr->c.z + ez > g_cf.bz1) g_cf.bz1 = pr->c.z + ez;
+        if (pr->c.y + ey + 0.05f > top_y) top_y = pr->c.y + ey + 0.05f;
+    }
+    if (legacy > top_y) top_y = legacy;
+    g_cf.max_y = legacy;
+    g_cf.top_y = top_y;
+    g_cf.slack = 0.75f * sm_max;
+    g_cf.far_thr = 0.5f + g_cf.slack;
+}
+
+/* Conservative distance to the box enclosing every active primitive */
+static inline float ss_cf_prims_bound(V3 p) {
+    const float dx = ss_fmax(ss_fmax(g_cf.bx0 - p.x, p.x - g_cf.bx1), 0.0f);
+    const float dy = ss_fmax(ss_fmax(g_cf.by0 - p.y, p.y - g_cf.by1), 0.0f);
+    const float dz = ss_fmax(ss_fmax(g_cf.bz0 - p.z, p.z - g_cf.bz1), 0.0f);
+    return ss_sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+__attribute__((unused)) static inline float ss_cf_hash2(int ix, int iz) {
+    uint32_t h = (uint32_t)ix * 374761393u + (uint32_t)iz * 668265263u + 0x27d4eb2du;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h ^= h >> 16;
+    return (float)(h >> 8) * (1.0f / 16777216.0f);
+}
+
+static inline float ss_cf_noise2(float x, float z) {
+    int ix = ss_ifloor(x), iz = ss_ifloor(z);
+    float fx = x - (float)ix, fz = z - (float)iz;
+    float ux = fx * fx * (3.0f - 2.0f * fx);
+    float uz = fz * fz * (3.0f - 2.0f * fz);
+    typedef uint32_t ss_u32x4 __attribute__((vector_size(16)));
+    typedef int32_t ss_i32x4 __attribute__((vector_size(16)));
+    typedef float ss_f32x4 __attribute__((vector_size(16)));
+    const uint32_t hb = (uint32_t)ix * 374761393u + (uint32_t)iz * 668265263u + 0x27d4eb2du;
+    ss_u32x4 hv = (ss_u32x4){ hb, hb, hb, hb } + (ss_u32x4){ 0u, 374761393u, 668265263u, 1043026656u };
+    hv = (hv ^ (hv >> (ss_u32x4){ 13u, 13u, 13u, 13u })) * (ss_u32x4){ 1274126177u, 1274126177u, 1274126177u, 1274126177u };
+    hv ^= hv >> (ss_u32x4){ 16u, 16u, 16u, 16u };
+    hv = hv >> (ss_u32x4){ 8u, 8u, 8u, 8u };
+    const ss_f32x4 hf = __builtin_convertvector((ss_i32x4)hv, ss_f32x4)
+        * (ss_f32x4){ 1.0f / 16777216.0f, 1.0f / 16777216.0f, 1.0f / 16777216.0f, 1.0f / 16777216.0f };
+    float a = hf[0];
+    float b = hf[1];
+    float c = hf[2];
+    float d = hf[3];
+    return ss_mix(ss_mix(a, b, ux), ss_mix(c, d, ux), uz);
+}
+
+static float ss_cf_fbm2(float x, float z, float ridge, int octaves) {
+    float sum = 0.0f, amp = 0.52f, freq = 1.0f;
+    for (int i = 0; i < octaves; ++i) {
+        float n = ss_cf_noise2(x * freq, z * freq);
+        if (ridge > 0.01f) {
+            float rn = 1.0f - ss_abs(2.0f * n - 1.0f);
+            n = ss_mix(n, rn * rn, ridge);
+        }
+        sum += amp * n;
+        float nx = 0.80f * x - 0.60f * z + 13.7f;
+        float nz = 0.60f * x + 0.80f * z + 7.3f;
+        x = nx; z = nz;
+        freq *= 2.03f;
+        amp *= 0.49f;
+    }
+    return sum;
+}
+
+static float ss_cf_terrain_h(float x, float z, float time_s, int detailed) {
+    if (!g_cf.terrain_on) return -10.0f;
+    float h = (ss_cf_fbm2(x * g_cf.freq + g_cf.ox, z * g_cf.freq + g_cf.oz, g_cf.ridge, detailed ? 4 : 2) - 0.46f) * g_cf.amp2;
+    if (detailed) {
+        const float cov = g_cf.cov;
+        if (cov > 0.05f) {
+            const float ch = g_cf.ch;
+            const float wind = g_cf.wind;
+            float wave = ss_sin(x * 1.8f + z * 1.1f + time_s * (1.2f + wind * 0.9f)) * 0.5f + 0.5f;
+            float tuft = ss_cf_noise2(x * 6.5f + wave * 0.35f, z * 6.5f - time_s * wind * 0.45f);
+            h += cov * ch * (0.35f + 0.65f * tuft);
+        }
+    }
+    return h;
+}
+
+static inline float ss_cf_smin(float a, float b, float k) {
+    if (k <= 0.0001f) return a < b ? a : b;
+    float h = ss_sat(0.5f + 0.5f * (b - a) / k);
+    return ss_mix(b, a, h) - k * h * (1.0f - h);
+}
+
+static float ss_cf_prims_sdf(V3 p, int detailed, int *out_mat, float *out_hue) {
+    float best = 1e6f;
+    int mat = 0;
+    float hue = 0.0f;
+    for (int i = 0; i < g_cf.n_prims; ++i) {
+        const SsCfPrim *pr = &g_cf.prims[i];
+        const int kind = pr->kind;
+        V3 q = v3_sub(p, pr->c);
+        const float sc = pr->sc;
+        const float sm = pr->sm;
+        const float qlen = ss_sqrt(v3_dot(q, q));
+        /* Exact skip: beyond the smooth-min support this primitive cannot change the result */
+        if (qlen - pr->br > best + (sm > 0.0f ? sm : 0.0f)) continue;
+        float d = 1e6f;
+        if (kind == 1) {
+            float r = qlen - sc;
+            if (detailed && r < sc * 0.35f && pr->m6 > 0.5f && pr->m6 < 1.5f) {
+                r += (ss_cf_noise2(q.x * 4.2f + q.y * 2.7f, q.z * 4.2f) - 0.5f) * sc * 0.22f;
+            }
+            d = r;
+        } else if (kind == 2) {
+            float ax = ss_abs(q.x) - sc * 1.4f;
+            float ay = ss_abs(q.y) - sc * 0.65f;
+            float az = ss_abs(q.z) - sc * 0.85f;
+            float ox = ss_fmax(ax, 0.0f), oy = ss_fmax(ay, 0.0f), oz = ss_fmax(az, 0.0f);
+            d = ss_sqrt(ox * ox + oy * oy + oz * oz) + ss_fmin(ss_fmax(ax, ss_fmax(ay, az)), 0.0f) - 0.05f;
+        } else if (kind == 3) {
+            float dr = ss_sqrt(q.x * q.x + q.z * q.z) - sc;
+            float dy = ss_abs(q.y) - sc * 4.5f;
+            float ox = ss_fmax(dr, 0.0f), oy = ss_fmax(dy, 0.0f);
+            d = ss_sqrt(ox * ox + oy * oy) + ss_fmin(ss_fmax(dr, dy), 0.0f);
+        } else {
+            float r_xz = ss_sqrt(q.x * q.x + q.y * q.y) - sc;
+            d = ss_sqrt(r_xz * r_xz + q.z * q.z) - sc * 0.16f;
+        }
+        if (d < best) {
+            mat = pr->mat;
+            hue = pr->hue;
+        }
+        best = ss_cf_smin(best, d, sm);
+    }
+    if (out_mat) *out_mat = mat;
+    if (out_hue) *out_hue = hue;
+    return best;
+}
+
+static V3 ss_cf_sky(V3 rd, float time_s) {
+    if (g_harmonics[0] < 0.5f) return v3(0.0f, 0.0f, 0.0f);
+    V3 sun_dir = g_cf.sun_dir;
+    V3 zenith = v3(g_harmonics[4], g_harmonics[5], g_harmonics[6]);
+    V3 horizon = v3(g_harmonics[7], g_harmonics[8], g_harmonics[9]);
+    V3 sun_col = v3(g_harmonics[10], g_harmonics[11], g_harmonics[12]);
+
+    float up = ss_sat(rd.y);
+    float grad = ss_sqrt(up);
+    V3 col = v3_mix(horizon, zenith, grad);
+
+    float mu = ss_fmax(0.0f, v3_dot(rd, sun_dir));
+    float mie = mu * mu;
+    float mie4 = mie * mie;
+    float disk = mie4 * mie4 * mie4 * mie4;
+    col = v3_add(col, v3_mul(sun_col, mie4 * 0.24f + disk * 1.45f));
+
+    const float cc = ss_sat(g_harmonics[14]);
+    if (cc > 0.05f && rd.y > 0.03f) {
+        float inv_y = 1.0f / (rd.y + 0.12f);
+        float cu = rd.x * inv_y * 0.55f + time_s * 0.025f;
+        float cv = rd.z * inv_y * 0.55f - time_s * 0.015f;
+        float cn = ss_cf_fbm2(cu, cv, 0.0f, 2);
+        float mask = ss_ramp(0.46f - cc * 0.22f, 0.82f, cn) * ss_sat(rd.y * 3.5f);
+        col = v3_mix(col, g_cf.cl_col, mask * 0.62f);
+    }
+    return col;
+}
+
+static V3 ss_shade_crystal_field_ray(V3 eye, V3 ray) {
+    const float time_s = g_uniforms[SS_U_TIME];
+    const V3 sun_dir = g_cf.sun_dir;
+    const V3 sun_col = v3(g_harmonics[10], g_harmonics[11], g_harmonics[12]);
+    const V3 sky_hor = v3(g_harmonics[7], g_harmonics[8], g_harmonics[9]);
+    const V3 sky_zen = v3(g_harmonics[4], g_harmonics[5], g_harmonics[6]);
+    const float fog_k = g_harmonics[13];
+    const int has_water = g_harmonics[32] > 0.5f ? 1 : 0;
+    const float water_y = g_harmonics[33];
+    const float exp_gain = g_harmonics[80] > 0.1f ? g_harmonics[80] : 1.0f;
+
+    V3 sky_bg = ss_cf_sky(ray, time_s);
+    g_cf_t_out = 22.0f;
+
+    /* Exact upper-envelope sky early-out: rays strictly above terrain + SDF ceiling skip marching */
+    const float max_y = g_cf.top_y;
+    const float ter_ceil = g_cf.ter_ceil;
+    if (ray.y > 0.22f && eye.y > g_cf.max_y * 0.5f) {
+        return v3_mul(sky_bg, exp_gain);
+    }
+
+    float t = 0.12f;
+    const float t_max = 22.0f;
+    /* Analytic slab entry: nothing exists above the scene ceiling */
+    if (eye.y > max_y) {
+        if (ray.y >= 0.0f) return v3_mul(sky_bg, exp_gain);
+        const float t_in = (eye.y - max_y) / -ray.y;
+        if (t_in >= t_max) return v3_mul(sky_bg, exp_gain);
+        if (t_in - 0.05f > t) t = t_in - 0.05f;
+    }
+    /* Analytic water horizon: anything beyond the water plane is hidden by it */
+    if (g_cf_t_hint > t) t = g_cf_t_hint;
+    float t_end = t_max;
+    if (has_water && ray.y < -0.001f) {
+        const float tw0 = (water_y - eye.y) / ray.y;
+        if (tw0 > 0.06f && tw0 + 0.05f < t_end) t_end = tw0 + 0.05f;
+    }
+    int hit_kind = 0;
+    int hit_mat = 0;
+    float hit_hue = 0.0f;
+    float t_hit = t_max;
+    float hit_h0 = 0.0f;
+
+    for (int step = 0; step < 36; ++step) {
+        V3 p = v3_add(eye, v3_mul(ray, t));
+        if (p.y > max_y + 0.5f && ray.y >= 0.0f) break;
+        float dt = (p.y > ter_ceil + 0.35f)
+            ? (p.y - ter_ceil)
+            : (p.y - ss_cf_terrain_h(p.x, p.z, time_s, 0));
+        int pmat = 0;
+        float phue = 0.0f;
+        float dp;
+        const float db = g_cf.n_prims ? ss_cf_prims_bound(p) : 1e6f;
+        if (db > g_cf.far_thr) dp = db - g_cf.slack;
+        else dp = ss_cf_prims_sdf(p, 0, &pmat, &phue);
+        float d = dt < dp ? dt : dp;
+        if (d < 0.015f * (1.0f + 0.10f * t)) {
+            /* N3a: the coarse march already proved which field cannot be the hit; skip it */
+            const int far_p = db > g_cf.far_thr;
+            const int high_t = p.y > ter_ceil + ss_fmax(0.0f, g_cf.cov * g_cf.ch) + 0.08f;
+            float lo = t - ss_fmax(0.03f, d * 0.6f), hi = t;
+            if (lo < 0.06f) lo = 0.06f;
+            for (int b = 0; b < 3; ++b) {
+                float mid = 0.5f * (lo + hi);
+                V3 pm = v3_add(eye, v3_mul(ray, mid));
+                float dtm = high_t ? 1e6f : pm.y - ss_cf_terrain_h(pm.x, pm.z, time_s, 1);
+                float dpm = far_p ? 1e6f : ss_cf_prims_sdf(pm, 1, &pmat, &phue);
+                if ((dtm < dpm ? dtm : dpm) < 0.0f) hi = mid; else lo = mid;
+            }
+            t_hit = hi;
+            V3 pf = v3_add(eye, v3_mul(ray, t_hit));
+            float dtf = 1e6f, dpf = 1e6f;
+            if (!high_t) {
+                hit_h0 = ss_cf_terrain_h(pf.x, pf.z, time_s, 1);
+                dtf = pf.y - hit_h0;
+            }
+            if (!far_p) dpf = ss_cf_prims_sdf(pf, 1, &hit_mat, &hit_hue);
+            hit_kind = (dpf < dtf) ? 2 : 1;
+            break;
+        }
+        t += ss_fmax(0.06f, d * 0.68f);
+        if (t >= t_end) break;
+    }
+
+    int hit_water = 0;
+    float t_water = t_max;
+    if (has_water && ray.y < -0.001f) {
+        float tw = (water_y - eye.y) / ray.y;
+        if (tw > 0.06f && tw < t_hit) {
+            hit_water = 1;
+            t_water = tw;
+        }
+    }
+
+    V3 col = sky_bg;
+    float t_surf = t_max;
+
+    if (hit_water) {
+        t_surf = t_water;
+        V3 pw = v3_add(eye, v3_mul(ray, t_water));
+        float wfreq = g_harmonics[35] > 0.1f ? g_harmonics[35] : 4.2f;
+        float wamp = g_harmonics[34];
+        float w0 = ss_sin(pw.x * wfreq + time_s * 1.9f) * ss_cos(pw.z * wfreq * 0.85f - time_s * 1.4f);
+        float w1 = ss_sin((pw.x * 0.7f - pw.z * 0.7f) * wfreq * 1.7f + time_s * 2.5f);
+        V3 nw = v3_norm(v3(-(w0 * 0.6f + w1 * 0.4f) * wamp * 1.8f, 1.0f, -(w0 * 0.4f - w1 * 0.6f) * wamp * 1.8f));
+
+        float cos_i = ss_sat(-v3_dot(ray, nw));
+        float fres = ss_fresnel_dielectric(cos_i, g_harmonics[36] > 1.05f ? g_harmonics[36] : 1.333f);
+        V3 refl = ss_cf_sky(v3_mirror(ray, nw), time_s);
+
+        float bed_h = ss_cf_terrain_h(pw.x, pw.z, time_s, 0);
+        float depth = ss_fmax(0.0f, water_y - bed_h);
+        V3 ext = v3(
+            ss_exp_minus(depth * g_harmonics[37] * 3.0f),
+            ss_exp_minus(depth * g_harmonics[38] * 3.0f),
+            ss_exp_minus(depth * g_harmonics[39] * 3.0f)
+        );
+        V3 bed_col = v3(g_harmonics[20], g_harmonics[21], g_harmonics[22]);
+        V3 deep_tint = v3(g_harmonics[40], g_harmonics[41], g_harmonics[42]);
+        V3 refr = v3(
+            ss_mix(deep_tint.x, bed_col.x, ext.x),
+            ss_mix(deep_tint.y, bed_col.y, ext.y),
+            ss_mix(deep_tint.z, bed_col.z, ext.z)
+        );
+        V3 hvec = v3_norm(v3_sub(sun_dir, ray));
+        float nh = ss_sat(v3_dot(nw, hvec));
+        float spec = nh * nh; spec *= spec; spec *= spec; spec *= spec; spec *= spec;
+        col = v3_add(v3_mix(refr, refl, ss_sat(fres * 1.15f + 0.08f)), v3_mul(sun_col, spec * 1.45f));
+        float foam = (1.0f - ss_sat(depth * 7.5f)) * g_harmonics[43];
+        col = v3_mix(col, v3(0.92f, 0.95f, 0.96f), foam * 0.55f);
+    } else if (hit_kind > 0) {
+        t_surf = t_hit;
+        V3 p = v3_add(eye, v3_mul(ray, t_hit));
+        const float eps = 0.018f * (1.0f + 0.05f * t_hit);
+        V3 n;
+        if (hit_kind == 1) {
+            const float h0 = hit_h0;
+            float hx = ss_cf_terrain_h(p.x + eps, p.z, time_s, 1) - h0;
+            float hz = ss_cf_terrain_h(p.x, p.z + eps, time_s, 1) - h0;
+            n = v3_norm(v3(-hx, eps, -hz));
+        } else {
+            float dx = ss_cf_prims_sdf(v3(p.x + eps, p.y, p.z), 1, 0, 0) - ss_cf_prims_sdf(v3(p.x - eps, p.y, p.z), 1, 0, 0);
+            float dy = ss_cf_prims_sdf(v3(p.x, p.y + eps, p.z), 1, 0, 0) - ss_cf_prims_sdf(v3(p.x, p.y - eps, p.z), 1, 0, 0);
+            float dz = ss_cf_prims_sdf(v3(p.x, p.y, p.z + eps), 1, 0, 0) - ss_cf_prims_sdf(v3(p.x, p.y, p.z - eps), 1, 0, 0);
+            n = v3_norm(v3(dx, dy, dz));
+        }
+
+        /* Fast 8-step soft shadow ray: only where the sun term can reach the pixel */
+        const float ndl = ss_sat(v3_dot(n, sun_dir));
+        float sh = 1.0f;
+        if (ndl > 0.0f && (hit_kind == 1 || (hit_mat != 2 && hit_mat != 4))) {
+            float ts = 0.14f;
+            for (int s = 0; s < 8; ++s) {
+                V3 ps = v3_add(p, v3_mul(sun_dir, ts));
+                if (sun_dir.y >= 0.0f && ps.y > max_y + 0.25f * ts) break;
+                /* Above the terrain ceiling with a saturated penumbra term: no noise needed */
+                const float clr = ps.y - ter_ceil;
+                float ds_t = (clr * 4.2f >= ts) ? clr : ps.y - ss_cf_terrain_h(ps.x, ps.z, time_s, 0);
+                float ds_p;
+                const float db = g_cf.n_prims ? ss_cf_prims_bound(ps) - g_cf.slack : 1e6f;
+                if (db > 0.25f * ts + 0.02f) ds_p = db;
+                else ds_p = ss_cf_prims_sdf(ps, 0, 0, 0);
+                float ds = ds_t < ds_p ? ds_t : ds_p;
+                if (ds < 0.01f) { sh = 0.18f; break; }
+                sh = ss_fmin(sh, 0.18f + 0.82f * ss_sat(4.2f * ds / ts));
+                ts += ss_fmax(0.18f, ds * 0.85f);
+                if (ts > 7.5f) break;
+            }
+        }
+
+        float hemi = 0.5f + 0.5f * n.y;
+        V3 amb = v3_mix(v3(0.08f, 0.10f, 0.09f), v3_mix(sky_hor, sky_zen, 0.5f), hemi * 0.48f);
+
+        V3 alb;
+        if (hit_kind == 1) {
+            V3 ca = v3(g_harmonics[20], g_harmonics[21], g_harmonics[22]);
+            V3 cb = v3(g_harmonics[23], g_harmonics[24], g_harmonics[25]);
+            float patch = ss_cf_fbm2(p.x * 0.75f, p.z * 0.75f, 0.0f, 2);
+            float slope_mix = ss_sat(n.y * 0.65f + patch * 0.55f);
+            alb = v3_mix(ca, cb, slope_mix);
+
+            const float cov = ss_sat(g_harmonics[26]);
+            if (cov > 0.15f) {
+                const float wind = g_harmonics[28];
+                float gust = 0.5f + 0.5f * ss_sin(p.x * 1.4f + p.z * 0.9f + time_s * (1.1f + wind * 0.8f));
+                alb = v3_mul(alb, 0.84f + 0.34f * gust);
+                float fl = ss_cf_noise2(p.x * 11.5f + 3.1f, p.z * 11.5f - 2.7f);
+                float f_thr = 0.93f - ss_sat(g_harmonics[44]) * 0.10f;
+                if (fl > f_thr) {
+                    V3 fl_col = v3(g_harmonics[29], g_harmonics[30], g_harmonics[31]);
+                    alb = v3_mix(alb, fl_col, ss_ramp(f_thr, f_thr + 0.045f, fl));
+                }
+            }
+            col = v3(
+                alb.x * (amb.x + sun_col.x * ndl * sh * 1.05f),
+                alb.y * (amb.y + sun_col.y * ndl * sh * 1.05f),
+                alb.z * (amb.z + sun_col.z * ndl * sh * 1.05f)
+            );
+        } else {
+            if (hit_mat == 2) {
+                float cos_v = ss_sat(-v3_dot(ray, n));
+                float fr = ss_fresnel_dielectric(cos_v, 1.52f);
+                V3 r_sky = ss_cf_sky(v3_mirror(ray, n), time_s);
+                V3 t_sky = ss_cf_sky(v3_refract(ray, n, 1.0f / 1.52f), time_s);
+                col = v3_mix(v3_mul(t_sky, 0.92f), r_sky, ss_sat(fr + 0.12f));
+                if (g_harmonics[85] > 0.05f) {
+                    col = ss_film_tint(col, cos_v, 2.2f + hit_hue * 2.0f, g_harmonics[85]);
+                }
+            } else if (hit_mat == 4) {
+                V3 em = v3(0.55f + 0.45f * ss_cos(hit_hue * 6.28f), 0.72f, 0.85f + 0.15f * ss_sin(hit_hue * 6.28f));
+                col = v3_mul(em, 1.35f + 0.4f * ndl);
+            } else {
+                alb = (hit_mat == 1)
+                    ? v3(0.10f + 0.08f * hit_hue, 0.30f + 0.14f * hit_hue, 0.09f)
+                    : v3(0.56f, 0.53f, 0.48f);
+                col = v3(
+                    alb.x * (amb.x + sun_col.x * ndl * sh * 1.1f),
+                    alb.y * (amb.y + sun_col.y * ndl * sh * 1.1f),
+                    alb.z * (amb.z + sun_col.z * ndl * sh * 1.1f)
+                );
+            }
+        }
+    }
+
+    g_cf_t_out = t_surf;
+    if (fog_k > 0.0005f && t_surf < t_max) {
+        float fog = 1.0f - ss_exp_minus(t_surf * fog_k);
+        col = v3_mix(col, sky_bg, ss_sat(fog));
+    }
+    return v3_mul(col, exp_gain);
+}
+
 /* ── Scanline Span Renderer [y_start, y_end) -> RGBA8888 ─────────────────── */
 
 typedef struct {
@@ -2679,6 +3163,34 @@ static uint32_t ss_pack_span(uint32_t *restrict row32, uint32_t y, int x0, int x
     return lit;
 }
 
+/* Mode 2: one full crystal-field ray through the centre of pixel x of this scanline */
+static void ss_cf_shade_px(const SsRow *r, int x) {
+    const float u_ndc = 2.0f * (((float)x + 0.5f) * g_scene.inv_w) - 1.0f;
+    const V3 ray = v3_norm(v3_add(r->base, v3_mul(g_scene.right, g_scene.lens_u * u_ndc)));
+    const V3 hdr = ss_shade_crystal_field_ray(g_scene.eye, ray);
+    g_row_r[x] = hdr.x;
+    g_row_g[x] = hdr.y;
+    g_row_b[x] = hdr.z;
+    g_cf_row_t[x] = g_cf_t_out;
+}
+
+/* Mode 2: full ray for a midpoint whose two anchors at distance d disagree in colour. Where their
+ * surface distances agree, the march starts just in front of the nearer one. */
+static void ss_cf_shade_px_h(const SsRow *r, int x, int d) {
+    float hint = 0.0f;
+    if (x - d >= r->qx0 && x + d < r->qx1) {
+        const float a = g_cf_row_t[x - d], b = g_cf_row_t[x + d];
+        const float m = a < b ? a : b;
+        const float fd = (float)d;
+        if (m > 0.5f && ss_abs(a - b) <= 0.02f * fd * m + 0.02f) {
+            hint = m * (0.97f - 0.04f * fd) - 0.10f - 0.05f * fd;
+        }
+    }
+    g_cf_t_hint = hint;
+    ss_cf_shade_px(r, x);
+    g_cf_t_hint = 0.0f;
+}
+
 uint32_t ss_opt_render_rows(uint32_t y_start, uint32_t y_end, uint8_t *dst_rgba) {
     if (!dst_rgba || g_scene.width == 0 || g_scene.height == 0) return 0;
     if (y_start >= g_scene.height) return 0;
@@ -2689,6 +3201,7 @@ uint32_t ss_opt_render_rows(uint32_t y_start, uint32_t y_end, uint8_t *dst_rgba)
     const float pixel_fp = (2.0f * g_scene.lens) * g_scene.inv_h;
     const int is_still = (g_scene.mode == 0);
     uint32_t lit_pixels = 0;
+    if (g_scene.mode == 2) ss_cf_prepare();
 
     for (uint32_t y = y_start; y < y_end; ++y) {
         uint32_t *row32 = (uint32_t *)(void *)(dst_rgba + (size_t)(y - y_start) * (size_t)w * 4u);
@@ -2719,12 +3232,77 @@ uint32_t ss_opt_render_rows(uint32_t y_start, uint32_t y_end, uint8_t *dst_rgba)
         }
 
         /* 2. per-pixel rays: everything standing above the plinth */
-        for (int x = r.qx0; x < r.qx1; ++x) {
+        int px_start = r.qx0;
+        if (g_scene.mode == 2 && r.qx1 - r.qx0 > 4) {
+            /* N3a coarse-to-fine: shade every second pixel, then fill a skipped pixel from its two
+             * shaded neighbours only where they agree closely; otherwise march it in full.
+             * Reads this scanline only, so every band partition yields the same bytes. */
+            for (int x = r.qx0; x < r.qx1; x += 8) ss_cf_shade_px(&r, x);
+            /* N3a level 3: a stride-4 midpoint between two very closely agreeing stride-8 anchors is their mean */
+            for (int x = r.qx0 + 4; x < r.qx1; x += 8) {
+                int filled = 0;
+                if (x + 4 < r.qx1) {
+                    const float er0 = g_row_r[x - 4], er1 = g_row_r[x + 4];
+                    const float eg0 = g_row_g[x - 4], eg1 = g_row_g[x + 4];
+                    const float eb0 = g_row_b[x - 4], eb1 = g_row_b[x + 4];
+                    const float eda = ss_abs(er0 - er1) + ss_abs(eg0 - eg1) + ss_abs(eb0 - eb1);
+                    const float esm = er0 + er1 + eg0 + eg1 + eb0 + eb1;
+                    if (eda <= 0.002f + 0.010f * esm) {
+                        g_row_r[x] = 0.5f * (er0 + er1);
+                        g_row_g[x] = 0.5f * (eg0 + eg1);
+                        g_row_b[x] = 0.5f * (eb0 + eb1);
+                        g_cf_row_t[x] = ss_fmin(g_cf_row_t[x - 4], g_cf_row_t[x + 4]);
+                        filled = 1;
+                    }
+                }
+                if (!filled) ss_cf_shade_px_h(&r, x, 4);
+            }
+            /* N3a level 2: a stride-2 midpoint between two closely agreeing stride-4 anchors is their mean */
+            for (int x = r.qx0 + 2; x < r.qx1; x += 4) {
+                if (x + 2 < r.qx1) {
+                    const float cr0 = g_row_r[x - 2], cr1 = g_row_r[x + 2];
+                    const float cg0 = g_row_g[x - 2], cg1 = g_row_g[x + 2];
+                    const float cb0 = g_row_b[x - 2], cb1 = g_row_b[x + 2];
+                    const float cda = ss_abs(cr0 - cr1) + ss_abs(cg0 - cg1) + ss_abs(cb0 - cb1);
+                    const float csm = cr0 + cr1 + cg0 + cg1 + cb0 + cb1;
+                    if (cda <= 0.003f + 0.015f * csm) {
+                        g_row_r[x] = 0.5f * (cr0 + cr1);
+                        g_row_g[x] = 0.5f * (cg0 + cg1);
+                        g_row_b[x] = 0.5f * (cb0 + cb1);
+                        g_cf_row_t[x] = ss_fmin(g_cf_row_t[x - 2], g_cf_row_t[x + 2]);
+                    } else {
+                        ss_cf_shade_px_h(&r, x, 2);
+                    }
+                } else {
+                    ss_cf_shade_px_h(&r, x, 2);
+                }
+            }
+            if (((r.qx1 - r.qx0) & 1) == 0) ss_cf_shade_px(&r, r.qx1 - 1);
+            for (int x = r.qx0 + 1; x < r.qx1 - 1; x += 2) {
+                const float r0 = g_row_r[x - 1], r1 = g_row_r[x + 1];
+                const float g0 = g_row_g[x - 1], g1 = g_row_g[x + 1];
+                const float b0 = g_row_b[x - 1], b1 = g_row_b[x + 1];
+                const float da = ss_abs(r0 - r1) + ss_abs(g0 - g1) + ss_abs(b0 - b1);
+                const float sm = r0 + r1 + g0 + g1 + b0 + b1;
+                if (da <= 0.004f + 0.025f * sm) {
+                    g_row_r[x] = 0.5f * (r0 + r1);
+                    g_row_g[x] = 0.5f * (g0 + g1);
+                    g_row_b[x] = 0.5f * (b0 + b1);
+                    g_cf_row_t[x] = ss_fmin(g_cf_row_t[x - 1], g_cf_row_t[x + 1]);
+                } else {
+                    ss_cf_shade_px_h(&r, x, 1);
+                }
+            }
+            px_start = r.qx1;
+        }
+        for (int x = px_start; x < r.qx1; ++x) {
             float u_ndc = 2.0f * (((float)x + 0.5f) * g_scene.inv_w) - 1.0f;
             V3 ray = v3_norm(v3_add(r.base, v3_mul(g_scene.right, g_scene.lens_u * u_ndc)));
             V3 hdr = is_still
                 ? ss_shade_stillness_ray(g_scene.eye, ray)
-                : ss_shade_world_ray(g_scene.eye, ray, pixel_fp);
+                : (g_scene.mode == 2
+                    ? ss_shade_crystal_field_ray(g_scene.eye, ray)
+                    : ss_shade_world_ray(g_scene.eye, ray, pixel_fp));
             g_row_r[x] = hdr.x;
             g_row_g[x] = hdr.y;
             g_row_b[x] = hdr.z;
@@ -2735,7 +3313,7 @@ uint32_t ss_opt_render_rows(uint32_t y_start, uint32_t y_end, uint8_t *dst_rgba)
          * The decision reads this scanline only, so every band partition yields the same bytes. */
         if (r.qx1 - r.qx0 > 2) {
             int flagged = 0;
-            const int budget = (r.qx1 - r.qx0) / 4 + 8;
+            const int budget = (g_scene.mode == 2) ? ((r.qx1 - r.qx0) / 12 + 4) : ((r.qx1 - r.qx0) / 4 + 8);
             g_row_edge[r.qx0] = 0;
             float prev = 0.2126f * g_row_r[r.qx0] + 0.7152f * g_row_g[r.qx0] + 0.0722f * g_row_b[r.qx0];
             for (int x = r.qx0 + 1; x < r.qx1; ++x) {
@@ -2755,7 +3333,9 @@ uint32_t ss_opt_render_rows(uint32_t y_start, uint32_t y_end, uint8_t *dst_rgba)
                         float u_ndc = 2.0f * (((float)x + sub) * g_scene.inv_w) - 1.0f;
                         V3 ray = v3_norm(v3_add(r.base, v3_mul(g_scene.right, g_scene.lens_u * u_ndc)));
                         acc = v3_add(acc, is_still ? ss_shade_stillness_ray(g_scene.eye, ray)
-                                                   : ss_shade_world_ray(g_scene.eye, ray, pixel_fp));
+                                                   : (g_scene.mode == 2
+                                                       ? ss_shade_crystal_field_ray(g_scene.eye, ray)
+                                                       : ss_shade_world_ray(g_scene.eye, ray, pixel_fp)));
                     }
                     g_row_r[x] = acc.x * (1.0f / 3.0f);
                     g_row_g[x] = acc.y * (1.0f / 3.0f);

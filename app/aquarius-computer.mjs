@@ -284,6 +284,50 @@ function createDwellingBridge() {
           },
         };
       }
+      if (pathname === '/api/dwelling/synthesize' && method === 'POST') {
+        const prompt = String(body?.prompt || '').trim();
+        if (!prompt) return { status: 400, body: { ok: false, error: 'missing_prompt' } };
+        const mMod = await import(new URL('../engine/dist/monadPathways.js', import.meta.url));
+        const ccMod = await import(new URL('../engine/dist/crystalCore.js', import.meta.url));
+        const sovPath = join(REPO_DIR, 'dwelling', 'sovereign-monad.mcry');
+        const foundPath = join(REPO_DIR, 'app', 'web', 'dwelling', 'founding-crystal.mcry');
+        const crystalPath = existsSync(sovPath) ? sovPath : foundPath;
+        const mtime = existsSync(crystalPath) ? statSync(crystalPath).mtimeMs : 0;
+        if (!globalThis.__aqCrystalCache || globalThis.__aqCrystalCache.path !== crystalPath || globalThis.__aqCrystalCache.mtime !== mtime) {
+          const unpacked = existsSync(crystalPath)
+            ? mMod.unpackIdentityCrystal(new Uint8Array(readFileSync(crystalPath)))
+            : mMod.createFoundingMonadIdentity('local-crystal');
+          const id = unpacked || mMod.createFoundingMonadIdentity('local-crystal');
+          globalThis.__aqCrystalCache = { path: crystalPath, mtime, id, index: ccMod.buildCrystalGraphIndex(id) };
+        }
+        const { id, index } = globalThis.__aqCrystalCache;
+        const res = ccMod.crystallizeQuery(id, prompt, index);
+        let execution = null;
+        if (body?.execute && res.program) {
+          const seMod = await import(new URL('../dwelling/silicon-exec.mjs', import.meta.url));
+          execution = seMod.verifyCapsuleOnSilicon({
+            language: res.program.language,
+            kernelCode: res.program.code,
+            harnessCode: res.program.harnessCode,
+          });
+        }
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            schema: 'plato.crystal.synthesize.v1',
+            projection: res.projection,
+            matchedOperators: res.matchedOperators,
+            twinningBridges: res.twinningBridges,
+            program: res.program,
+            field: res.field ? { title: res.field.title, summary: res.field.summary, primitiveCount: res.field.primitiveCount } : null,
+            replyText: res.replyText,
+            execution,
+            elapsedMs: res.elapsedMs,
+            remoteModelCalls: 0,
+          },
+        };
+      }
       if (pathname === '/api/dwelling/correspond' && method === 'POST') {
         const utterance = typeof body?.utterance === 'string' ? body.utterance.trim() : '';
         if (!utterance) return { status: 400, body: { ok: false, error: 'utterance is required' } };

@@ -34,7 +34,7 @@ extern "C" {
 
 /* Flat 64-float uniform block passed identically from JS/TS or C11 host */
 enum {
-    SS_U_MODE = 0,          /* 0 = sovereign stillness crystal lens, 1 = 3D physical world */
+    SS_U_MODE = 0,          /* 0 = sovereign stillness lens, 1 = 3D vessel/matter, 2 = universal crystal field bytecode */
     SS_U_WIDTH = 1,         /* full viewport pixel width */
     SS_U_HEIGHT = 2,        /* full viewport pixel height */
     SS_U_TIME = 3,          /* continuous simulation time (s) */
