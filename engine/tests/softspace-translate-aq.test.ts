@@ -44,11 +44,21 @@ describe('the binary translated to native, run through aq', { skip: !clang && 'n
 
   it('negative_control: a translation altered after it was built (every register addition made a subtraction) is refused by the check', () => {
     const file = join(ENGINE, 'tests/fixtures/alloc/pairs.c');
+    // The cache directory is shared with the test above and already holds that program's translation,
+    // which has register additions too. The translation altered here has to be this program's own:
+    // the one source its first run adds to the directory.
+    const before = new Set(readdirSync(dir));
     const first = run(file, { AQ_TRANSLATE: 'sync' });
     assert.equal(first.status, 0, first.stderr);
-    const src = readdirSync(dir).find((f) => f.endsWith('.c') && readFileSync(join(dir, f), 'utf8').includes(' + x['))!;
+    assert.ok(first.json!.ledger.translated, 'the first run used its translation');
+    const built = readdirSync(dir).filter((f) => f.endsWith('.c') && !before.has(f));
+    assert.equal(built.length, 1, `the first run builds one translation source (found: ${built.join(', ') || 'none'})`);
+    const src = built[0];
     const lib = join(dir, src.replace(/\.c$/, '.dylib'));
-    writeFileSync(join(dir, src), readFileSync(join(dir, src), 'utf8').replace(/= x\[(\d+)\] \+ x\[/g, '= x[$1] - x['));
+    const original = readFileSync(join(dir, src), 'utf8');
+    const alteredSource = original.replace(/= x\[(\d+)\] \+ x\[/g, '= x[$1] - x[');
+    assert.notEqual(alteredSource, original, 'the translation has register additions to alter');
+    writeFileSync(join(dir, src), alteredSource);
     rmSync(`${lib}.checked`, { force: true });
     assert.equal(spawnSync(process.env.AQ_HOST_CC ?? '/usr/bin/cc', ['-O1', '-shared', '-fPIC', '-o', lib, join(dir, src)]).status, 0);
     const altered = run(file, { AQ_TRANSLATE: 'auto' });
