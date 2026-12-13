@@ -54,6 +54,8 @@ import {
   type MetalRv32Observation,
 } from "./metalRv32Adapter.ts";
 import { ParticleRv32Machine } from "./rv32.ts";
+// compiled schedules are kept on disk between commands (Node only)
+import "./scheduleDiskCache.ts";
 import {
   compileContractedRv32Schedule,
   type Rv32ScheduleMode,

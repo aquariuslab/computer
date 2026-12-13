@@ -34,6 +34,22 @@
 #include <sys/stat.h>
 #include <vector>
 #include <mach-o/dyld.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+// Highwayman egress. The header is HIGHWAYMAN_C (engine/src/highwayman.ts), written next to this
+// file when engine builds the host (runtime/src/stackedNativeService.ts, sealedStackedHostPath).
+// With it, every byte the service writes out is a payload under an 88-byte HWM1 frame.
+#if __has_include("stacked_highwayman.h")
+// the service writes its sealed blocks to files (hwm_sealed); stdout carries only the NDJSON replies
+static void softspace_out(int) { std::abort(); }
+#include "stacked_highwayman.h"
+#define STACKED_HAS_EGRESS 1
+#else
+#define STACKED_HAS_EGRESS 0
+#endif
 
 #if __has_include("a0_schedule_common.h")
 #include "a0_schedule_common.h"
@@ -308,7 +324,44 @@ struct ServiceExecRequest {
     std::string output_bin_path;
     std::string geometry_bin_path;
     bool return_output_base64 = false;
+    // Highwayman: a 16-byte key as 32 hex digits, the epoch and the chain value; empty key = no seal
+    std::string egress_key_hex;
+    uint32_t egress_epoch = 1u;
+    uint64_t egress_chain = 0u;
 };
+
+#if STACKED_HAS_EGRESS
+static bool parse_key_hex(const std::string& h, hwm_u64& k0, hwm_u64& k1) {
+    if (h.size() != 32) return false;
+    uint8_t b[16];
+    for (int i = 0; i < 16; ++i) {
+        unsigned v = 0;
+        for (int j = 0; j < 2; ++j) {
+            const char c = h[2 * i + j];
+            v <<= 4;
+            if (c >= '0' && c <= '9') v |= (unsigned)(c - '0');
+            else if (c >= 'a' && c <= 'f') v |= (unsigned)(c - 'a' + 10);
+            else return false;
+        }
+        b[i] = (uint8_t)v;
+    }
+    k0 = 0; k1 = 0;
+    for (int i = 7; i >= 0; --i) { k0 = (k0 << 8) | b[i]; k1 = (k1 << 8) | b[8 + i]; }
+    return true;
+}
+
+// The payload followed by its frame, as one block of bytes: what the service writes out.
+static std::vector<uint8_t> hwm_sealed(const void* payload, size_t bytes, hwm_u64 k0, hwm_u64 k1, uint32_t epoch,
+                                       uint64_t q, hwm_u64 root_lo, hwm_u64 root_hi, uint64_t chain, uint64_t* mac_lo) {
+    std::vector<uint8_t> out(bytes + HWM_MIN_WORDS * 4u);
+    if (bytes > 0) std::memcpy(out.data(), payload, bytes);
+    hwm_u32 frame[HWM_MIN_WORDS];
+    hwm_seal(frame, k0, k1, 0u, epoch, q, 0u, root_lo, root_hi, out.data(), (hwm_u32)bytes, chain);
+    std::memcpy(out.data() + bytes, frame, sizeof(frame));
+    if (mac_lo) *mac_lo = (uint64_t)frame[16] | ((uint64_t)frame[17] << 32);
+    return out;
+}
+#endif
 
 struct ServiceStage0CacheKey {
     uint32_t odd_stride = 0u;
@@ -835,6 +888,17 @@ struct MetalStackedEngineContext {
         if (in_bytes.size() != expected_in_bytes) {
             return make_err("INVALID_INPUT", "Caller input byte length mismatch (expected 32 B/element)");
         }
+        // The seal: the frame's root is the digest of the caller's input words, so a frame answers this request only.
+        const bool sealed = !req.egress_key_hex.empty();
+#if STACKED_HAS_EGRESS
+        hwm_u64 ek0 = 0, ek1 = 0, root_lo = 0, root_hi = 0;
+        if (sealed) {
+            if (!parse_key_hex(req.egress_key_hex, ek0, ek1)) return make_err("INVALID_EGRESS", "egressKey must be 32 lowercase hex digits");
+            hwm_sip(ek0, ek1, in_bytes.data(), (hwm_u32)in_bytes.size(), &root_lo, &root_hi);
+        }
+#else
+        if (sealed) return make_err("EGRESS_UNSUPPORTED", "this host was built without stacked_highwayman.h and cannot seal its output");
+#endif
 
         std::vector<uint8_t> pb_bytes;
         if (!req.phase_base_bin_path.empty()) {
@@ -1025,9 +1089,19 @@ struct MetalStackedEngineContext {
         const double t_d2h0 = wall_ms();
         const auto* out_ptr = static_cast<const StackedElementOutput*>([buf_out_aq contents]);
         const uint64_t digest = stacked_digest_outputs(out_ptr, req.n_elements);
+        uint64_t out_mac_lo = 0;
+        (void)out_mac_lo;
         std::string out_b64;
         try {
             if (!req.output_bin_path.empty()) {
+#if STACKED_HAS_EGRESS
+                if (sealed) {
+                    // q = the element count; the 20 B/element outputs are the payload
+                    const std::vector<uint8_t> blk = hwm_sealed(out_ptr, expected_out_bytes, ek0, ek1, req.egress_epoch,
+                                                                req.n_elements, root_lo, root_hi, req.egress_chain, &out_mac_lo);
+                    write_bin_file(req.output_bin_path, blk.data(), blk.size());
+                } else
+#endif
                 write_bin_file(req.output_bin_path, out_ptr, expected_out_bytes);
             }
             if (req.return_output_base64) {
@@ -1036,7 +1110,17 @@ struct MetalStackedEngineContext {
                                            freeWhenDone:NO];
                 out_b64 = [[d base64EncodedStringWithOptions:0] UTF8String];
             }
-            if (req.retain_geometry && !req.geometry_bin_path.empty()) {
+            if (req.retain_geometry && !req.geometry_bin_path.empty() && sealed) {
+#if STACKED_HAS_EGRESS
+                // the geometry is a second payload; its frame continues the chain from the output frame's MAC
+                std::vector<uint8_t> geo(static_cast<size_t>(req.n_elements) * 24u);
+                std::memcpy(geo.data(), [buf_c_xyz contents], static_cast<size_t>(req.n_elements) * 16u);
+                std::memcpy(geo.data() + static_cast<size_t>(req.n_elements) * 16u, [buf_c_ring contents], static_cast<size_t>(req.n_elements) * 8u);
+                const std::vector<uint8_t> blk = hwm_sealed(geo.data(), geo.size(), ek0, ek1, req.egress_epoch,
+                                                            req.n_elements, root_lo, root_hi, out_mac_lo, nullptr);
+                write_bin_file(req.geometry_bin_path, blk.data(), blk.size());
+#endif
+            } else if (req.retain_geometry && !req.geometry_bin_path.empty()) {
                 std::ofstream gf(req.geometry_bin_path, std::ios::binary | std::ios::trunc);
                 if (!gf) throw std::runtime_error("Cannot write geometryBinPath: " + req.geometry_bin_path);
                 gf.write(reinterpret_cast<const char*>([buf_c_xyz contents]),
@@ -1078,7 +1162,8 @@ struct MetalStackedEngineContext {
            << ",\"nElements\":" << req.n_elements
            << ",\"inputBytes\":" << expected_in_bytes
            << ",\"outputBytes\":" << expected_out_bytes
-           << ",\"outputDigest64\":\"" << dig_hex << "\"";
+           << ",\"outputDigest64\":\"" << dig_hex << "\""
+           << ",\"egressSealed\":" << (sealed ? "true" : "false");
         if (req.return_output_base64) {
             os << ",\"outputBase64\":\"" << out_b64 << "\"";
         }
@@ -1181,6 +1266,8 @@ int main(int argc, char** argv) {
         bool probe_only = false;
         bool probe_service = false;
         bool serve_mode = false;
+        std::string listen_path;   // --listen: the same service on a Unix socket, kept between commands
+        int idle_seconds = 600;    // a listening host leaves after this long without a connection
         bool exec_once_mode = false;
         bool run_gpu = false;
         bool coordinated = false;
@@ -1198,6 +1285,9 @@ int main(int argc, char** argv) {
         uint32_t payload_seed = 0x20261130u, warm_iters = 5u;
         std::string exec_mode_str = "fused-common-spine";
         std::string input_bin_path, phase_base_bin_path, output_bin_path, geometry_bin_path;
+        std::string egress_key_once;
+        uint32_t egress_epoch_once = 1u;
+        uint64_t egress_chain_once = 0u;
         std::string runtime_dir = "runtime";
         {
             auto dir_has_ir = [](const std::string& d) -> bool {
@@ -1242,6 +1332,8 @@ int main(int argc, char** argv) {
             if (a == "--probe") probe_only = true;
             else if (a == "--probe-service") probe_service = true;
             else if (a == "--serve") serve_mode = true;
+            else if (a == "--listen" && i + 1 < argc) { listen_path = argv[++i]; serve_mode = true; }
+            else if (a == "--idle-seconds" && i + 1 < argc) idle_seconds = std::atoi(argv[++i]);
             else if (a == "--exec-once") exec_once_mode = true;
             else if (a == "--run-gpu") run_gpu = true;
             else if (a == "--confirm-gpu-coordinated") coordinated = true;
@@ -1268,6 +1360,9 @@ int main(int argc, char** argv) {
             else if (a == "--seed" && i + 1 < argc) payload_seed = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
             else if (a == "--warm-iters" && i + 1 < argc) warm_iters = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
             else if (a == "--input-bin" && i + 1 < argc) input_bin_path = argv[++i];
+            else if (a == "--egress-key" && i + 1 < argc) egress_key_once = argv[++i];
+            else if (a == "--egress-epoch" && i + 1 < argc) egress_epoch_once = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+            else if (a == "--egress-chain" && i + 1 < argc) egress_chain_once = std::strtoull(argv[++i], nullptr, 16);
             else if (a == "--phase-base-bin" && i + 1 < argc) phase_base_bin_path = argv[++i];
             else if (a == "--output-bin" && i + 1 < argc) output_bin_path = argv[++i];
             else if (a == "--geometry-bin" && i + 1 < argc) geometry_bin_path = argv[++i];
@@ -1306,9 +1401,9 @@ int main(int argc, char** argv) {
             std::printf(
                 "{\"ok\":true,\"serviceProtocol\":\"%s\",\"abiVersion\":2,\"backend\":\"metal\","
                 "\"gpuDevice\":\"%s\",\"inputBytesPerElement\":32,\"outputBytesPerElement\":20,"
-                "\"descriptorBytes\":144,\"modes\":[\"serve\",\"exec-once\"],"
+                "\"descriptorBytes\":144,\"modes\":[\"serve\",\"exec-once\",\"listen\"],\"egress\":\"%s\","
                 "\"executionModes\":[\"fused-common-spine\",\"literal-reversible-network\"]}\n",
-                SERVICE_PROTOCOL_V2, json_escape(dev.name.UTF8String).c_str());
+                SERVICE_PROTOCOL_V2, json_escape(dev.name.UTF8String).c_str(), STACKED_HAS_EGRESS ? "hwm1" : "none");
             return 0;
         }
 
@@ -1328,6 +1423,8 @@ int main(int argc, char** argv) {
                     "\"backend\":\"metal\",\"gpuDevice\":\"%s\",\"compileMs\":%.3f}\n",
                     SERVICE_PROTOCOL_V2, json_escape(dev.name.UTF8String).c_str(), ctx.compile_ms);
 
+                bool disposed = false;
+                auto serve_loop = [&]() {
                 std::string line;
                 while (std::getline(std::cin, line)) {
                     @autoreleasepool {
@@ -1348,7 +1445,8 @@ int main(int argc, char** argv) {
                         }
                         if (op == "dispose") {
                             std::printf("{\"ok\":true,\"op\":\"dispose\"}\n");
-                            return 0;
+                            disposed = true;
+                            return;
                         }
                         if (op != "exec") {
                             std::printf("{\"ok\":false,\"errorCode\":\"UNKNOWN_OP\",\"message\":\"Unsupported op: %s\"}\n",
@@ -1387,12 +1485,69 @@ int main(int argc, char** argv) {
                         req.output_bin_path = ns_str(reqd[@"outputBinPath"], "");
                         req.geometry_bin_path = ns_str(reqd[@"geometryBinPath"], "");
                         req.return_output_base64 = ns_bool(reqd[@"returnOutputBase64"], false);
+                        req.egress_key_hex = ns_str(reqd[@"egressKey"], "");
+                        req.egress_epoch = ns_u32(reqd[@"egressEpoch"], 1u);
+                        req.egress_chain = std::strtoull(ns_str(reqd[@"egressChain"], "0").c_str(), nullptr, 16);
 
                         bool ok = false;
                         std::string resp = ctx.execute_service_request(req, /*include_compile_ms=*/false, ok);
                         std::printf("%s\n", resp.c_str());
                     }
                 }
+                };
+                if (listen_path.empty()) {
+                    serve_loop();
+                    return 0;
+                }
+                // --listen: one Metal device, its pipelines and its buffers, kept for every aq command
+                // that connects; each connection is the same NDJSON exchange as --serve on stdio.
+                const int lfd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+                sockaddr_un sa{};
+                sa.sun_family = AF_UNIX;
+                if (lfd < 0 || listen_path.size() >= sizeof(sa.sun_path)) {
+                    std::fprintf(stderr, "cannot listen on %s\n", listen_path.c_str());
+                    return 2;
+                }
+                std::memcpy(sa.sun_path, listen_path.c_str(), listen_path.size() + 1);
+                const std::string tmp_path = listen_path + ".bind";
+                sockaddr_un tb = sa;
+                std::memcpy(tb.sun_path, tmp_path.c_str(), std::min(tmp_path.size() + 1, sizeof(tb.sun_path)));
+                ::unlink(tmp_path.c_str());
+                if (tmp_path.size() >= sizeof(tb.sun_path) ||
+                    ::bind(lfd, reinterpret_cast<sockaddr*>(&tb), sizeof(tb)) != 0 || ::listen(lfd, 16) != 0 ||
+                    ::chmod(tmp_path.c_str(), 0600) != 0 || ::rename(tmp_path.c_str(), listen_path.c_str()) != 0) {
+                    std::fprintf(stderr, "cannot listen on %s\n", listen_path.c_str());
+                    return 2;
+                }
+                struct stat st_bound{};
+                ::stat(listen_path.c_str(), &st_bound);
+                const int saved_in = ::dup(STDIN_FILENO), saved_out = ::dup(STDOUT_FILENO);
+                for (;;) {
+                    pollfd pf{lfd, POLLIN, 0};
+                    const int pr = ::poll(&pf, 1, idle_seconds * 1000);
+                    if (pr == 0) break;  // idle: leave; the next command starts a new host
+                    if (pr < 0) continue;
+                    const int c = ::accept(lfd, nullptr, nullptr);
+                    if (c < 0) continue;
+                    ::dup2(c, STDIN_FILENO);
+                    ::dup2(c, STDOUT_FILENO);
+                    ::close(c);
+                    std::clearerr(stdin);
+                    std::cin.clear();
+                    serve_loop();
+                    std::fflush(stdout);
+                    ::dup2(saved_in, STDIN_FILENO);
+                    ::dup2(saved_out, STDOUT_FILENO);
+                    std::clearerr(stdin);
+                    std::cin.clear();
+                    if (disposed) break;
+                }
+                // remove the name only while it is still this host's socket
+                struct stat st_now{};
+                if (::stat(listen_path.c_str(), &st_now) == 0 && st_now.st_ino == st_bound.st_ino && st_now.st_dev == st_bound.st_dev) {
+                    ::unlink(listen_path.c_str());
+                }
+                ::close(lfd);
                 return 0;
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "Metal stacked service fatal error: %s\n", e.what());
@@ -1437,6 +1592,9 @@ int main(int argc, char** argv) {
                 req.payload_seed = payload_seed;
                 req.step_u = step_u;
                 req.input_bin_path = input_bin_path;
+                req.egress_key_hex = egress_key_once;
+                req.egress_epoch = egress_epoch_once;
+                req.egress_chain = egress_chain_once;
                 req.phase_base_bin_path = phase_base_bin_path;
                 req.output_bin_path = output_bin_path;
                 req.geometry_bin_path = geometry_bin_path;

@@ -17,17 +17,23 @@
  */
 
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import { dirname, join } from "node:path";
+import { createConnection } from "node:net";
 import { createInterface, type Interface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { HIGHWAYMAN_C, newEgressKey, openEgress, type Egress } from "../../src/highwayman.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -259,6 +265,18 @@ export interface StackedV2ExecutionResult {
   /** Decoded structured slice (`0 .. min(nElements, decodeLimit) - 1`). */
   readonly decodedOutputs: readonly StackedDecodedElementOutputV2[];
   readonly outputDigest64: string;
+  /**
+   * How the outputs crossed out of the native host: as a payload under a verified HWM1 frame
+   * (`verified`), or unframed (only with AQ_EGRESS=0, and for hosts in the browser or the JS
+   * reference, where nothing is written out). The outputs are read only from a verified frame.
+   */
+  readonly egress?: {
+    readonly verified: boolean;
+    readonly reason: string;
+    readonly frames: number;
+    readonly frameBytes: number;
+    readonly payloadBytes: number;
+  };
   readonly descriptor: StackedDescriptorDecodedV2;
   readonly rv32Stage0: {
     readonly executed: boolean;
@@ -1488,9 +1506,100 @@ export interface NativeStackedServiceProbe {
   readonly supportsServe: boolean;
   readonly supportsExecOnce: boolean;
   readonly reason: string | null;
+  /** "hwm1" when the host seals what it writes out in Highwayman frames. */
+  readonly egress?: string;
+  /** The host can stay resident on a Unix socket between aq commands (`--listen`). */
+  readonly supportsListen?: boolean;
 }
 
 const nativeProbeCache = new Map<string, NativeStackedServiceProbe>();
+
+/** Where successful probes are kept between commands. AQ_PROBE_CACHE=0 turns this off. */
+function probeStoreFile(kind: string, runtimeDir: string, binaryPath: string): string | null {
+  if (process.env.AQ_PROBE_CACHE === "0") return null;
+  try {
+    const st = statSync(binaryPath);
+    const key = createHash("sha256")
+      .update(`${STACKED_NATIVE_SERVICE_PROTOCOL}|${STACKED_ABI_VERSION}|${kind}|${runtimeDir}|${binaryPath}|${st.size}|${st.mtimeMs}|${st.ino}`)
+      .digest("hex");
+    return join(os.tmpdir(), "aquarius-probe-cache", `${key}.json`);
+  } catch {
+    return null;
+  }
+}
+function readStoredProbe(kind: string, runtimeDir: string, binaryPath: string): NativeStackedServiceProbe | null {
+  const file = probeStoreFile(kind, runtimeDir, binaryPath);
+  if (!file) return null;
+  try {
+    const v = JSON.parse(readFileSync(file, "utf8")) as NativeStackedServiceProbe;
+    return v.available === true && v.binaryPath === binaryPath ? v : null;
+  } catch {
+    return null;
+  }
+}
+function storeProbe(kind: string, runtimeDir: string, binaryPath: string, res: NativeStackedServiceProbe): void {
+  const file = probeStoreFile(kind, runtimeDir, binaryPath);
+  if (!file) return;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(res));
+    renameSync(tmp, file);
+  } catch {
+    // not kept: the next command probes again
+  }
+}
+
+let sealedHostMemo: { key: string; path: string | null } | null = null;
+
+/**
+ * The Metal stacked host built from this tree's source with HIGHWAYMAN_C, so that its outputs leave
+ * as payloads under HWM1 frames. Built once (about 2.6 s on M1 Pro) into the temporary directory,
+ * named by the hash of every text it is built from; null when it cannot be built here.
+ * AQ_SEALED_STACKED_HOST=0 skips it (the installed host is used, and its unframed output refused).
+ */
+export function sealedStackedHostPath(runtimeDir: string): string | null {
+  if (process.platform !== "darwin" || process.env.AQ_SEALED_STACKED_HOST === "0") return null;
+  if (sealedHostMemo && sealedHostMemo.key === runtimeDir) return sealedHostMemo.path;
+  const remember = (path: string | null) => ((sealedHostMemo = { key: runtimeDir, path }), path);
+  const src = join(runtimeDir, "src", "stacked_capacity_metal_host.mm");
+  const headers = [
+    join(runtimeDir, "kernels", "common", "stacked_capacity_abi.h"),
+    join(runtimeDir, "kernels", "common", "fib200_lut3_extracted.h"),
+    join(runtimeDir, "src", "a0_schedule_common.h"),
+  ];
+  if (!existsSync(src) || !headers.every((h) => existsSync(h))) return remember(null);
+  const h = createHash("sha256");
+  for (const f of [src, ...headers]) h.update(readFileSync(f));
+  h.update(HIGHWAYMAN_C);
+  const dir = join(os.tmpdir(), "aq-stacked-host", h.digest("hex").slice(0, 16));
+  const bin = join(dir, "stacked_capacity_metal_host");
+  if (existsSync(bin)) return remember(bin);
+  try {
+    mkdirSync(dir, { recursive: true });
+    const hdr = join(dir, "stacked_highwayman.h");
+    writeFileSync(`${hdr}.${process.pid}`, HIGHWAYMAN_C);
+    renameSync(`${hdr}.${process.pid}`, hdr);
+    const tmp = `${bin}.${process.pid}`;
+    const cc = spawnSync(
+      "clang++",
+      [
+        "-O3", "-std=c++17", "-fobjc-arc", "-Wno-unused-function",
+        "-I", dir,
+        "-I", join(runtimeDir, "src"),
+        "-I", join(runtimeDir, "kernels", "common"),
+        "-I", join(runtimeDir, "fixtures", "a0-schedule"),
+        src, "-framework", "Foundation", "-framework", "Metal", "-o", tmp,
+      ],
+      { encoding: "utf8", timeout: 300_000 }
+    );
+    if (cc.status !== 0) return remember(null);
+    renameSync(tmp, bin);
+    return remember(bin);
+  } catch {
+    return remember(null);
+  }
+}
 
 function candidateNativeStackedBinaries(
   kind: "metal" | "cuda",
@@ -1505,6 +1614,10 @@ function candidateNativeStackedBinaries(
   if (explicitPath) return [explicitPath];
   const list: string[] = [];
   if (envVar) list.push(envVar);
+  if (kind === "metal" && !envVar) {
+    const sealed = sealedStackedHostPath(runtimeDir);
+    if (sealed) list.push(sealed);
+  }
   list.push(join(runtimeDir, "build", binName));
   list.push(join(os.homedir(), ".local", "share", "aquarius", "current", "runtime", "build", binName));
   list.push(join(os.homedir(), ".local", "aquarius", "current", "runtime", "build", binName));
@@ -1553,6 +1666,14 @@ export function probeNativeStackedService(
     return res;
   }
 
+  // A successful probe of this exact binary (path, size, modification time) is kept on disk: the
+  // probe starts the binary and makes a Metal device (measured: about 41 ms per aq command).
+  const stored = opts?.forceRefresh ? null : readStoredProbe(kind, runtimeDir, existing);
+  if (stored) {
+    nativeProbeCache.set(cacheKey, stored);
+    return stored;
+  }
+
   const probe = spawnSync(existing, ["--probe-service", "--runtime-dir", runtimeDir], {
     encoding: "utf8",
     timeout: 6000,
@@ -1596,8 +1717,11 @@ export function probeNativeStackedService(
           supportsServe: modes.includes("serve"),
           supportsExecOnce: modes.includes("exec-once"),
           reason: null,
+          egress: typeof parsed.egress === "string" ? parsed.egress : "none",
+          supportsListen: modes.includes("listen"),
         };
         nativeProbeCache.set(cacheKey, res);
+        storeProbe(kind, runtimeDir, existing, res);
         return res;
       }
       // Important: If the binary ignored `--probe-service` and emitted the legacy `--probe` JSON
@@ -1744,6 +1868,79 @@ class PersistentStackedNativeDaemon {
 
 const persistentDaemons = new Map<string, PersistentStackedNativeDaemon>();
 
+/**
+ * The host kept resident between aq commands: one Metal device, its pipelines and buffers, reached
+ * on a Unix socket named by the binary and the runtime directory. A command that finds no host
+ * there starts one (detached; it leaves after AQ_RESIDENT_IDLE_SECONDS, default 600, without a
+ * connection). Measured on M1 Pro: a request on the socket answers in 0.1-0.2 ms; starting a host
+ * and making its device took about 70 ms per command. AQ_RESIDENT_HOST=0 uses a host per command.
+ */
+function residentSocketPath(binaryPath: string, runtimeDir: string): string | null {
+  const tag = createHash("sha256").update(binaryPath).update("\0").update(runtimeDir).digest("hex").slice(0, 16);
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  const p = join(os.tmpdir(), `aqs-${uid}-${tag}.sock`);
+  return Buffer.byteLength(p) < 100 ? p : null;
+}
+
+function residentRequestOnce(sock: string, line: string, timeoutMs: number): Promise<Record<string, any>> {
+  return new Promise((resolveReq, rejectReq) => {
+    const c = createConnection(sock);
+    let buf = "";
+    let done = false;
+    const finish = (err: Error | null, msg?: Record<string, any>) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      c.destroy();
+      if (err) rejectReq(err);
+      else resolveReq(msg!);
+    };
+    const timer = setTimeout(() => finish(new Error(`resident host on ${sock} did not answer within ${timeoutMs} ms`)), timeoutMs);
+    c.on("connect", () => c.write(line + "\n"));
+    c.on("data", (d) => {
+      buf += d.toString("utf8");
+      const nl = buf.indexOf("\n");
+      if (nl < 0) return;
+      try {
+        finish(null, JSON.parse(buf.slice(0, nl)));
+      } catch (e) {
+        finish(e as Error);
+      }
+    });
+    c.on("error", (e) => finish(e));
+    c.on("close", () => finish(new Error(`resident host on ${sock} closed the connection`)));
+  });
+}
+
+async function residentExec(binaryPath: string, runtimeDir: string, payload: Record<string, unknown>): Promise<Record<string, any> | null> {
+  const sock = residentSocketPath(binaryPath, runtimeDir);
+  if (!sock) return null;
+  const line = JSON.stringify({ ...payload, op: "exec", requestId: "resident" });
+  try {
+    return await residentRequestOnce(sock, line, 60_000);
+  } catch {
+    // no host there (or one that left as this command came): start one and wait for its socket
+  }
+  const idle = Number(process.env.AQ_RESIDENT_IDLE_SECONDS ?? 600);
+  const child = spawn(
+    binaryPath,
+    ["--listen", sock, "--idle-seconds", String(Number.isFinite(idle) && idle > 0 ? Math.floor(idle) : 600), "--runtime-dir", runtimeDir],
+    { detached: true, stdio: "ignore" }
+  );
+  child.unref();
+  const t0 = performance.now();
+  while (performance.now() - t0 < 15_000) {
+    await new Promise((r) => setTimeout(r, 5));
+    if (!existsSync(sock)) continue;
+    try {
+      return await residentRequestOnce(sock, line, 60_000);
+    } catch {
+      // the socket is there but not yet accepting
+    }
+  }
+  return null;
+}
+
 export function disposeAllStackedNativeDaemons(): void {
   for (const d of persistentDaemons.values()) {
     d.dispose();
@@ -1781,9 +1978,42 @@ async function executeViaNativeService(
 
     let rawResp: Record<string, any>;
     const [L, Kr, Kphi] = job.crtModuli;
+    // Highwayman: a fresh key for this request; the host seals its outputs under it
+    const sealing = probe.egress === "hwm1";
+    const egressCtx = { key: newEgressKey(), epoch: 1, chainPrev: 0n };
+    const keyHex = Buffer.from(egressCtx.key).toString("hex");
     const [rawDz, rawDrho, rawDphi] = job.crtDeltas;
 
-    if (probe.supportsServe) {
+    let residentResp: Record<string, any> | null = null;
+    if (probe.supportsListen && process.env.AQ_RESIDENT_HOST !== "0") {
+      residentResp = await residentExec(probe.binaryPath!, job.runtimeDir, {
+        nElements: job.nElements,
+        executionMode: job.executionMode,
+        retainGeometry: job.retainGeometry,
+        materializeSwirl: job.materializeSwirl1M,
+        useVessel: job.useVessel,
+        auditA10: job.auditA10,
+        oddStride: job.oddStride,
+        fibTicks: job.fibTicks,
+        crtL: L,
+        crtKr: Kr,
+        crtKphi: Kphi,
+        rawDz,
+        rawDrho,
+        rawDphi,
+        crtSteps: job.crtSteps.toString(),
+        payloadSeed: job.payloadSeed,
+        stepU: job.stepU,
+        inputBinPath: inPath,
+        phaseBaseBinPath: pbPath,
+        outputBinPath: outPath,
+        geometryBinPath: geomPath,
+        ...(sealing ? { egressKey: keyHex, egressEpoch: egressCtx.epoch, egressChain: "0" } : {}),
+      });
+    }
+    if (residentResp) {
+      rawResp = residentResp;
+    } else if (probe.supportsServe) {
       const key = `${kind}::${probe.binaryPath!}::${job.runtimeDir}`;
       let daemon = persistentDaemons.get(key);
       if (!daemon) {
@@ -1812,6 +2042,7 @@ async function executeViaNativeService(
         phaseBaseBinPath: pbPath,
         outputBinPath: outPath,
         geometryBinPath: geomPath,
+        ...(sealing ? { egressKey: keyHex, egressEpoch: egressCtx.epoch, egressChain: "0" } : {}),
       });
     } else {
       const cliArgs: string[] = [
@@ -1846,6 +2077,7 @@ async function executeViaNativeService(
       if (!job.useVessel) cliArgs.push("--no-vessel");
       if (job.auditA10) cliArgs.push("--audit-a10");
       if (pbPath) cliArgs.push("--phase-base-bin", pbPath);
+      if (sealing) cliArgs.push("--egress-key", keyHex, "--egress-epoch", String(egressCtx.epoch), "--egress-chain", "0");
       if (geomPath) cliArgs.push("--geometry-bin", geomPath);
 
       const run = spawnSync(probe.binaryPath!, cliArgs, {
@@ -1872,7 +2104,22 @@ async function executeViaNativeService(
       );
     }
 
-    const outBuf = readFileSync(outPath);
+    const written = new Uint8Array(readFileSync(outPath));
+    const request = new Uint8Array(job.inputWords.buffer, job.inputWords.byteOffset, job.inputWords.byteLength);
+    let egress: Egress | null = null;
+    let outBuf: Uint8Array = written;
+    if (rawResp.egressSealed === true) {
+      egress = openEgress(written, { ...egressCtx, request });
+      if (!egress.verified) {
+        throw new StackedValidationError("EGRESS_REFUSED", `Native ${kind} output refused: ${egress.reason}`);
+      }
+      outBuf = egress.payload;
+    } else if (process.env.AQ_EGRESS !== "0") {
+      throw new StackedValidationError(
+        "EGRESS_REFUSED",
+        `Native ${kind} host at ${probe.binaryPath} wrote its outputs without a Highwayman frame; they are refused (AQ_EGRESS=0 accepts them)`
+      );
+    }
     const expectedOutBytes = job.nElements * STACKED_OUTPUT_BYTES_PER_ELEMENT;
     if (outBuf.byteLength !== expectedOutBytes) {
       throw new Error(
@@ -1884,8 +2131,16 @@ async function executeViaNativeService(
     const outputWords = new Uint32Array(outCopy.buffer, 0, job.nElements * STACKED_OUTPUT_WORDS_PER_ELEMENT);
 
     let retainedGeometryFloats: Float32Array | null = null;
+    let geometryFrames = 0;
     if (geomPath && existsSync(geomPath)) {
-      const gBuf = readFileSync(geomPath);
+      let gBuf: Uint8Array = new Uint8Array(readFileSync(geomPath));
+      if (egress?.frame) {
+        // the geometry's frame continues the chain from the output frame's MAC
+        const g = openEgress(gBuf, { ...egressCtx, chainPrev: egress.frame.macLo, request });
+        if (!g.verified) throw new StackedValidationError("EGRESS_REFUSED", `Native ${kind} geometry refused: ${g.reason}`);
+        gBuf = g.payload;
+        geometryFrames = 1;
+      }
       if (gBuf.byteLength === job.nElements * STACKED_GEOMETRY_BYTES_PER_ELEMENT) {
         const gCopy = new Uint8Array(gBuf.byteLength);
         gCopy.set(gBuf);
@@ -1973,6 +2228,9 @@ async function executeViaNativeService(
       retainedGeometryFloats,
       decodedOutputs,
       outputDigest64: computedDigest,
+      egress: egress
+        ? { verified: true, reason: egress.reason, frames: 1 + geometryFrames, frameBytes: 88 * (1 + geometryFrames), payloadBytes: egress.payloadBytes }
+        : { verified: false, reason: "accepted unframed (AQ_EGRESS=0)", frames: 0, frameBytes: 0, payloadBytes: expectedOutBytes },
       descriptor: {
         ...fallbackDecodedDesc,
         ...(typeof rawDesc === "object" && rawDesc ? rawDesc : {}),

@@ -1,0 +1,9 @@
+{
+ "end": {
+  "kind": "return",
+  "value": 0,
+  "signed": 0
+ },
+ "status": 0,
+ "output": "{\"program\":\"03_cswap_reversible_cpu\",\"router_cswaps\":4,\"alu_cswaps\":4,\"inv_err\":0,\"hw_conservation_err\":0,\"scratch_leak_err\":0,\"dual_rail_err\":0,\"spec_err\":0,\"interior_bits_erased\":0,\"external_disk_bytes\":0,\"passed\":true}\n"
+}

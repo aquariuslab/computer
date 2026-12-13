@@ -1,0 +1,120 @@
+[
+ {
+  "entry": "gcd",
+  "args": [
+   "1071",
+   "462"
+  ],
+  "end": {
+   "kind": "return",
+   "value": 21,
+   "signed": 21
+  },
+  "instructions": 15
+ },
+ {
+  "entry": "fact",
+  "args": [
+   "10"
+  ],
+  "end": {
+   "kind": "return",
+   "value": 3628800,
+   "signed": 3628800
+  },
+  "instructions": 41
+ },
+ {
+  "entry": "fib",
+  "args": [
+   "20"
+  ],
+  "end": {
+   "kind": "return",
+   "value": 6765,
+   "signed": 6765
+  },
+  "instructions": 105
+ },
+ {
+  "entry": "fibr",
+  "args": [
+   "12"
+  ],
+  "end": {
+   "kind": "return",
+   "value": 144,
+   "signed": 144
+  },
+  "instructions": 5120
+ },
+ {
+  "entry": "collatz",
+  "args": [
+   "97"
+  ],
+  "end": {
+   "kind": "return",
+   "value": 118,
+   "signed": 118
+  },
+  "instructions": 681
+ },
+ {
+  "entry": "isort",
+  "args": [],
+  "end": {
+   "kind": "return",
+   "value": 0,
+   "signed": 0
+  },
+  "instructions": 3
+ },
+ {
+  "entry": "checksum",
+  "args": [],
+  "end": {
+   "kind": "return",
+   "value": 2166136261,
+   "signed": -2128831035
+  },
+  "instructions": 5
+ },
+ {
+  "entry": "local_array",
+  "args": [
+   "7"
+  ],
+  "end": {
+   "kind": "return",
+   "value": 2640622292,
+   "signed": -1654345004
+  },
+  "instructions": 418
+ },
+ {
+  "entry": "calls",
+  "args": [
+   "14"
+  ],
+  "end": {
+   "kind": "return",
+   "value": 14,
+   "signed": 14
+  },
+  "instructions": 13915
+ },
+ {
+  "entry": "mixed",
+  "args": [
+   "5",
+   "9"
+  ],
+  "end": {
+   "kind": "return",
+   "value": 553,
+   "signed": 553
+  },
+  "instructions": 50
+ }
+]

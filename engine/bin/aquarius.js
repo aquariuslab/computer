@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// Node keeps the stripped TypeScript and V8's compiled code of every module between commands
+// (measured on aq run --m1-stride: 250 ms -> 160 ms). Set NODE_COMPILE_CACHE to choose the directory.
+import module from "node:module";
+module.enableCompileCache?.();
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";

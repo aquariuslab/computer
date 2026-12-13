@@ -1,0 +1,62 @@
+[
+ {
+  "entry": "apply_all",
+  "args": [
+   "7"
+  ],
+  "end": {
+   "kind": "return",
+   "value": 215271,
+   "signed": 215271
+  },
+  "output": ""
+ },
+ {
+  "entry": "classify_sum",
+  "args": [
+   "8"
+  ],
+  "end": {
+   "kind": "return",
+   "value": 308,
+   "signed": 308
+  },
+  "output": ""
+ },
+ {
+  "entry": "ackermann",
+  "args": [
+   "2",
+   "2"
+  ],
+  "end": {
+   "kind": "return",
+   "value": 7,
+   "signed": 7
+  },
+  "output": ""
+ },
+ {
+  "entry": "greet",
+  "args": [],
+  "end": {
+   "kind": "return",
+   "value": 121,
+   "signed": 121
+  },
+  "output": "stageb_lib: stage b\n"
+ },
+ {
+  "entry": "run_generated",
+  "args": [
+   "3",
+   "4"
+  ],
+  "end": {
+   "kind": "return",
+   "value": 14,
+   "signed": 14
+  },
+  "output": ""
+ }
+]

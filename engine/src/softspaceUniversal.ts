@@ -1940,7 +1940,7 @@ export function runUniversalSubstrateSelfAudit(population = 1_000_000_000_000_00
   // Separable-LUT + Nested-N5 IPR Scout Search
   const ipr = runIprScoutWaveSearch(0x51a70f10n, 32, 256);
 
-  // 3D Lorenzo + Adaptive Sparse/Delta Codec + Fail-Closed Negative Control
+  // 3D Lorenzo + Adaptive Sparse/Delta Codec + Fail-Closed negative_control
   const fgx = 8, fgy = 8, fgz = 4;
   const fn = fgx * fgy * fgz;
   const denseF = new Uint8Array(fn);

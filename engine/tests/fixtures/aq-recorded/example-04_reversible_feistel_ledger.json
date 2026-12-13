@@ -1,0 +1,9 @@
+{
+ "end": {
+  "kind": "return",
+  "value": 0,
+  "signed": 0
+ },
+ "status": 0,
+ "output": "{\"program\":\"04_reversible_feistel_ledger\",\"mul\":\"0x91809E69\",\"shifts\":[16,9],\"span_epochs\":[\"-50000\",\"50000\"],\"total_steps\":250000,\"inv_err\":0,\"replay_err\":0,\"interior_bits_erased\":0,\"external_disk_bytes\":0,\"passed\":true}\n"
+}

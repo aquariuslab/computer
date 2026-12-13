@@ -50,6 +50,12 @@ function printHelp(): void {
       "  aq run --reversible-uncompute      Run Bennett compute-copy-uncompute particle RAM pass",
       "  aq run --composed-capacity         Run integrated native + RAM grow + M1 + LUT-3 + uncompute pass",
       "  aq compile [opts]                  Compile & optionally execute mixed math/host pipeline (S03)",
+      "  aq softspace run <file> [-- args]  Compile C/C++/Rust/LLVM IR to the native format, run it under the",
+      "                                     softspace word law, then rewind it (see aq softspace --help)",
+      "  aq softspace link -o NAME <obj>... Native linker: sections in Pass-H vaults, linked by one N2 patch,",
+      "                                     committed through an N5 branch; image, patch and records as AQSS",
+      "  aq intention <file>                State what must hold; the compiler constructs how, and a kernel",
+      "                                     checks it in softspace (Ars §§60–72; see aq intention --help)",
       "  aq run --compare-operating-points  Compare profiles & engine counts on identical workload",
       "  aq bench [opts]                    Run AquariusMark over the actual local runtime",
       "  aq serve [opts]                    Start local REST API server on 127.0.0.1 (in-process engine)",
@@ -58,6 +64,7 @@ function printHelp(): void {
       "Legacy binary ISA equivalence commands (RV32IMA & AQ-8R):",
       "  aq boot [opts]                     Cold-boot frozen Linux 6.5.12 Image + DTB on local runtime",
       "  aq run --rv32-hex <w0,w1,...>      Execute RV32IMA hex words on the particle runtime",
+      "  aq run --rv32-hex <w...> --law word  Run RV32IM words under the softspace word law, then rewind them",
       "  aq run --batch-rv32 <count>        Dispatch N independent RV32 particle jobs via RuntimeJobQueue",
       "  aq run --uart-cmd <cmd>            Send a UART command to the local RV32 runtime",
       "  aq monitor [--verify]              Open the interactive 180,737-junction AQ-8R monitor",
@@ -444,6 +451,12 @@ async function cmdCompile(args: string[]): Promise<void> {
           "Lowers eligible recurrence, CRT, Gray-stride, and A17 12-channel operations onto Aquarius ABI v2",
           "using Theorem A0 observation-cut contraction while preserving host execution for unsupported ops.",
           "",
+          "An op {\"kind\":\"softspace-c-program\",\"entry\":\"f\",\"source\":\"...C...\"} (or \"files\": [{name, source}])",
+          "compiles C with a riscv32 clang on this host and runs f(word, index) under the RV32 word law",
+          "for each element (at most 4096); f's return value feeds the next stage.",
+          "An op {\"kind\":\"intention\",\"spec\":\"...aq intention text...\"} is a gate: the spec is one aq intention run;",
+          "the pipeline goes on only when every statement is decided in softspace (negativeControl, allowUnresolved optional).",
+          "",
         ].join("\n")
       );
       return;
@@ -513,7 +526,19 @@ async function cmdCompile(args: string[]): Promise<void> {
         `Aquarius compiled pipeline executed (${ex.count} elements -> ${plan.paddedElementCount} padded)`,
         `  stages:    ${plan.stages.length} (${plan.fusedDispatchCount} fused Aquarius v2, ${plan.fallbackHostOpCount} host fallback)`,
         `  backend:   ${ex.resolvedBackend} (${ex.deviceName}, gpuExecuted=${ex.gpuExecuted})`,
+        ...((ex.softspaceExecutions ?? []) as any[]).map(
+          (sx) =>
+            `  program:   stage ${sx.stageIndex} ${sx.entry}() under ${/C11 softspace substrate/.test(sx.ledger.law) ? "the native softspace law (C11 substrate, one process)" : `the rv32 word law on ${sx.ledger.memory}`}: ${sx.ledger.elements} elements, ${sx.ledger.instructions} instructions, ${sx.ledger.lifts} measured + ${sx.ledger.nominalLifts} nominal lifts, peak history ${sx.ledger.peakHistoryBits} bits, rewind ${sx.ledger.rewindExact ? "exact" : "state_mismatch"}${sx.ledger.egress ? `; egress: ${sx.ledger.egress.frames} HWM1 frame${sx.ledger.egress.frames === 1 ? "" : "s"} verified, ${sx.ledger.egress.instructions} seal instructions` : ""}`
+        ),
+        ...((ex.intentionExecutions ?? []) as any[]).map(
+          (ix) =>
+            `  intention: stage ${ix.stageIndex} gate open: ${ix.statements.map((st: any) => `${st.kind} ${st.name} ${st.outcome}`).join(", ")}; ${ix.frames} HWM1 frame${ix.frames === 1 ? "" : "s"} verified, ${ix.ms.toFixed(1)} ms`
+        ),
+        ...(ex.programOut ? [`  programOut: ${(ex.programOut as number[]).slice(0, 8).join(", ")}${ex.programOut.length > 8 ? ", ..." : ""}`] : []),
         `  digest64:  ${ex.outputDigest64 ?? "n/a"}`,
+        ...((ex.aquariusExecutions ?? []) as any[]).filter((a) => a.egress).map(
+          (a) => `  egress:    ${a.egress.verified ? `${a.egress.frames} HWM1 frame${a.egress.frames === 1 ? "" : "s"} verified, ${a.egress.payloadBytes} payload bytes` : a.egress.reason}`
+        ),
         "",
       ].join("\n")
     );
@@ -562,10 +587,12 @@ async function cmdUnifiedRun(args: string[]): Promise<boolean> {
   let uartCmd: string | undefined;
   let maxInstructions: number | undefined;
   let physAddr: string | undefined;
+  let law: string | undefined;
 
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === "--rv32-hex" && i + 1 < rest.length) rv32Hex = rest[++i];
+    else if (a === "--law" && i + 1 < rest.length) law = rest[++i];
     else if (a === "--m1-stride" && i + 1 < rest.length) m1Stride = Number(rest[++i]);
     else if (a === "--fib200-lut3") fib200Lut3 = true;
     else if (a === "--reversible-uncompute") reversibleUncompute = true;
@@ -605,6 +632,18 @@ async function cmdUnifiedRun(args: string[]): Promise<boolean> {
     }
   }
 
+  if (law !== undefined) {
+    if (law !== "word") throw new Error(`--law ${law}: the only law is "word" (omit --law for the particle runtime)`);
+    if (rv32Hex === undefined) throw new Error("--law word runs --rv32-hex words");
+    const { runRv32HexUnderLaw } = await import("./softspaceRun.ts");
+    const result = await runRv32HexUnderLaw(rv32Hex, {
+      physAddr: physAddr !== undefined ? Number(physAddr) : undefined,
+      maxInstructions,
+      memory: args.includes("--map-memory") ? "map" : "particle",
+    });
+    process.stdout.write(JSON.stringify(result, jsonSafeReplacer, 2) + "\n");
+    return true;
+  }
   const session = await createLocalEngineSession({
     ...opts,
     ...(batchRv32Count === undefined && !compareOperatingPoints && opts.operatingPoint === undefined
@@ -839,6 +878,7 @@ async function cmdAq8rRun(args: string[]): Promise<void> {
         `chosen:       ${res.chosenMachineCount} AQ-8R machines (${res.mode} demand, ${res.queuedItems} queued, ${res.waves} wave${res.waves === 1 ? "" : "s"})`,
         `light point:  ${res.lightPoint.machineCount} machines @ ${res.lightPoint.perMachineCyclesPerSec.toLocaleString("en-US")} cycles/s/machine (${elasticArray.formatJunctionRateAscii(res.lightPoint.aggregateJunctionEvalsPerSec)}, verified ${res.lightPoint.verifiedMachines}/${res.lightPoint.machineCount})`,
         `heavy point:  ${res.heavyPoint.machineCount} machines @ ${elasticArray.formatJunctionRateAscii(res.heavyPoint.aggregateJunctionEvalsPerSec)} (${res.heavyPoint.perMachineCyclesPerSec.toLocaleString("en-US")} cycles/s/machine, verified ${res.heavyPoint.verifiedMachines}/${res.heavyPoint.machineCount})`,
+        `points:       measured ${res.pointsMeasuredAt ?? "now"}${res.pointsStored ? " (kept from an earlier command; AQ_REMEASURE=1 measures again)" : ""}`,
         `rate:         ${elasticArray.formatJunctionRateAscii(res.junctionEvalsPerSec)} (${res.perMachineCyclesPerSec.toLocaleString("en-US")} cycles/s/machine, ${res.elapsedMs} ms)`,
         `verified:     ${res.matchedCount}/${res.totalVerified} machines matched (exact against AQ-8R ISA reference)`,
         "",
@@ -925,6 +965,7 @@ async function cmdFib(args: string[]): Promise<void> {
       `chosen:       ${res.chosenMachineCount} AQ-8R machines (${res.mode} demand)`,
       `light point:  ${res.lightPoint.machineCount} machines @ ${res.lightPoint.perMachineCyclesPerSec.toLocaleString("en-US")} cycles/s/machine (${elasticArray.formatJunctionRateAscii(res.lightPoint.aggregateJunctionEvalsPerSec)}, verified ${res.lightPoint.verifiedMachines}/${res.lightPoint.machineCount})`,
       `heavy point:  ${res.heavyPoint.machineCount} machines @ ${elasticArray.formatJunctionRateAscii(res.heavyPoint.aggregateJunctionEvalsPerSec)} (${res.heavyPoint.perMachineCyclesPerSec.toLocaleString("en-US")} cycles/s/machine, verified ${res.heavyPoint.verifiedMachines}/${res.heavyPoint.machineCount})`,
+      `points:       measured ${res.pointsMeasuredAt ?? "now"}${res.pointsStored ? " (kept from an earlier command; AQ_REMEASURE=1 measures again)" : ""}`,
       `rate:         ${elasticArray.formatJunctionRateAscii(res.junctionEvalsPerSec)} (${res.perMachineCyclesPerSec.toLocaleString("en-US")} cycles/s/machine, ${res.elapsedMs} ms)`,
       `verified:     ${res.matchedCount}/${res.totalVerified} machines matched (exact against AQ-8R ISA reference)`,
       "",
@@ -1108,6 +1149,19 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   if (cmd === "run") {
     const handled = await cmdUnifiedRun(argv.slice(1));
     if (!handled) await cmdAq8rRun(argv.slice(1));
+    return;
+  }
+  if (cmd === "softspace") {
+    const { softspaceCli } = await import("./softspaceRun.ts");
+    process.exitCode = await softspaceCli(argv.slice(1));
+    return;
+  }
+  if (cmd === "intention") {
+    // the host program of the pass makes its device and its kernel while the modules of the command load
+    const { warmForIntention } = await import("./intentionWarm.ts");
+    warmForIntention(argv.slice(1));
+    const { intentionCli } = await import("./intentionCli.ts");
+    process.exitCode = await intentionCli(argv.slice(1));
     return;
   }
   if (cmd === "monitor") {

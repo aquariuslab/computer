@@ -1,0 +1,54 @@
+[
+ {
+  "fn": "report",
+  "args": [
+   "3"
+  ],
+  "input": null,
+  "output": "0 9 36 81 144 225 324 441\n-3007\n",
+  "end": {
+   "kind": "return",
+   "value": "1260",
+   "signed": "1260",
+   "bits": 32
+  }
+ },
+ {
+  "fn": "report",
+  "args": [
+   "-11"
+  ],
+  "input": null,
+  "output": "0 121 484 1089 1936 3025 4356 5929\n10993\n",
+  "end": {
+   "kind": "return",
+   "value": "16940",
+   "signed": "16940",
+   "bits": 32
+  }
+ },
+ {
+  "fn": "echo_upper",
+  "args": [],
+  "input": "hello, softspace 0-9!",
+  "output": "HELLO, SOFTSPACE 0-9!",
+  "end": {
+   "kind": "return",
+   "value": "21",
+   "signed": "21",
+   "bits": 32
+  }
+ },
+ {
+  "fn": "echo_upper",
+  "args": [],
+  "input": null,
+  "output": "",
+  "end": {
+   "kind": "return",
+   "value": "0",
+   "signed": "0",
+   "bits": 32
+  }
+ }
+]
