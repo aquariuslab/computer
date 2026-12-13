@@ -39,7 +39,7 @@ WASM_EXPORTS := ss_opt_uniforms_ptr ss_opt_entities_ptr ss_opt_lattice_ptr ss_op
 WASM_FLAGS   := --target=wasm32 -O3 -std=c11 -msimd128 -mbulk-memory -fno-builtin -nostdlib \
                 -Wall -Wextra -Werror -Wl,--no-entry -Wl,--strip-all
 
-.PHONY: all lib app clean wasm
+.PHONY: all lib app clean wasm seal-test
 
 wasm: softspace_optics_wasm.c $(INC_DIR)/softspace_optics_wasm.h
 	$(WASM_CC) $(WASM_FLAGS) $(foreach f,$(WASM_EXPORTS),-Wl,--export=$(f)) -o $(WASM_OUT) softspace_optics_wasm.c
@@ -63,6 +63,13 @@ $(SHARED_LIB): aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(INC_DIR)/aqua
 $(EXAMPLE_BIN): ../examples/native_c_app.c $(SHARED_LIB) $(INC_DIR)/aquarius.h
 	@mkdir -p $(BIN_DIR)
 	$(CC) $(CFLAGS) ../examples/native_c_app.c $(APP_LDFLAGS) -o $(EXAMPLE_BIN)
+
+# `make seal-test` builds and runs the incremental-seal checks and its timing against the ordered chain.
+# Add OPENMP=1 for the parallel seal/verify paths.
+seal-test: softspace_incremental_seal_test.c softspace_universal_substrate.c $(INC_DIR)/softspace_universal_substrate.h
+	@mkdir -p $(BIN_DIR)
+	$(CC) $(CFLAGS) $(if $(OPENMP),-fopenmp) softspace_incremental_seal_test.c softspace_universal_substrate.c -lm -o $(BIN_DIR)/seal_test
+	$(BIN_DIR)/seal_test
 
 clean:
 	rm -f $(LIB_DIR)/libaquarius.dylib $(LIB_DIR)/libaquarius.so $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(EXAMPLE_BIN)

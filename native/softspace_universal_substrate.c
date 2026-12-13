@@ -2057,3 +2057,393 @@ void ss_crystal_project_habit(uint64_t personal_salt, uint64_t monolayers,
     out->primary_rgb[2] = ss_clamp01(0.80f + 0.20f * cosf(ang + 2.0943951f));
 }
 
+/* ── 11. Incremental Seal: O(changed) Commits, Sparse Involutory Patches ───── */
+
+static SsSipHash ss_seal_hash_start(uint64_t k0, uint64_t k1) {
+    SsSipHash h = {
+        k0 ^ UINT64_C(0x736f6d6570736575),
+        k1 ^ UINT64_C(0x646f72616e646f6d),
+        k0 ^ UINT64_C(0x6c7967656e657261),
+        k1 ^ UINT64_C(0x7465646279746573),
+        0
+    };
+    return h;
+}
+
+static inline uint64_t ss_seal_prf(uint64_t k0, uint64_t k1, uint64_t a, uint64_t b, uint64_t c) {
+    SsSipHash h = ss_seal_hash_start(k0, k1);
+    ss_hash_word(&h, a);
+    ss_hash_word(&h, b);
+    ss_hash_word(&h, c);
+    return ss_hash_finish(h);
+}
+
+/* Keyed, position-bound 128-bit digest term of one carrier: one SipHash-2-4 absorption with the
+ * double-width finalization (first lane after four rounds, second lane after four more). */
+static inline SsDigest128 ss_seal_term(const uint64_t k[4], uint64_t idx, SsCarrier16 p) {
+    SsSipHash h = ss_seal_hash_start(k[0], k[1]);
+    h.b ^= 0xee;
+    ss_hash_word(&h, idx);
+    ss_hash_word(&h, (uint64_t)p.w[0] | ((uint64_t)p.w[1] << 32));
+    ss_hash_word(&h, (uint64_t)p.w[2] | ((uint64_t)p.w[3] << 32));
+    ss_hash_word(&h, h.bytes << 56);
+    h.c ^= 0xee;
+    for (int i = 0; i < 4; ++i) ss_hash_round(&h);
+    SsDigest128 t;
+    t.lo = h.a ^ h.b ^ h.c ^ h.d;
+    h.b ^= 0xdd;
+    for (int i = 0; i < 4; ++i) ss_hash_round(&h);
+    t.hi = h.a ^ h.b ^ h.c ^ h.d;
+    return t;
+}
+
+static void ss_seal_make_header(const SsSealVault *v, uint32_t epoch, SsDigest128 sum,
+                                SsCarrier16 h[4]) {
+    uint64_t meta = (uint64_t)v->domain | ((uint64_t)epoch << 32);
+    SsSipHash a = ss_seal_hash_start(v->k[0] ^ UINT64_C(0x4845414445523031), v->k[3]);
+    SsSipHash b = ss_seal_hash_start(v->k[2] ^ UINT64_C(0x4845414445523032), v->k[1]);
+    ss_hash_word(&a, sum.lo); ss_hash_word(&a, sum.hi); ss_hash_word(&a, (uint64_t)v->nbytes); ss_hash_word(&a, meta);
+    ss_hash_word(&b, sum.lo); ss_hash_word(&b, sum.hi); ss_hash_word(&b, (uint64_t)v->nbytes); ss_hash_word(&b, meta);
+    uint64_t t0 = ss_hash_finish(a), t1 = ss_hash_finish(b);
+    uint32_t key = v->carrier_key ^ 0x5345414cu;
+    const uint64_t m56 = (UINT64_C(1) << 56) - 1u;
+    h[0] = ss_pack_carrier((uint64_t)v->nbytes | ((uint64_t)(v->domain & 0xffffffu) << 32), 2, 0, key);
+    h[1] = ss_pack_carrier((uint64_t)(v->domain >> 24) | ((uint64_t)epoch << 8) | ((t0 & 65535u) << 40), 2, 1, key);
+    h[2] = ss_pack_carrier(((t0 >> 16) | (t1 << 48)) & m56, 2, 2, key);
+    h[3] = ss_pack_carrier(t1 >> 8, 2, 3, key);
+}
+
+static int ss_seal_shape(const SsSealVault *v) {
+    return v && v->particles && ss_size_valid(v->nbytes) && ss_group_count(v->nbytes) == v->count;
+}
+
+static int ss_seal_header_ok(const SsSealVault *v, uint32_t epoch) {
+    SsCarrier16 expected[4];
+    ss_seal_make_header(v, epoch, v->sum, expected);
+    uint32_t ok = (uint32_t)ss_ct_memeq_impl(v->header, expected, sizeof(expected));
+    uint32_t recheck = (uint32_t)ss_ct_memeq_impl(expected, v->header, sizeof(expected));
+    ss_secure_zero_impl(expected, sizeof(expected));
+    return (int)(ok & recheck);
+}
+
+int ss_seal_init(SsSealVault *v, const void *data, size_t n, uint32_t domain,
+                 uint32_t epoch, const uint8_t key[16]) {
+    if (!v || !data || !key || !ss_size_valid(n) || v->particles) return 0;
+    SsSealVault next;
+    memset(&next, 0, sizeof(next));
+    uint64_t k0 = 0, k1 = 0;
+    for (int i = 0; i < 8; ++i) {
+        k0 |= (uint64_t)key[i] << (8 * i);
+        k1 |= (uint64_t)key[8 + i] << (8 * i);
+    }
+    /* Domain-separated subkeys: two digest lanes plus the fixed carrier MAC key. */
+    next.k[0] = ss_seal_prf(k0, k1, 0x4c414e4530u, domain, 0);
+    next.k[1] = ss_seal_prf(k0, k1, 0x4c414e4531u, domain, 0);
+    next.k[2] = ss_seal_prf(k0, k1, 0x4c414e4532u, domain, 0);
+    next.k[3] = ss_seal_prf(k0, k1, 0x4c414e4533u, domain, 0);
+    next.carrier_key = (uint32_t)ss_seal_prf(k0, k1, 0x43415252u, domain, 0);
+    next.count = ss_group_count(n);
+    next.nbytes = n;
+    next.domain = domain;
+    next.epoch = epoch;
+    next.particles = malloc(next.count * sizeof(*next.particles));
+    if (!next.particles) return 0;
+    const uint8_t *src = (const uint8_t *)data;
+    uint64_t lo = 0, hi = 0;
+    const size_t count = next.count;
+    SsCarrier16 *out = next.particles;
+    const uint32_t ckey = next.carrier_key;
+    const uint64_t *kk = next.k;
+#ifdef _OPENMP
+#pragma omp parallel for reduction(+:lo, hi) schedule(static)
+#endif
+    for (size_t i = 0; i < count; ++i) {
+        SsCarrier16 p = ss_pack_carrier(ss_load_payload7(src + 7u * i, ss_group_len(n, i)), 0, (uint32_t)i, ckey);
+        out[i] = p;
+        SsDigest128 t = ss_seal_term(kk, i, p);
+        lo += t.lo;
+        hi += t.hi;
+    }
+    next.sum.lo = lo;
+    next.sum.hi = hi;
+    ss_seal_make_header(&next, epoch, next.sum, next.header);
+    next.traffic.logical_written = n;
+    next.traffic.carrier_written = (next.count + 4u) * 16u;
+    k0 = k1 = 0;
+    *v = next;
+    ss_secure_zero_impl(&next, sizeof(next));
+    return 1;
+}
+
+void ss_seal_free(SsSealVault *v) {
+    if (!v) return;
+    if (v->particles) ss_secure_zero_impl(v->particles, v->count * sizeof(*v->particles));
+    free(v->particles);
+    ss_secure_zero_impl(v, sizeof(*v));
+}
+
+int ss_seal_verify(SsSealVault *v, uint32_t expected_epoch) {
+    if (!ss_seal_shape(v) || v->epoch != expected_epoch) return 0;
+    uint64_t lo = 0, hi = 0;
+    uint32_t invalid = 0;
+    const size_t count = v->count;
+    const SsCarrier16 *particles = v->particles;
+    const uint32_t ckey = v->carrier_key;
+    const uint64_t *kk = v->k;
+    /* Full pass over every carrier; validity is OR-accumulated with no early exit. */
+#ifdef _OPENMP
+#pragma omp parallel for reduction(+:lo, hi) reduction(|:invalid) schedule(static)
+#endif
+    for (size_t i = 0; i < count; ++i) {
+        SsCarrier16 p = particles[i];
+        invalid |= (uint32_t)ss_valid_carrier(p, 0, (uint32_t)i, ckey) ^ 1u;
+        SsDigest128 t = ss_seal_term(kk, i, p);
+        lo += t.lo;
+        hi += t.hi;
+    }
+    v->traffic.carrier_read += (count + 4u) * 16u;
+    uint64_t diff = (lo ^ v->sum.lo) | (hi ^ v->sum.hi);
+    uint32_t sum_ok = (uint32_t)(((diff | (0u - diff)) >> 63) ^ 1u);
+    return (int)((invalid ^ 1u) & sum_ok & (uint32_t)ss_seal_header_ok(v, expected_epoch));
+}
+
+int ss_seal_read(SsSealVault *v, uint32_t expected_epoch, void *out, size_t n) {
+    if (!out || !ss_seal_shape(v) || n != v->nbytes || v->epoch != expected_epoch) return 0;
+    uint8_t *dst = (uint8_t *)out;
+    uint64_t lo = 0, hi = 0;
+    uint32_t invalid = 0;
+    const size_t count = v->count;
+    const SsCarrier16 *particles = v->particles;
+    const uint32_t ckey = v->carrier_key;
+    const uint64_t *kk = v->k;
+    /* One pass audits and decodes; the output is scrubbed unless the whole audit passes. */
+#ifdef _OPENMP
+#pragma omp parallel for reduction(+:lo, hi) reduction(|:invalid) schedule(static)
+#endif
+    for (size_t i = 0; i < count; ++i) {
+        SsCarrier16 p = particles[i];
+        invalid |= (uint32_t)ss_valid_carrier(p, 0, (uint32_t)i, ckey) ^ 1u;
+        SsDigest128 t = ss_seal_term(kk, i, p);
+        lo += t.lo;
+        hi += t.hi;
+        ss_store_payload7(dst + 7u * i, ss_group_len(n, i), ss_extract_carrier(p, (uint32_t)i));
+    }
+    v->traffic.carrier_read += (count + 4u) * 16u;
+    uint64_t diff = (lo ^ v->sum.lo) | (hi ^ v->sum.hi);
+    uint32_t sum_ok = (uint32_t)(((diff | (0u - diff)) >> 63) ^ 1u);
+    if (!((invalid ^ 1u) & sum_ok & (uint32_t)ss_seal_header_ok(v, expected_epoch))) {
+        ss_secure_zero_impl(dst, n);
+        return 0;
+    }
+    v->traffic.logical_read += n;
+    return 1;
+}
+
+static int ss_seal_range_ok(const SsSealVault *v, size_t offset, size_t len) {
+    return len > 0 && offset < v->nbytes && len <= v->nbytes - offset;
+}
+
+int ss_seal_read_range(SsSealVault *v, uint32_t expected_epoch, size_t offset,
+                       void *out, size_t len) {
+    if (!out || !ss_seal_shape(v) || v->epoch != expected_epoch || !ss_seal_range_ok(v, offset, len)
+        || !ss_seal_header_ok(v, expected_epoch)) {
+        return 0;
+    }
+    uint8_t *dst = (uint8_t *)out;
+    size_t first = offset / 7u, last = (offset + len - 1u) / 7u;
+    uint32_t invalid = 0;
+    for (size_t i = first; i <= last; ++i) {
+        SsCarrier16 p = v->particles[i];
+        invalid |= (uint32_t)ss_valid_carrier(p, 0, (uint32_t)i, v->carrier_key) ^ 1u;
+        uint8_t group[7];
+        ss_store_payload7(group, 7, ss_extract_carrier(p, (uint32_t)i));
+        size_t base = 7u * i;
+        size_t from = offset > base ? offset - base : 0u;
+        size_t to = offset + len < base + 7u ? offset + len - base : 7u;
+        memcpy(dst + (base + from - offset), group + from, to - from);
+    }
+    v->traffic.carrier_read += (last - first + 1u + 4u) * 16u;
+    if (invalid) {
+        ss_secure_zero_impl(dst, len);
+        return 0;
+    }
+    v->traffic.logical_read += len;
+    return 1;
+}
+
+/* Re-seals carrier i to hold `bits`, accumulating the digest delta and optional patch entry. */
+static void ss_seal_replace(SsSealVault *v, size_t i, uint64_t bits, SsDigest128 *delta,
+                            SsSealPatchEntry *entry) {
+    SsCarrier16 old = v->particles[i];
+    SsCarrier16 fresh = ss_pack_carrier(bits, 0, (uint32_t)i, v->carrier_key);
+    SsDigest128 a = ss_seal_term(v->k, i, old), b = ss_seal_term(v->k, i, fresh);
+    delta->lo += b.lo - a.lo;
+    delta->hi += b.hi - a.hi;
+    if (entry) {
+        entry->index = (uint32_t)i;
+        entry->x = ss_xor_carrier(old, fresh);
+    }
+    v->particles[i] = fresh;
+}
+
+static void ss_seal_finish_commit(SsSealVault *v, uint32_t to_epoch, SsDigest128 delta,
+                                  SsSealPatch *patch, size_t entries) {
+    if (patch) {
+        memcpy(patch->before, v->header, sizeof(patch->before));
+        patch->from_epoch = v->epoch;
+    }
+    v->sum.lo += delta.lo;
+    v->sum.hi += delta.hi;
+    v->epoch = to_epoch;
+    ss_seal_make_header(v, to_epoch, v->sum, v->header);
+    if (patch) {
+        memcpy(patch->after, v->header, sizeof(patch->after));
+        patch->to_epoch = to_epoch;
+        patch->entry_count = entries;
+        patch->nbytes = v->nbytes;
+        patch->domain = v->domain;
+        patch->delta = delta;
+    }
+    v->traffic.carrier_written += (entries + 4u) * 16u;
+}
+
+int ss_seal_commit_range(SsSealVault *v, uint32_t from_epoch, uint32_t to_epoch,
+                         size_t offset, const void *data, size_t len, SsSealPatch *patch) {
+    if (!data || !ss_seal_shape(v) || v->epoch != from_epoch || !ss_seal_range_ok(v, offset, len)
+        || (patch && patch->entries) || !ss_seal_header_ok(v, from_epoch)) {
+        return 0;
+    }
+    const uint8_t *src = (const uint8_t *)data;
+    size_t first = offset / 7u, last = (offset + len - 1u) / 7u;
+    /* Authenticate every touched carrier before any write (fail closed, no partial commit). */
+    uint32_t invalid = 0;
+    for (size_t i = first; i <= last; ++i) {
+        invalid |= (uint32_t)ss_valid_carrier(v->particles[i], 0, (uint32_t)i, v->carrier_key) ^ 1u;
+    }
+    if (invalid) return 0;
+    SsSealPatchEntry *entries = NULL;
+    if (patch) {
+        entries = malloc((last - first + 1u) * sizeof(*entries));
+        if (!entries) return 0;
+    }
+    SsDigest128 delta = {0, 0};
+    size_t used = 0;
+    for (size_t i = first; i <= last; ++i) {
+        uint64_t before = ss_extract_carrier(v->particles[i], (uint32_t)i);
+        uint8_t group[7];
+        ss_store_payload7(group, 7, before);
+        size_t base = 7u * i;
+        size_t from = offset > base ? offset - base : 0u;
+        size_t to = offset + len < base + 7u ? offset + len - base : 7u;
+        memcpy(group + from, src + (base + from - offset), to - from);
+        uint64_t bits = ss_load_payload7(group, 7);
+        if (bits == before) continue;
+        ss_seal_replace(v, i, bits, &delta, entries ? &entries[used] : NULL);
+        ++used;
+    }
+    if (patch) patch->entries = entries;
+    ss_seal_finish_commit(v, to_epoch, delta, patch, used);
+    v->traffic.carrier_read += (last - first + 1u + 4u) * 16u;
+    v->traffic.logical_written += len;
+    return 1;
+}
+
+int ss_seal_commit(SsSealVault *v, uint32_t from_epoch, uint32_t to_epoch,
+                   const void *data, size_t n, SsSealPatch *patch) {
+    if (!data || !ss_seal_shape(v) || n != v->nbytes || v->epoch != from_epoch
+        || (patch && patch->entries) || !ss_seal_header_ok(v, from_epoch)) {
+        return 0;
+    }
+    const uint8_t *src = (const uint8_t *)data;
+    /* Pass 1: count differing carriers and authenticate each one that will be replaced. */
+    size_t changed = 0;
+    uint32_t invalid = 0;
+    for (size_t i = 0; i < v->count; ++i) {
+        uint64_t bits = ss_load_payload7(src + 7u * i, ss_group_len(n, i));
+        if (bits != ss_extract_carrier(v->particles[i], (uint32_t)i)) {
+            invalid |= (uint32_t)ss_valid_carrier(v->particles[i], 0, (uint32_t)i, v->carrier_key) ^ 1u;
+            ++changed;
+        }
+    }
+    if (invalid) return 0;
+    SsSealPatchEntry *entries = NULL;
+    if (patch && changed) {
+        entries = malloc(changed * sizeof(*entries));
+        if (!entries) return 0;
+    }
+    SsDigest128 delta = {0, 0};
+    size_t used = 0;
+    for (size_t i = 0; i < v->count && used < changed; ++i) {
+        uint64_t bits = ss_load_payload7(src + 7u * i, ss_group_len(n, i));
+        if (bits == ss_extract_carrier(v->particles[i], (uint32_t)i)) continue;
+        ss_seal_replace(v, i, bits, &delta, entries ? &entries[used] : NULL);
+        ++used;
+    }
+    if (patch) patch->entries = entries;
+    ss_seal_finish_commit(v, to_epoch, delta, patch, used);
+    v->traffic.carrier_read += (v->count + 4u) * 16u;
+    v->traffic.logical_written += n;
+    return 1;
+}
+
+int ss_seal_patch_toggle(SsSealVault *v, const SsSealPatch *p) {
+    if (!p || !ss_seal_shape(v) || v->nbytes != p->nbytes || v->domain != p->domain
+        || (p->entry_count && !p->entries)) {
+        return 0;
+    }
+    const SsCarrier16 *target;
+    uint32_t epoch;
+    int forward;
+    if (v->epoch == p->from_epoch && ss_ct_memeq_impl(v->header, p->before, sizeof(v->header))) {
+        target = p->after; epoch = p->to_epoch; forward = 1;
+    } else if (v->epoch == p->to_epoch && ss_ct_memeq_impl(v->header, p->after, sizeof(v->header))) {
+        target = p->before; epoch = p->from_epoch; forward = 0;
+    } else {
+        return 0;
+    }
+    if (!ss_seal_header_ok(v, v->epoch)) return 0;
+    /* Authenticate the destination before publishing: every patched carrier must be valid
+     * after the XOR and the moved sum must reproduce the target header. */
+    SsDigest128 sum = v->sum;
+    if (forward) { sum.lo += p->delta.lo; sum.hi += p->delta.hi; }
+    else         { sum.lo -= p->delta.lo; sum.hi -= p->delta.hi; }
+    SsCarrier16 expected[4];
+    ss_seal_make_header(v, epoch, sum, expected);
+    uint32_t ok = (uint32_t)ss_ct_memeq_impl(expected, target, sizeof(expected));
+    SsDigest128 check = {0, 0};
+    uint32_t invalid = 0;
+    for (size_t j = 0; j < p->entry_count; ++j) {
+        size_t i = p->entries[j].index;
+        /* Indices are strictly ascending and in range: each carrier is patched at most once. */
+        if (i >= v->count || (j > 0 && i <= p->entries[j - 1u].index)) { invalid = 1; continue; }
+        SsCarrier16 old = v->particles[i];
+        SsCarrier16 fresh = ss_xor_carrier(old, p->entries[j].x);
+        invalid |= (uint32_t)ss_valid_carrier(old, 0, (uint32_t)i, v->carrier_key) ^ 1u;
+        invalid |= (uint32_t)ss_valid_carrier(fresh, 0, (uint32_t)i, v->carrier_key) ^ 1u;
+        SsDigest128 a = ss_seal_term(v->k, i, old), b = ss_seal_term(v->k, i, fresh);
+        check.lo += b.lo - a.lo;
+        check.hi += b.hi - a.hi;
+    }
+    uint64_t want_lo = forward ? p->delta.lo : 0u - p->delta.lo;
+    uint64_t want_hi = forward ? p->delta.hi : 0u - p->delta.hi;
+    uint64_t diff = (check.lo ^ want_lo) | (check.hi ^ want_hi);
+    ss_secure_zero_impl(expected, sizeof(expected));
+    if (invalid || diff || !ok) return 0;
+    for (size_t j = 0; j < p->entry_count; ++j) {
+        size_t i = p->entries[j].index;
+        v->particles[i] = ss_xor_carrier(v->particles[i], p->entries[j].x);
+    }
+    v->sum = sum;
+    v->epoch = epoch;
+    memcpy(v->header, target, sizeof(v->header));
+    v->traffic.carrier_read += (p->entry_count * 2u + 4u) * 16u;
+    v->traffic.carrier_written += (p->entry_count + 4u) * 16u;
+    return 1;
+}
+
+void ss_seal_patch_free(SsSealPatch *p) {
+    if (!p) return;
+    if (p->entries) ss_secure_zero_impl(p->entries, p->entry_count * sizeof(*p->entries));
+    free(p->entries);
+    ss_secure_zero_impl(p, sizeof(*p));
+}
