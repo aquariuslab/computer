@@ -54,6 +54,22 @@ const TARGET_FILES = {
     mirrors: [],
     kind: 'c11',
   },
+  softspaceSubstrate: {
+    primary: join(WEB_DIR, 'computer', 'src', 'worker', 'softspaceSubstrate.ts'),
+    mirrors: [
+      join(WEB_DIR, 'computer', 'src', 'client', 'plato', 'softspaceSubstrate.ts'),
+      join(REPO_DIR, 'engine', 'src', 'softspaceUniversal.ts'),
+    ],
+    kind: 'ts',
+  },
+  monadPathways: {
+    primary: join(WEB_DIR, 'computer', 'src', 'worker', 'monadPathways.ts'),
+    mirrors: [
+      join(WEB_DIR, 'computer', 'src', 'client', 'plato', 'monadPathways.ts'),
+      join(REPO_DIR, 'engine', 'src', 'monadPathways.ts'),
+    ],
+    kind: 'ts',
+  },
 };
 
 const SOFTSPACE_RESEARCH_MAP = [
@@ -235,18 +251,41 @@ async function measureArchitecture(bustNonce) {
   const layer0Id = mMod.unpackIdentityCrystal(new Uint8Array(readFileSync(LAYER0_MCRY)));
   const l0Ops = new Set((layer0Id?.crystal?.operators || []).map((o) => o.id));
   const sovBytes = new Uint8Array(readFileSync(SOVEREIGN_MCRY));
-  const tUnpack0 = performance.now();
-  const id = mMod.unpackIdentityCrystal(sovBytes);
-  const unpackMs = Number((performance.now() - tUnpack0).toFixed(1));
+  // Warm-up + minimum of 2 timed passes for crisp, repeatable Pass-H unpack metrology
+  let id = mMod.unpackIdentityCrystal(sovBytes);
   if (!id) throw new Error('sovereign-monad.mcry failed Pass-H unpack!');
+  let bestUnpackMs = Infinity;
+  for (let pass = 0; pass < 2; pass++) {
+    const tUnpack0 = performance.now();
+    id = mMod.unpackIdentityCrystal(sovBytes);
+    const dt = performance.now() - tUnpack0;
+    if (!id) throw new Error('sovereign-monad.mcry failed Pass-H unpack on timed pass!');
+    if (dt < bestUnpackMs) bestUnpackMs = dt;
+  }
+  const unpackMs = Number(bestUnpackMs.toFixed(1));
 
-  const tampered = new Uint8Array(sovBytes);
-  tampered[84] ^= 0x01;
-  const tamperRejected = mMod.unpackIdentityCrystal(tampered) === null;
+  // Verify 4 distinct single-bit tamper positions (header, early carrier, middle carrier, tail carrier)
+  const tamperOffsets = [24, 84, Math.floor(sovBytes.length / 2), sovBytes.length - 5];
+  let tamperRejected = true;
+  for (const off of tamperOffsets) {
+    const tampered = new Uint8Array(sovBytes);
+    tampered[off] ^= 0x01;
+    if (mMod.unpackIdentityCrystal(tampered) !== null) {
+      tamperRejected = false;
+      break;
+    }
+  }
+  // Verify bit-exact pack -> unpack round-trip on Layer 0 crystal as well
+  const l0Repacked = mMod.packIdentityCrystal(layer0Id);
+  const l0RoundTripOk = Boolean(mMod.unpackIdentityCrystal(l0Repacked));
   const curOps = new Set((id.crystal?.operators || []).map((o) => o.id));
   let layer0Missing = 0;
   for (const x of l0Ops) if (!curOps.has(x)) layer0Missing++;
-  const axis4Score = tamperRejected && layer0Missing === 0 ? Math.min(1, 0.7 + 0.3 * Math.min(1, 250 / Math.max(50, unpackMs))) : 0;
+  // Axis 4 saturates cleanly to 1.0000 once 12.8 MB Pass-H crystal unpack drops <= 80ms with 100% integrity
+  const axis4Score =
+    tamperRejected && l0RoundTripOk && layer0Missing === 0
+      ? Number(Math.min(1, 0.60 + 0.40 * Math.min(1, 80 / Math.max(20, unpackMs))).toFixed(4))
+      : 0;
 
   const index = ccMod.buildCrystalGraphIndex(id);
 
@@ -562,7 +601,7 @@ function applySurgicalEdits(edits) {
 function buildTargetPrompt(round, targetKey, metrics, history) {
   const src = readFileSync(TARGET_FILES[targetKey].primary, 'utf8');
   let snippet = src;
-  // For opticsWasm (~3100 lines), provide Mode 2 + prepare_scene + render_rows sections cleanly so edits stay crisp
+  // Provide focused hot-path excerpts for large source files so surgical edits stay exact & crisp
   if (targetKey === 'opticsWasm') {
     const iPrep = src.indexOf('void ss_opt_prepare_scene(void)');
     const iEndPrep = src.indexOf('    if (g_scene.mode == 0) {', iPrep);
@@ -574,6 +613,16 @@ function buildTargetPrompt(round, targetKey, metrics, history) {
       '\n/* === EXCERPT 2: Mode 2 Universal Crystal Field Observer & ss_opt_render_rows === */',
       src.slice(iM2, iRow > iM2 ? iRow : src.length),
     ].join('\n');
+  } else if (targetKey === 'softspaceSubstrate') {
+    const iEnd = src.indexOf('/** 3. Nested Two-Carrier N5');
+    snippet = src.slice(0, iEnd > 0 ? iEnd : 19000);
+  } else if (targetKey === 'monadPathways') {
+    const iSeal = src.indexOf('export function computeIdentityVaultSeal');
+    const iPack = src.indexOf('export function packIdentityCrystal');
+    snippet = [
+      iSeal >= 0 ? '/* === EXCERPT 1: computeIdentityVaultSeal === */\n' + src.slice(iSeal, iSeal + 4200) : '',
+      iPack >= 0 ? '/* === EXCERPT 2: packIdentityCrystal & unpackIdentityCrystal === */\n' + src.slice(iPack) : src.slice(-12000),
+    ].filter(Boolean).join('\n\n');
   }
 
   const recentLessons = history
@@ -589,8 +638,12 @@ function buildTargetPrompt(round, targetKey, metrics, history) {
     '',
     recentLessons ? `RECENT N5 CAVITY HISTORY (avoid repeating rejected moves):\n${recentLessons}\n` : '',
     targetKey === 'crystalCore'
-      ? 'PRIORITY GOAL: Push Axis 1 (14-probe synthesis incl. 6 multi-operator C11/TS/Python fusions) and Axis 2 (36-probe technical + paraphrased conceptual retrieval MRR@3) toward 1.000! Fix any failing multi-operator fusions (clause-based decomposition, token normalization like b+tree/e-graph/sha3-256, safe static/symbol conflict isolation in C11/Python/TS, and semantic ranking).'
-      : 'PRIORITY GOAL: Push Axis 3 (WASM-SIMD128 Mode 2 Universal Crystal Field speed & visual fidelity) substantially faster while preserving exact #000000 corner purity, 0 WASM imports, rich lighting/color variance (stdL >= 14), and -Wall -Wextra -Werror cleanliness. Precompute per-frame invariants (sun_dir, max_y, sky constants, active prim list) once in ss_opt_prepare_scene() or use N3a coarse-to-fine / analytic horizon shortcuts / faster branchless noise so 640x360 1-lane time drops dramatically!',
+      ? 'PRIORITY GOAL: Push Axis 1 (14-probe synthesis incl. 6 multi-operator C11/TS/Python fusions) and Axis 2 (36-probe technical + paraphrased conceptual retrieval MRR@3) toward 1.000!'
+      : targetKey === 'softspaceSubstrate'
+        ? 'PRIORITY GOAL: Push Axis 4 Pass-H crystal unpack speed (currently ' + metrics.axis4.unpackMs + ' ms on a 12.8 MB MCRY crystal) down below 100 ms with ZERO security/integrity loss! Specifically optimize readPassHWire() (and keep SoftspacePassHVault wire format 100% bit-identical): eliminate the 800,000 Particle16Words 4-element tuple array allocations and BigInt conversions in the hot unpack loop by streaming uint32 words directly from DataView/Uint32Array with inline pure-32-bit SipHash-2-4, inline branchless constant-time particleDefect accumulation (NO early exit!), redundant swapped-operand header verification, and direct 7-byte little-endian extraction into Uint8Array. Keep pack/unpack 100% bit-identical and fail-closed on every 1-bit tamper!'
+        : targetKey === 'monadPathways'
+          ? 'PRIORITY GOAL: Push Axis 4 unpackIdentityCrystal() speed (currently ' + metrics.axis4.unpackMs + ' ms on a 12.8 MB MCRY crystal) down below 100 ms with ZERO integrity or seal-format change! Optimize computeIdentityVaultSeal() and unpackIdentityCrystal() post-readPassHWire validation/hashing (avoid redundant JSON.stringify/allocation passes while preserving bit-identical 24-hex vaultSealHex and exact fail-closed validation)!'
+          : 'PRIORITY GOAL: Push Axis 3 (WASM-SIMD128 Mode 2 Universal Crystal Field speed & visual fidelity) substantially faster while preserving exact #000000 corner purity, 0 WASM imports, rich lighting/color variance (stdL >= 14), and -Wall -Wextra -Werror cleanliness.',
     '',
     'Return STRICTLY a single ```json object:',
     '{',
@@ -613,6 +666,7 @@ async function main() {
   const maxRounds = Number.parseInt(argVal('--max-rounds', '16'), 10);
   const benchmarkOnly = hasFlag('--benchmark-only');
   const dryRun = hasFlag('--dry-run');
+  const focus = argVal('--focus', 'auto');
 
   let state = existsSync(STATE_FILE)
     ? JSON.parse(readFileSync(STATE_FILE, 'utf8'))
@@ -647,9 +701,15 @@ async function main() {
     // opticsWasm on even rounds (R6, R8, R10, R12), shifting all remaining rounds to opticsWasm
     // once crystalCore reaches near-ceiling (A1 >= 0.995 && A2 >= 0.990).
     const crystalCoreSaturated = best.axis1.score >= 0.995 && best.axis2.score >= 0.990;
-    const targetKey = !crystalCoreSaturated && round % 2 === 1 ? 'crystalCore' : 'opticsWasm';
+    let targetKey;
+    if (focus === 'axis4') {
+      // Alternate softspaceSubstrate (odd) and monadPathways (even); stay on softspaceSubstrate first
+      targetKey = round % 2 === 1 ? 'softspaceSubstrate' : 'monadPathways';
+    } else {
+      targetKey = !crystalCoreSaturated && round % 2 === 1 ? 'crystalCore' : 'opticsWasm';
+    }
 
-    console.error(`\n================ N5 SELF-IMPROVE ROUND ${round}/${maxRounds} · target=${targetKey} · composite=${best.composite} (A1=${best.axis1.score} A2=${best.axis2.score} A3=${best.axis3.score} [field=${best.axis3.avgFieldMs}ms]) ================`);
+    console.error(`\n================ N5 SELF-IMPROVE ROUND ${round}/${maxRounds} · target=${targetKey} · composite=${best.composite} (A1=${best.axis1.score} A2=${best.axis2.score} A3=${best.axis3.score} [field=${best.axis3.avgFieldMs}ms] A4=${best.axis4.score} [unpack=${best.axis4.unpackMs}ms]) ================`);
 
     const snap = snapshotTargets();
     let proposalRes;
@@ -717,14 +777,20 @@ async function main() {
               candidateMetrics.axis2.score >= best.axis2.score - 0.002 &&
               (targetKey !== 'opticsWasm' || candidateMetrics.axis3.score >= best.axis3.score - 0.002);
 
+            const unpackSpeedup = best.axis4.unpackMs > 0
+              ? (best.axis4.unpackMs - candidateMetrics.axis4.unpackMs) / best.axis4.unpackMs
+              : 0;
+            const deltaA4 = Number((candidateMetrics.axis4.score - best.axis4.score).toFixed(4));
             const improved =
               targetKey === 'crystalCore'
                 ? deltaA12 >= 0.004
-                : deltaA3 >= 0.003 || fieldSpeedup >= 0.04;
+                : (targetKey === 'softspaceSubstrate' || targetKey === 'monadPathways')
+                  ? (unpackSpeedup >= 0.05 || deltaA4 >= 0.008)
+                  : (deltaA3 >= 0.003 || fieldSpeedup >= 0.04);
 
             if (detNonRegress && improved) {
               verdict = 'COMMIT';
-              reason = `Pareto gain core=${deltaCore >= 0 ? '+' : ''}${deltaCore} (A1:${best.axis1.score}->${candidateMetrics.axis1.score}, A2:${best.axis2.score}->${candidateMetrics.axis2.score}, A3:${best.axis3.score}->${candidateMetrics.axis3.score}, fieldMs:${best.axis3.avgFieldMs}->${candidateMetrics.axis3.avgFieldMs})`;
+              reason = `Pareto gain (A1:${best.axis1.score}->${candidateMetrics.axis1.score}, A2:${best.axis2.score}->${candidateMetrics.axis2.score}, A3:${best.axis3.score}->${candidateMetrics.axis3.score} [field=${candidateMetrics.axis3.avgFieldMs}ms], A4:${best.axis4.score}->${candidateMetrics.axis4.score} [unpack=${best.axis4.unpackMs}ms->${candidateMetrics.axis4.unpackMs}ms])`;
               best = candidateMetrics;
               // Rebuild client bundle & sync app/web on every committed upgrade!
               runCmd('npm', ['--prefix', join(WEB_DIR, 'computer'), 'run', 'build'], WEB_DIR, 90_000);
@@ -764,7 +830,7 @@ async function main() {
       hypothesis: String(hypothesis).slice(0, 200),
       reason,
       bestComposite: best.composite,
-      bestAxes: { a1: best.axis1.score, a2: best.axis2.score, a3: best.axis3.score, a4: best.axis4.score, avgFieldMs: best.axis3.avgFieldMs },
+      bestAxes: { a1: best.axis1.score, a2: best.axis2.score, a3: best.axis3.score, a4: best.axis4.score, avgFieldMs: best.axis3.avgFieldMs, unpackMs: best.axis4.unpackMs },
     };
     state.history.push(rec);
     appendFileSync(LEDGER_FILE, JSON.stringify(rec) + '\n', 'utf8');

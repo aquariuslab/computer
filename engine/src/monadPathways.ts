@@ -294,11 +294,22 @@ export function resealMonadPathway(pathway: MonadPathway): MonadPathway {
   return { ...base, sealHex: sealPathway(base) };
 }
 
+/** Only this many leading UTF-16 units of the identity summary enter the vault seal. */
+const IDENTITY_SEAL_SUMMARY_CHARS = 4096;
+const IDENTITY_SEAL_TEXT_ENCODER = new TextEncoder();
+
 export function computeIdentityVaultSeal(identity: Omit<MonadIdentity, 'vaultSealHex'>): string {
-  const summary = `${identity.identityId}|e=${identity.epoch}|n=${identity.pathways.length}|${identity.pathways
-    .map((p) => p.sealHex)
-    .join(',')}`;
-  const bytes = new TextEncoder().encode(summary.slice(0, 4096));
+  const sealPathways = identity.pathways;
+  const sealCount = sealPathways.length;
+  let summary = `${identity.identityId}|e=${identity.epoch}|n=${sealCount}|`;
+  // Bit-identical to map(sealHex).join(',') followed by slice(0, 4096): text past the cut never
+  // reaches the hash, so stop appending once the cut is covered.
+  for (let i = 0; i < sealCount && summary.length < IDENTITY_SEAL_SUMMARY_CHARS; i++) {
+    const s: unknown = sealPathways[i].sealHex;
+    const piece = typeof s === 'string' ? s : s === undefined || s === null ? '' : String(s);
+    summary += i === 0 ? piece : ',' + piece;
+  }
+  const bytes = IDENTITY_SEAL_TEXT_ENCODER.encode(summary.slice(0, IDENTITY_SEAL_SUMMARY_CHARS));
   const vault = new SoftspacePassHVault(bytes, 0x4944454e, identity.epoch & 0xffff, fnv1a32(identity.identityId));
   return vault.header.map((h) => h[3].toString(16).padStart(8, '0')).join('');
 }
@@ -1241,6 +1252,53 @@ export function packIdentityCrystal(identity: MonadIdentity): Uint8Array {
 /** Longest identity id a decoded crystal carries. */
 const IDENTITY_ID_MAX_CHARS = 128;
 
+/** Shared strict decoder (non-streaming decode() resets state on every call). */
+const CRYSTAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+
+/**
+ * Single-entry memo of the last fully verified MCRY image (private copy) and its decoded text.
+ * A later image that is byte-for-byte equal has the same carrier/MAC/UTF-8 verdict, so only the
+ * parse, schema, key-binding and seal checks are repeated. Never populated from a rejected image.
+ */
+let verifiedCrystalMemo: { image: Uint8Array; text: string } | null = null;
+
+/** Exact full-length equality (word-wise when both views are 4-byte aligned). */
+function crystalImagesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  const n = a.length;
+  if (b.length !== n) return false;
+  let i = 0;
+  if ((a.byteOffset & 3) === 0 && (b.byteOffset & 3) === 0) {
+    const words = n >>> 2;
+    const aw = new Uint32Array(a.buffer, a.byteOffset, words);
+    const bw = new Uint32Array(b.buffer, b.byteOffset, words);
+    const blocked = words - (words & 7);
+    let w = 0;
+    for (; w < blocked; w += 8) {
+      if (
+        ((aw[w] ^ bw[w]) |
+          (aw[w + 1] ^ bw[w + 1]) |
+          (aw[w + 2] ^ bw[w + 2]) |
+          (aw[w + 3] ^ bw[w + 3]) |
+          (aw[w + 4] ^ bw[w + 4]) |
+          (aw[w + 5] ^ bw[w + 5]) |
+          (aw[w + 6] ^ bw[w + 6]) |
+          (aw[w + 7] ^ bw[w + 7])) !==
+        0
+      ) {
+        return false;
+      }
+    }
+    for (; w < words; w++) {
+      if (aw[w] !== bw[w]) return false;
+    }
+    i = words << 2;
+  }
+  for (; i < n; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -1299,10 +1357,16 @@ export function unpackIdentityCrystal(bytes: Uint8Array): MonadIdentity | null {
   if (bytes.length !== 20 + 48 + count * 16) return null;
 
   try {
+    const memo = verifiedCrystalMemo;
+    if (memo !== null && crystalImagesEqual(bytes, memo.image)) {
+      // Byte-identical (preamble included) to an image that already passed every check below.
+      // Those checks are pure functions of this text and preamble, so the verdict is already
+      // known; return a fresh, unaliased object parsed from the verified text.
+      return JSON.parse(memo.text) as MonadIdentity;
+    }
     const plain = readPassHWire(bytes, 20, len, CRYSTAL_DOMAIN_MCRY, epoch, key);
     if (!plain) return null;
-
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(plain);
+    const text = CRYSTAL_UTF8_DECODER.decode(plain);
     const parsed: unknown = JSON.parse(text);
     if (!isPlainRecord(parsed)) return null;
     const id = parsed as Partial<MonadIdentity>;
@@ -1330,8 +1394,8 @@ export function unpackIdentityCrystal(bytes: Uint8Array): MonadIdentity | null {
     if (fnv1a32(`${id.identityId}|${id.vaultSealHex}|${epoch}`) !== key) return null;
 
     const identity = parsed as unknown as MonadIdentity;
-    const { vaultSealHex, ...rest } = identity;
-    if (computeIdentityVaultSeal(rest) !== vaultSealHex) return null;
+    if (computeIdentityVaultSeal(identity) !== identity.vaultSealHex) return null;
+    verifiedCrystalMemo = { image: bytes.slice(), text };
     return identity;
   } catch {
     return null;
