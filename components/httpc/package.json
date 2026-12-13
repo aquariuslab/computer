@@ -1,5 +1,5 @@
 {
-  "name": "@colony-technology/httpc",
+  "name": "@colonytech/httpc",
   "version": "0.3.0",
   "private": true,
   "type": "module",
@@ -46,10 +46,10 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/colony-technology/httpc.git"
+    "url": "git+https://github.com/colonytech/httpc.git"
   },
-  "homepage": "https://github.com/colony-technology/httpc",
+  "homepage": "https://github.com/colonytech/httpc",
   "bugs": {
-    "url": "https://github.com/colony-technology/httpc/issues"
+    "url": "https://github.com/colonytech/httpc/issues"
   }
 }

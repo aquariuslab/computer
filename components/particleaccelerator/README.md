@@ -6,14 +6,14 @@ Traditional computers erase intermediate state on every step and pause hardware 
 
 ## Connected Protocol Stack
 
-- **particleaccelerator** (public Softspace engine repository: `8`-particle Pass H Metal + CUDA cavities, co-rotating `HTTPC02` daemon, `SSTen-MCT21`, `SSTen-B1`, `SSRes-128`, and `pa` CLI): `https://github.com/colony-technology/particleaccelerator`
-- **denserender** (native Softspace 4K GPU render engine — Apple Metal + Rust `wgpu` Vulkan/Metal/DX12, `859x` 4K speedup): `https://github.com/colony-technology/denserender`
-- **minefield** (shared-state soft-fork consensus node, Dual-Lens ASIC/Cavity junction, `Q64.64` carry ledger, keyless `WOTS-SHA256` + BIP 360 `P2MR`, and BIP v0.4.1): `https://github.com/colony-technology/minefield`
-- **frac** (bare-metal native Linux on Softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging): `https://github.com/colony-technology/frac`
-- **speedrunpapi** (local universal engine for exact native programs, R1CS circuit determinism proofs, and ONNX plan verification in Softspace): `https://github.com/colony-technology/speedrunpapi`
-- **pricklypair** (keyless physical `dice`, `fido`, and `phone` boundary authority over BIP 360 `P2MR`): `https://github.com/colony-technology/pricklypair`
-- **httpc** (uniform `4,096`-byte conjugate state-transfer relay & co-rotating `HTTPC02` air-gap): `https://github.com/colony-technology/httpc`
-- **softspace** (Softspace & Softerspace, IETF `draft-lmtlssss-softspace-02` Submission `173840`, archival `-00` Zenodo DOI `10.5281/zenodo.24782017`): `https://github.com/colony-technology/softspace`
+- **particleaccelerator** (public Softspace engine repository: `8`-particle Pass H Metal + CUDA cavities, co-rotating `HTTPC02` daemon, `SSTen-MCT21`, `SSTen-B1`, `SSRes-128`, and `pa` CLI): `https://github.com/colonytech/particleaccelerator`
+- **denserender** (native Softspace 4K GPU render engine — Apple Metal + Rust `wgpu` Vulkan/Metal/DX12, `859x` 4K speedup): `https://github.com/colonytech/denserender`
+- **minefield** (shared-state soft-fork consensus node, Dual-Lens ASIC/Cavity junction, `Q64.64` carry ledger, keyless `WOTS-SHA256` + BIP 360 `P2MR`, and BIP v0.4.1): `https://github.com/colonytech/minefield`
+- **frac** (bare-metal native Linux on Softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging): `https://github.com/colonytech/frac`
+- **speedrunpapi** (local universal engine for exact native programs, R1CS circuit determinism proofs, and ONNX plan verification in Softspace): `https://github.com/colonytech/speedrunpapi`
+- **pricklypair** (keyless physical `dice`, `fido`, and `phone` boundary authority over BIP 360 `P2MR`): `https://github.com/colonytech/pricklypair`
+- **httpc** (uniform `4,096`-byte conjugate state-transfer relay & co-rotating `HTTPC02` air-gap): `https://github.com/colonytech/httpc`
+- **softspace** (Softspace & Softerspace, IETF `draft-lmtlssss-softspace-02` Submission `173840`, archival `-00` Zenodo DOI `10.5281/zenodo.24782017`): `https://github.com/colonytech/softspace`
 - **aquarius** (`softspace` quotient spine, Paper 2.2.0, `290` Lean 4.35.0 proofs across `22` modules, Theorems `A0–A26`, Concept DOI `10.5281/zenodo.24620018`): `https://github.com/aquariuslab/aquarius`
 
 ## Observed Co-Rotating Native Softspace & Binary Tensor Core Receipts

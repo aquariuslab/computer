@@ -244,10 +244,10 @@ node app/aquarius-computer.mjs --self-test  # verify shell, visualizer, engine b
 
 ## connected protocol stack
 
-- **softspace** (Softspace & Softerspace, IETF `draft-lmtlssss-softspace-03` Submission `173872`, DOI `10.5281/zenodo.24985270`, archival `-00` Zenodo DOI `10.5281/zenodo.24782017`): https://github.com/colony-technology/softspace
-- **httpc** (conjugate state transfer and uniform `4,096`-byte co-rotating air-gap): https://github.com/colony-technology/httpc
-- **pricklypair** (keyless physical boundary authority and mirror policy algebra): https://github.com/colony-technology/pricklypair
-- **minefield** (shared-state cooperative consensus node, Dual-Lens Hilbert junction, and `Q64.64` carry ledger): https://github.com/colony-technology/minefield
-- **denserender** (native Softspace 4K GPU render engine — Apple Metal + Rust `wgpu`, `859x` 4K speedup over Unreal Engine 5 on equal GPUs): https://github.com/colony-technology/denserender
-- **particleaccelerator** (zero-flag native Softspace `SSTen-MCT21` at `532.31 PH/s` on Apple M1, CUDA `SSTen-B1-4B` at `34.13 TH/s @ 1.71 J/TH` on Tesla T4, and `SSRes-128`): https://github.com/colony-technology/particleaccelerator
-- **frac** (bare-metal native Linux on Softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging): https://github.com/colony-technology/frac
+- **softspace** (Softspace & Softerspace, IETF `draft-lmtlssss-softspace-03` Submission `173872`, DOI `10.5281/zenodo.24985270`, archival `-00` Zenodo DOI `10.5281/zenodo.24782017`): https://github.com/colonytech/softspace
+- **httpc** (conjugate state transfer and uniform `4,096`-byte co-rotating air-gap): https://github.com/colonytech/httpc
+- **pricklypair** (keyless physical boundary authority and mirror policy algebra): https://github.com/colonytech/pricklypair
+- **minefield** (shared-state cooperative consensus node, Dual-Lens Hilbert junction, and `Q64.64` carry ledger): https://github.com/colonytech/minefield
+- **denserender** (native Softspace 4K GPU render engine — Apple Metal + Rust `wgpu`, `859x` 4K speedup over Unreal Engine 5 on equal GPUs): https://github.com/colonytech/denserender
+- **particleaccelerator** (zero-flag native Softspace `SSTen-MCT21` at `532.31 PH/s` on Apple M1, CUDA `SSTen-B1-4B` at `34.13 TH/s @ 1.71 J/TH` on Tesla T4, and `SSRes-128`): https://github.com/colonytech/particleaccelerator
+- **frac** (bare-metal native Linux on Softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging): https://github.com/colonytech/frac

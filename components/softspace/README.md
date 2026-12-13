@@ -80,14 +80,14 @@ The specification provides deterministic CBOR (RFC 8949), `COSE_Sign1` (RFC 9052
 - **universal-primitives ABI & combinatorial core (`ipr_softspace_hybrid`):** https://github.com/libdense/ipr_softspace_hybrid — `include/softspace_abi.h`, `src/pure_softspace_core.c`, `docs/softspace_toolchain_optimization_guide.md`, `fmm_flip/` (8/8 verified tensor-rank certificates), `conway99/` (`c99_verify.py`), and `python/ipr_theorems.py` (190/190 Andrews-Curtis certificates).
 - **aquarius core (Paper 2.2.0, 290 Lean 4.35.0 proofs across 22 modules, Theorems A0–A26, Engine 1.4.0):** https://github.com/aquariuslab/aquarius (DOI `10.5281/zenodo.24958314`, Concept DOI `10.5281/zenodo.24620018`)
 - **TAA Exact State Contraction (IETF `draft-lmtlssss-exact-state-contraction-01`):** https://datatracker.ietf.org/doc/draft-lmtlssss-exact-state-contraction/
-- **pricklypair (keyless boundary authority):** https://github.com/colony-technology/pricklypair
-- **httpc (conjugate state transfer, v0.3.0):** https://github.com/colony-technology/httpc
-- **minefield (shared-state soft-fork consensus node, co-rotating `HTTPC02` mode-8, `SSTen-MCT21`/`SSTen-B1`/`SSRes-128`, and BIP v0.4.1, Zenodo DOI `10.5281/zenodo.24793002`):** https://github.com/colony-technology/minefield
-- **denserender (native Softspace 4K GPU render engine on Apple Metal and Rust `wgpu`, `859x` 4K speedup):** https://github.com/colony-technology/denserender
-- **particleaccelerator (unified Pass H Metal/CUDA cavity engine, co-rotating `HTTPC02`, `532.31 PH/s` M1 `SSTen-MCT21` 21-cycle resonance, and `34.13 TH/s @ 1.71 J/TH` Tesla T4 `SSTen-B1-4B`):** https://github.com/colony-technology/particleaccelerator
-- **frac (bare-metal native Linux on Softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging):** https://github.com/colony-technology/frac
-- **jolt (dual-tier CPU+GPU Pass H neural fabric, native 40-layer `DeepSeek-V4.1-Flash` operators, and 40-byte `JoltStateCapsule40` Merlin swarms):** https://github.com/colony-technology/jolt
-- **speedrunpapi (local universal engine for building and verifying exact native programs and R1CS circuits in Softspace):** https://github.com/colony-technology/speedrunpapi
+- **pricklypair (keyless boundary authority):** https://github.com/colonytech/pricklypair
+- **httpc (conjugate state transfer, v0.3.0):** https://github.com/colonytech/httpc
+- **minefield (shared-state soft-fork consensus node, co-rotating `HTTPC02` mode-8, `SSTen-MCT21`/`SSTen-B1`/`SSRes-128`, and BIP v0.4.1, Zenodo DOI `10.5281/zenodo.24793002`):** https://github.com/colonytech/minefield
+- **denserender (native Softspace 4K GPU render engine on Apple Metal and Rust `wgpu`, `859x` 4K speedup):** https://github.com/colonytech/denserender
+- **particleaccelerator (unified Pass H Metal/CUDA cavity engine, co-rotating `HTTPC02`, `532.31 PH/s` M1 `SSTen-MCT21` 21-cycle resonance, and `34.13 TH/s @ 1.71 J/TH` Tesla T4 `SSTen-B1-4B`):** https://github.com/colonytech/particleaccelerator
+- **frac (bare-metal native Linux on Softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging):** https://github.com/colonytech/frac
+- **jolt (dual-tier CPU+GPU Pass H neural fabric, native 40-layer `DeepSeek-V4.1-Flash` operators, and 40-byte `JoltStateCapsule40` Merlin swarms):** https://github.com/colonytech/jolt
+- **speedrunpapi (local universal engine for building and verifying exact native programs and R1CS circuits in Softspace):** https://github.com/colonytech/speedrunpapi
 
 ## Licensing
 

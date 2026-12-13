@@ -31,7 +31,7 @@ Broken  examples/division.circom
 
 ```sh
 npm install -g speedrunpapi      # or: pip install speedrunpapi  (same bundle; still needs Node.js)
-git clone https://github.com/colony-technology/speedrunpapi && cd speedrunpapi
+git clone https://github.com/colonytech/speedrunpapi && cd speedrunpapi
 speedrunpapi scan examples/iszero.circom examples/decoder.circom examples/modsum-safe.circom
 ```
 
@@ -161,7 +161,7 @@ python3 "$(npm root -g)/speedrunpapi/verifiers/determinism/determinism_check.py"
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: colony-technology/speedrunpapi@v0.8.0
+- uses: colonytech/speedrunpapi@v0.8.0
   with:
     file: circuits/main.circom
     include: node_modules/circomlib/circuits
@@ -172,12 +172,12 @@ The Action installs the pinned circom compiler, scans locally, uploads the repor
 
 ## earlier versions
 
-Before 0.7.1, sources were classified by template name and keyword. A circuit with unconstrained outputs could receive `Certified`. Certificates issued before 0.7.1 have been revoked. Scan again with 0.7.1 or later. [Release notes](https://github.com/colony-technology/speedrunpapi/releases).
+Before 0.7.1, sources were classified by template name and keyword. A circuit with unconstrained outputs could receive `Certified`. Certificates issued before 0.7.1 have been revoked. Scan again with 0.7.1 or later. [Release notes](https://github.com/colonytech/speedrunpapi/releases).
 
 
 ## exact embeddings
 
-[`proofs/exact-embeddings/`](proofs/exact-embeddings/) holds the sentence-embedding model `sentence-transformers/all-MiniLM-L6-v2` computed in integer arithmetic. The 2,758 sentences of the STS-B test set give one SHA-256 on seven machines, x86-64 and ARM64 under Linux, macOS and Windows, where the float32 model and onnxruntime each give six. STS-B Spearman is 0.8203 for all three. The only floating-point operation is a product of integer matrices whose partial sums are bounded below 2^53, and the bound is checked for every weight matrix. [The notebook](https://colab.research.google.com/github/colony-technology/speedrunpapi/blob/main/proofs/exact-embeddings/exact_embeddings.ipynb) runs it in Colab with NumPy alone.
+[`proofs/exact-embeddings/`](proofs/exact-embeddings/) holds the sentence-embedding model `sentence-transformers/all-MiniLM-L6-v2` computed in integer arithmetic. The 2,758 sentences of the STS-B test set give one SHA-256 on seven machines, x86-64 and ARM64 under Linux, macOS and Windows, where the float32 model and onnxruntime each give six. STS-B Spearman is 0.8203 for all three. The only floating-point operation is a product of integer matrices whose partial sums are bounded below 2^53, and the bound is checked for every weight matrix. [The notebook](https://colab.research.google.com/github/colonytech/speedrunpapi/blob/main/proofs/exact-embeddings/exact_embeddings.ipynb) runs it in Colab with NumPy alone.
 
 ## exact language model
 
@@ -285,16 +285,16 @@ Every netlist has an independent checker; the division and square-root recurrenc
 
 For direct contract work, write lmtlssss@colony.technology.
 
-[Terms](https://colony.technology/terms) · [Releases](https://github.com/colony-technology/speedrunpapi/releases)
+[Terms](https://colony.technology/terms) · [Releases](https://github.com/colonytech/speedrunpapi/releases)
 Questions: lmtlssss@colony.technology
 
 ## Connected Softspace Stack
 
-- **softspace** (boundary-locked and nested reversible state spaces, IETF `draft-lmtlssss-softspace-02` Softspace & Softerspace, Submission `173840`): `https://github.com/colony-technology/softspace`
-- **frac** (bare-metal native Linux on Softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging): `https://github.com/colony-technology/frac`
-- **httpc** (uniform `4,096`-byte conjugate state transfer & co-rotating `HTTPC02`): `https://github.com/colony-technology/httpc`
-- **pricklypair** (keyless physical boundary authority & BIP 360 `P2MR` policy algebra): `https://github.com/colony-technology/pricklypair`
-- **denserender** (native Softspace 4K GPU render engine — Apple Metal + Rust `wgpu`, `859x` 4K speedup): `https://github.com/colony-technology/denserender`
-- **particleaccelerator** (native Softspace GPU cavity engines: `532.31 PH/s` Apple M1 `SSTen-MCT21` 21-cycle resonance, `34.13 TH/s @ 1.71 J/TH` Tesla T4 `SSTen-B1-4B`): `https://github.com/colony-technology/particleaccelerator`
-- **minefield** (shared-state cooperative consensus node, Dual-Lens Hilbert junction, and `Q64.64` settlement): `https://github.com/colony-technology/minefield`
+- **softspace** (boundary-locked and nested reversible state spaces, IETF `draft-lmtlssss-softspace-02` Softspace & Softerspace, Submission `173840`): `https://github.com/colonytech/softspace`
+- **frac** (bare-metal native Linux on Softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging): `https://github.com/colonytech/frac`
+- **httpc** (uniform `4,096`-byte conjugate state transfer & co-rotating `HTTPC02`): `https://github.com/colonytech/httpc`
+- **pricklypair** (keyless physical boundary authority & BIP 360 `P2MR` policy algebra): `https://github.com/colonytech/pricklypair`
+- **denserender** (native Softspace 4K GPU render engine — Apple Metal + Rust `wgpu`, `859x` 4K speedup): `https://github.com/colonytech/denserender`
+- **particleaccelerator** (native Softspace GPU cavity engines: `532.31 PH/s` Apple M1 `SSTen-MCT21` 21-cycle resonance, `34.13 TH/s @ 1.71 J/TH` Tesla T4 `SSTen-B1-4B`): `https://github.com/colonytech/particleaccelerator`
+- **minefield** (shared-state cooperative consensus node, Dual-Lens Hilbert junction, and `Q64.64` settlement): `https://github.com/colonytech/minefield`
 - **aquarius** (Paper 2.2.0, `290` Lean 4.35.0 proofs across `22` modules, Theorems `A0–A26` at `aquariuslab.org`): `https://github.com/aquariuslab/aquarius`
