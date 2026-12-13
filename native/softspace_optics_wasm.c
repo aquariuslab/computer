@@ -2457,6 +2457,7 @@ typedef struct {
 
 static struct {
     V3 sun_dir, cl_col;
+    V3 sh_dc, sh_x, sh_y, sh_z; /* 26-pt strength-7 complementary octahedral cubature (mu_7) ambient irradiance */
     float max_y, top_y, ter_ceil;
     float freq, ridge, amp2, ox, oz, cov, ch, wind;
     float bx0, by0, bz0, bx1, by1, bz1, slack, far_thr;
@@ -2534,6 +2535,60 @@ static void ss_cf_prepare(void) {
     g_cf.top_y = top_y;
     g_cf.slack = 0.75f * sm_max;
     g_cf.far_thr = 0.5f + g_cf.slack;
+
+    /* Exact 26-point strength-7 complementary octahedral cubature (mu_7 = 9/35 mu_C + 2/7 mu_O + 16/35 mu_CO)
+     * integrating sky + sun Mie + ground bounce radiance once per frame into degree-1 SH irradiance. */
+    {
+        const V3 zenith = v3(g_harmonics[4], g_harmonics[5], g_harmonics[6]);
+        const V3 gnd_a = v3(g_harmonics[20], g_harmonics[21], g_harmonics[22]);
+        const V3 gnd_b = v3(g_harmonics[23], g_harmonics[24], g_harmonics[25]);
+        const V3 gnd_bounce = v3_mul(v3_mix(gnd_a, gnd_b, 0.5f), 0.34f);
+        const int sky_on = g_harmonics[0] >= 0.5f ? 1 : 0;
+        const float w_oct = 2.0f / (7.0f * 6.0f);
+        const float w_cub = 9.0f / (35.0f * 8.0f);
+        const float w_co  = 16.0f / (35.0f * 12.0f);
+        const float inv_s2 = 0.70710678f;
+        const float inv_s3 = 0.57735027f;
+
+        V3 dc = v3(0.0f, 0.0f, 0.0f);
+        V3 sx = v3(0.0f, 0.0f, 0.0f);
+        V3 sy = v3(0.0f, 0.0f, 0.0f);
+        V3 sz = v3(0.0f, 0.0f, 0.0f);
+
+        for (int ix = -1; ix <= 1; ++ix) {
+            for (int iy = -1; iy <= 1; ++iy) {
+                for (int iz = -1; iz <= 1; ++iz) {
+                    const int nz = (ix != 0) + (iy != 0) + (iz != 0);
+                    if (nz == 0) continue;
+                    const float sc_n = (nz == 1) ? 1.0f : ((nz == 2) ? inv_s2 : inv_s3);
+                    const float w = (nz == 1) ? w_oct : ((nz == 2) ? w_co : w_cub);
+                    const V3 d = v3((float)ix * sc_n, (float)iy * sc_n, (float)iz * sc_n);
+                    V3 rad;
+                    if (d.y >= 0.0f) {
+                        if (sky_on) {
+                            const float grad = ss_sqrt(d.y);
+                            rad = v3_mix(horizon, zenith, grad);
+                            const float mu = ss_fmax(0.0f, v3_dot(d, g_cf.sun_dir));
+                            const float m2 = mu * mu;
+                            rad = v3_add(rad, v3_mul(sun_col, m2 * m2 * 0.22f));
+                        } else {
+                            rad = v3(0.04f, 0.05f, 0.06f);
+                        }
+                    } else {
+                        rad = v3_mix(gnd_bounce, v3(0.08f, 0.10f, 0.09f), 0.35f);
+                    }
+                    dc = v3_add(dc, v3_mul(rad, w));
+                    sx = v3_add(sx, v3_mul(rad, w * d.x * 1.5f));
+                    sy = v3_add(sy, v3_mul(rad, w * d.y * 1.5f));
+                    sz = v3_add(sz, v3_mul(rad, w * d.z * 1.5f));
+                }
+            }
+        }
+        g_cf.sh_dc = v3_mul(dc, 0.52f);
+        g_cf.sh_x  = v3_mul(sx, 0.42f);
+        g_cf.sh_y  = v3_mul(sy, 0.48f);
+        g_cf.sh_z  = v3_mul(sz, 0.42f);
+    }
 }
 
 /* Conservative distance to the box enclosing every active primitive */
@@ -2692,8 +2747,6 @@ static V3 ss_shade_crystal_field_ray(V3 eye, V3 ray) {
     const float time_s = g_uniforms[SS_U_TIME];
     const V3 sun_dir = g_cf.sun_dir;
     const V3 sun_col = v3(g_harmonics[10], g_harmonics[11], g_harmonics[12]);
-    const V3 sky_hor = v3(g_harmonics[7], g_harmonics[8], g_harmonics[9]);
-    const V3 sky_zen = v3(g_harmonics[4], g_harmonics[5], g_harmonics[6]);
     const float fog_k = g_harmonics[13];
     const int has_water = g_harmonics[32] > 0.5f ? 1 : 0;
     const float water_y = g_harmonics[33];
@@ -2858,8 +2911,11 @@ static V3 ss_shade_crystal_field_ray(V3 eye, V3 ray) {
             }
         }
 
-        float hemi = 0.5f + 0.5f * n.y;
-        V3 amb = v3_mix(v3(0.08f, 0.10f, 0.09f), v3_mix(sky_hor, sky_zen, 0.5f), hemi * 0.48f);
+        V3 amb = v3(
+            ss_fmax(0.02f, g_cf.sh_dc.x + g_cf.sh_x.x * n.x + g_cf.sh_y.x * n.y + g_cf.sh_z.x * n.z),
+            ss_fmax(0.02f, g_cf.sh_dc.y + g_cf.sh_x.y * n.x + g_cf.sh_y.y * n.y + g_cf.sh_z.y * n.z),
+            ss_fmax(0.02f, g_cf.sh_dc.z + g_cf.sh_x.z * n.x + g_cf.sh_y.z * n.y + g_cf.sh_z.z * n.z)
+        );
 
         V3 alb;
         if (hit_kind == 1) {

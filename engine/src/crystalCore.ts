@@ -918,6 +918,10 @@ export function crystallizeQuery(
     field = compileCrystalFieldProgram(identity, query);
     replyText = field.summary;
   } else if (zipper.projection === 'correspondence') {
+    if (/\b(m15|geometria|symplectic|cubature|reflexive|tetrahedral|w\(3,?2\)|homology)\b/i.test(query)) {
+      const rx = projectReflexiveState(identity, index);
+      replyText = `Reflexive State (xi, nu, z, cert): ${rx.xi.carrier} [${rx.xi.dataCube} data Q_3 + ${rx.xi.workspace} workspace, ${rx.xi.edges} edges, ${rx.xi.faces} faces, H_1=Z^${rx.xi.h1Cycles}, cubeExact=${rx.xi.cubeExact}] · D_T=${rx.nu.tetrahedralDimension.toFixed(6)} (balance=${(rx.nu.equalBranchBalance * 100).toFixed(1)}%) · z=(epoch ${rx.z.epoch}, ${rx.z.execVerified}/${rx.z.operators} silicon-verified ops, ${rx.z.domains} domains) · mu_7 ${rx.cert.cubatureNodes}-pt cubature · seal ${rx.cert.vaultSealHex.slice(0, 12)}.`;
+    } else {
     const top = ranked.slice(0, 3);
     if (top.length > 0) {
       replyText = top
@@ -928,6 +932,7 @@ export function crystallizeQuery(
         .join('\n');
     } else {
       replyText = `Sovereign Crystal holds ${index.nodes.length} operators (${index.execVerifiedCount} silicon-verified) across ${index.byDomain.size} domains and ${index.twinEdges} H_32 twinning planes.`;
+    }
     }
   }
 
@@ -942,5 +947,237 @@ export function crystallizeQuery(
     replyText,
     elapsedMs,
     remoteModelCalls: 0,
+  };
+}
+
+
+// ── Canonical Geometria Primitives (M15 W(3,2) Symplectic Carrier, Tetrahedral Measure & Reflexive State) ─
+
+export interface M15SymplecticCarrier {
+  /** 15 nonzero vectors of GF(4)^2 \ {0}, encoded as (x, y) in {0,1,2,3}^2 */
+  addresses: Array<[number, number]>;
+  /** 8 data vertices forming the exact induced 3D cube Q_3 (l(v) = tr_4(x) == 1) */
+  dataCubeIndices: number[];
+  /** 7 workspace cells (ker l \ {0}), with polar point h at index 0 */
+  workspaceIndices: number[];
+  polarPointIndex: number;
+  /** 45 symplectically orthogonal unordered pairs under B_{a^2}(v,w) = tr_4(a * det(v,w)) == 0 */
+  orthogonalEdgeCount: number;
+  /** 15 isotropic triples {v, w, v+w} forming the M15 cellular complex */
+  isotropicTripleCount: number;
+  /** Exact first integral homology rank b_1(K) = 16 (Geometria Persistentiae Thm 9.1) */
+  cycleRankH1: number;
+  /** Exact induced cube degree check (every data vertex has degree 3 inside D) */
+  cubeExact: boolean;
+}
+
+export interface TetrahedralMeasureState {
+  /** Exact tetrahedral complementary fiber dimension D_T = 1 + log_3(2) ~= 1.630929754 */
+  tetrahedralDimension: number;
+  /** Tetrahedral relational chord sqrt(8/3) ~= 1.632993162 (distinct from D_T) */
+  tetrahedralChord: number;
+  /** Minimum hierarchical address energy log(3) attained uniquely by uniform equal-branch mass */
+  minHierarchicalEnergy: number;
+  /** Observed hierarchical energy H_{c_T}(nu) across the crystal's binary Hilbert prefix tree */
+  observedEnergy: number;
+  /** Normalized balance ratio minEnergy / observedEnergy in (0, 1] (1.0 == exact equal-branch equilibrium) */
+  equalBranchBalance: number;
+  /** Measured depth of the binary Hilbert prefix evaluation */
+  prefixDepth: number;
+}
+
+export interface ReflexiveCrystalDescriptor {
+  /** Carrier geometry xi (M15 W(3,2) 8+7 symplectic complex) */
+  xi: { carrier: 'M15-W(3,2)'; dataCube: number; workspace: number; edges: number; faces: number; h1Cycles: number; cubeExact: boolean };
+  /** Distribution measure nu (tetrahedral equal-branch equilibrium on Hilbert addresses) */
+  nu: TetrahedralMeasureState;
+  /** Active executable state z */
+  z: { epoch: number; operators: number; execVerified: number; domains: number; twinningEdges: number };
+  /** Certificate cert */
+  cert: { vaultSealHex: string; cubatureStrength: 7; cubatureNodes: 26 };
+}
+
+// GF(4) = F_2[a] / (a^2 + a + 1), codes: 0=0, 1=1, 2=a, 3=a^2
+const GF4_MUL: readonly (readonly number[])[] = [
+  [0, 0, 0, 0],
+  [0, 1, 2, 3],
+  [0, 2, 3, 1],
+  [0, 3, 1, 2],
+];
+const GF4_TR: readonly number[] = [0, 0, 1, 1]; // tr_4(x) = x + x^2
+
+/**
+ * Constructs greebledMind's canonical M15 symplectic generalized quadrangle W(3,2)
+ * (`Geometria Operativa` Theorem 6.1 & `Geometria Persistentiae` Theorem 9.1):
+ * 15 nonzero points of GF(4)^2, 45 orthogonal edges, 15 isotropic triples,
+ * H_1 = Z^16, and exact 8-data-cube Q_3 + 7-workspace decomposition.
+ */
+export function buildM15SymplecticCarrier(): M15SymplecticCarrier {
+  const addresses: Array<[number, number]> = [];
+  for (let x = 0; x < 4; x++) {
+    for (let y = 0; y < 4; y++) {
+      if (x === 0 && y === 0) continue;
+      addresses.push([x, y]);
+    }
+  }
+  // B_{a^2}(v, w) = tr_4(a * (v0*w1 ^ v1*w0))
+  const symp = (i: number, j: number): number => {
+    const [v0, v1] = addresses[i];
+    const [w0, w1] = addresses[j];
+    const det = GF4_MUL[v0][w1] ^ GF4_MUL[v1][w0];
+    return GF4_TR[GF4_MUL[2][det]];
+  };
+
+  let orthogonalEdgeCount = 0;
+  const adj: number[][] = Array.from({ length: 15 }, () => []);
+  for (let i = 0; i < 15; i++) {
+    for (let j = i + 1; j < 15; j++) {
+      if (symp(i, j) === 0) {
+        orthogonalEdgeCount++;
+        adj[i].push(j);
+        adj[j].push(i);
+      }
+    }
+  }
+
+  // Count distinct isotropic triples {v, w, v^w}
+  const tripleSet = new Set<string>();
+  for (let i = 0; i < 15; i++) {
+    for (const j of adj[i]) {
+      if (j <= i) continue;
+      const sx = addresses[i][0] ^ addresses[j][0];
+      const sy = addresses[i][1] ^ addresses[j][1];
+      const k = addresses.findIndex((a) => a[0] === sx && a[1] === sy);
+      if (k >= 0 && k !== i && k !== j) {
+        const key = [i, j, k].sort((a, b) => a - b).join(',');
+        tripleSet.add(key);
+      }
+    }
+  }
+
+  // Functional l(x, y) = tr_4(x): D = {l=1} (8 vertices -> Q_3), W = ker l \ {0} (7 vertices)
+  const dataCubeIndices: number[] = [];
+  const workspaceIndices: number[] = [];
+  for (let i = 0; i < 15; i++) {
+    if (GF4_TR[addresses[i][0]] === 1) dataCubeIndices.push(i);
+    else workspaceIndices.push(i);
+  }
+  const dataSet = new Set(dataCubeIndices);
+  const cubeExact =
+    dataCubeIndices.length === 8 &&
+    workspaceIndices.length === 7 &&
+    dataCubeIndices.every((u) => adj[u].filter((v) => dataSet.has(v)).length === 3);
+
+  // Unique polar point h in W orthogonal to all of W (l(v) = B(h, v))
+  const polarPointIndex =
+    workspaceIndices.find((h) => workspaceIndices.every((w) => w === h || symp(h, w) === 0)) ?? workspaceIndices[0];
+
+  // Euler characteristic chi = 15 - 45 + 15 = -15 -> connected bouquet of 16 circles (b_1 = 16)
+  const cycleRankH1 = orthogonalEdgeCount - (addresses.length - 1) - tripleSet.size;
+
+  return {
+    addresses,
+    dataCubeIndices,
+    workspaceIndices,
+    polarPointIndex,
+    orthogonalEdgeCount,
+    isotropicTripleCount: tripleSet.size,
+    cycleRankH1,
+    cubeExact,
+  };
+}
+
+let cachedM15Carrier: M15SymplecticCarrier | null = null;
+function getM15Carrier(): M15SymplecticCarrier {
+  if (!cachedM15Carrier) cachedM15Carrier = buildM15SymplecticCarrier();
+  return cachedM15Carrier;
+}
+
+/**
+ * Evaluates greebledMind's Tetrahedral Equal-Branch Hierarchical Energy
+ * (`Geometria Mensurae` Theorem 5.1 & `Geometria Reflexiva` Theorem 22.1)
+ * over the crystal's live 32-bit Hilbert operator address tree.
+ */
+export function evaluateTetrahedralMeasure(index: CrystalGraphIndex, prefixDepth = 5): TetrahedralMeasureState {
+  const ln3 = Math.log(3);
+  const tetrahedralDimension = Number((1 + Math.log(2) / ln3).toFixed(9));
+  const tetrahedralChord = Number(Math.sqrt(8 / 3).toFixed(9));
+  const depth = Math.max(2, Math.min(8, prefixDepth));
+  const minFiniteEnergy = ln3 * (1 - Math.pow(2, -depth));
+
+  const n = index.nodes.length;
+  if (n === 0) {
+    return {
+      tetrahedralDimension,
+      tetrahedralChord,
+      minHierarchicalEnergy: Number(ln3.toFixed(6)),
+      observedEnergy: Number(ln3.toFixed(6)),
+      equalBranchBalance: 1,
+      prefixDepth: depth,
+    };
+  }
+
+  let sumSq = 0;
+  for (let d = 1; d <= depth; d++) {
+    const buckets = new Uint32Array(1 << d);
+    const shift = 32 - d;
+    for (let i = 0; i < n; i++) {
+      const prefix = (index.nodes[i].hilbertKey >>> shift) & ((1 << d) - 1);
+      buckets[prefix]++;
+    }
+    for (let b = 0; b < buckets.length; b++) {
+      if (buckets[b] > 0) {
+        const pw = buckets[b] / n;
+        sumSq += pw * pw;
+      }
+    }
+  }
+  const observedFinite = ln3 * sumSq;
+  const equalBranchBalance = Number(Math.min(1, minFiniteEnergy / Math.max(minFiniteEnergy, observedFinite)).toFixed(4));
+  return {
+    tetrahedralDimension,
+    tetrahedralChord,
+    minHierarchicalEnergy: Number(ln3.toFixed(6)),
+    observedEnergy: Number((observedFinite / (1 - Math.pow(2, -depth))).toFixed(6)),
+    equalBranchBalance,
+    prefixDepth: depth,
+  };
+}
+
+/**
+ * Projects the complete reflexive crystal state `(xi, nu, z, cert)` (`Geometria Reflexiva` §24)
+ * uniting the M15 symplectic carrier, tetrahedral Hilbert balance measure, executable operator
+ * lattice, and Pass-H seal certificate.
+ */
+export function projectReflexiveState(
+  identity: MonadIdentity,
+  precomputedIndex?: CrystalGraphIndex
+): ReflexiveCrystalDescriptor {
+  const index = precomputedIndex ?? buildCrystalGraphIndex(identity);
+  const m15 = getM15Carrier();
+  const nu = evaluateTetrahedralMeasure(index, 5);
+  return {
+    xi: {
+      carrier: 'M15-W(3,2)',
+      dataCube: m15.dataCubeIndices.length,
+      workspace: m15.workspaceIndices.length,
+      edges: m15.orthogonalEdgeCount,
+      faces: m15.isotropicTripleCount,
+      h1Cycles: m15.cycleRankH1,
+      cubeExact: m15.cubeExact,
+    },
+    nu,
+    z: {
+      epoch: identity.epoch,
+      operators: index.nodes.length,
+      execVerified: index.execVerifiedCount,
+      domains: index.byDomain.size,
+      twinningEdges: index.twinEdges,
+    },
+    cert: {
+      vaultSealHex: identity.vaultSealHex,
+      cubatureStrength: 7,
+      cubatureNodes: 26,
+    },
   };
 }
