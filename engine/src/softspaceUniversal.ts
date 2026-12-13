@@ -234,6 +234,137 @@ class SipHash24 {
     this.absorb(p[2] >>> 0, p[3] >>> 0);
   }
 
+  /**
+   * Streams `count` Pass-H carriers (4 little-endian words each, starting at `words[start]`) through
+   * the hash in one pass: every carrier is checked (prefix planes, trit 0, 11-bit parity, ARX MAC
+   * under page key `k`), absorbed as two 64-bit words, and has its 7 payload bytes written to `out`
+   * (the last carrier writes `out.length - 7 * (count - 1)` bytes).
+   *
+   * The whole pass runs on 32-bit integers held in locals: 64-bit additions carry through
+   * `((x & y) | ((x | y) & ~sum)) >>> 31`, rotations are half-word shifts. The loop has a fixed
+   * trip count and its only branches test the carrier index, so the work depends on `count` alone.
+   * Returns the OR of every carrier defect word (0 iff all carriers hold). The absorbed sequence
+   * and the resulting state are bit-identical to calling `particle()` on each carrier in order.
+   */
+  absorbCarriers(words: Uint32Array, start: number, count: number, k: number, out: Uint8Array): number {
+    let al = this.al | 0, ah = this.ah | 0, bl = this.bl | 0, bh = this.bh | 0;
+    let cl = this.cl | 0, ch = this.ch | 0, dl = this.dl | 0, dh = this.dh | 0;
+    const macKeyA = (k + 0x9e3779b9) | 0;
+    const tail = out.length - 7 * (count - 1);
+    const fullCarriers = tail === 7 ? count : count - 1;
+    let defect = 0;
+    let wi = start | 0;
+    let oi = 0;
+    let idxMulA = 0; // Math.imul(i, 2654435761), carried by addition
+    let idxMulB = 0; // Math.imul(i, 2246822519), carried by addition
+    let lo = 0;
+    let hi = 0;
+    for (let i = 0; i < count; i++) {
+      const p0 = words[wi] | 0;
+      const p1 = words[wi + 1] | 0;
+      const p2 = words[wi + 2] | 0;
+      const p3 = words[wi + 3] | 0;
+      wi = (wi + 4) | 0;
+
+      // Carrier defect (trit 0): prefix planes | trit | parity | ARX MAC, no short-circuit.
+      const a = p0 & MANTISSA;
+      const b = p1 & MANTISSA;
+      const c = p2 & MANTISSA;
+      const rawLo = a | (b << 23);
+      const rawHi = (b >>> 9) | ((c & 1023) << 14);
+      let ma = a ^ macKeyA;
+      let mb = b ^ ((idxMulA + 0x85ebca6b) | 0);
+      let mc = c ^ ((Math.imul(k ^ i, 2246822519) + 0xc2b2ae35) | 0);
+      let x = 0;
+      ma = (ma + mb) | 0; x = mc ^ ma; mc = (x >>> 13) | (x << 19);
+      mb = (mb + mc) | 0; x = ma ^ mb; ma = (x >>> 7) | (x << 25);
+      mc = (mc + ma) | 0; x = mb ^ mc; mb = (x >>> 17) | (x << 15);
+      ma = (ma + mb) | 0; x = mc ^ ma; mc = (x >>> 11) | (x << 21);
+      defect |=
+        ((p0 & ~MANTISSA) ^ PREFIX) |
+        ((p1 & ~MANTISSA) ^ PREFIX) |
+        ((p2 & ~MANTISSA) ^ PREFIX) |
+        ((c >>> 10) & 3) |
+        ((c >>> 12) ^ ((rawLo ^ rawHi) & 0x7ff)) |
+        (p3 ^ Math.imul(ma ^ mb ^ mc, 0x27d4eb2f));
+
+      // Two 64-bit absorptions: (p0, p1) then (p2, p3); two SipRounds each.
+      for (let half = 0; half < 2; half++) {
+        const mlo = half === 0 ? p0 : p2;
+        const mhi = half === 0 ? p1 : p3;
+        dl ^= mlo;
+        dh ^= mhi;
+        for (let r = 0; r < 2; r++) {
+          let t = 0;
+          // a += b
+          t = (al + bl) | 0;
+          ah = (ah + bh + ((((al & bl) | ((al | bl) & ~t)) >>> 31))) | 0;
+          al = t;
+          // b = rotl(b, 13) ^ a
+          t = (bl << 13) | (bh >>> 19);
+          bh = ((bh << 13) | (bl >>> 19)) ^ ah;
+          bl = t ^ al;
+          // a = rotl(a, 32)
+          t = al; al = ah; ah = t;
+          // c += d
+          t = (cl + dl) | 0;
+          ch = (ch + dh + ((((cl & dl) | ((cl | dl) & ~t)) >>> 31))) | 0;
+          cl = t;
+          // d = rotl(d, 16) ^ c
+          t = (dl << 16) | (dh >>> 16);
+          dh = ((dh << 16) | (dl >>> 16)) ^ ch;
+          dl = t ^ cl;
+          // a += d
+          t = (al + dl) | 0;
+          ah = (ah + dh + ((((al & dl) | ((al | dl) & ~t)) >>> 31))) | 0;
+          al = t;
+          // d = rotl(d, 21) ^ a
+          t = (dl << 21) | (dh >>> 11);
+          dh = ((dh << 21) | (dl >>> 11)) ^ ah;
+          dl = t ^ al;
+          // c += b
+          t = (cl + bl) | 0;
+          ch = (ch + bh + ((((cl & bl) | ((cl | bl) & ~t)) >>> 31))) | 0;
+          cl = t;
+          // b = rotl(b, 17) ^ c
+          t = (bl << 17) | (bh >>> 15);
+          bh = ((bh << 17) | (bl >>> 15)) ^ ch;
+          bl = t ^ cl;
+          // c = rotl(c, 32)
+          t = cl; cl = ch; ch = t;
+        }
+        al ^= mlo;
+        ah ^= mhi;
+      }
+
+      // Exact 7-byte payload of this carrier (index whitening removed).
+      lo = rawLo ^ ((idxMulA + 0x9e3779b9) | 0);
+      hi = (rawHi ^ ((idxMulB + 0x85ebca6b) | 0)) & 0xffffff;
+      idxMulA = (idxMulA + 0x9e3779b1) | 0;
+      idxMulB = (idxMulB + 0x85ebca77) | 0;
+      if (i < fullCarriers) {
+        out[oi] = lo;
+        out[oi + 1] = lo >>> 8;
+        out[oi + 2] = lo >>> 16;
+        out[oi + 3] = lo >>> 24;
+        out[oi + 4] = hi;
+        out[oi + 5] = hi >>> 8;
+        out[oi + 6] = hi >>> 16;
+        oi = (oi + 7) | 0;
+      }
+    }
+    if (fullCarriers !== count) {
+      // Final short carrier: `tail` bytes (1 .. 6) of the last 56-bit word, low byte first.
+      for (let j = 0; j < tail; j++) {
+        out[oi + j] = j < 4 ? lo >>> (8 * j) : hi >>> (8 * (j - 4));
+      }
+    }
+    this.al = al >>> 0; this.ah = ah >>> 0; this.bl = bl >>> 0; this.bh = bh >>> 0;
+    this.cl = cl >>> 0; this.ch = ch >>> 0; this.dl = dl >>> 0; this.dh = dh >>> 0;
+    this.bytes += 16 * count;
+    return defect | 0;
+  }
+
   finish(): bigint {
     // length word: (bytes << 56) mod 2^64
     this.absorb(0, ((this.bytes & 0xff) << 24) >>> 0);
@@ -248,6 +379,29 @@ class SipHash24 {
 function pageKey(key: number, domain: number, epoch: number): number {
   return arxMac32(domain >>> 0, epoch >>> 0, 0x5641554c, 0, key >>> 0);
 }
+
+/**
+ * The three trit-2 macrostate header carriers of a Pass-H image: payload length, domain, epoch and
+ * the 64-bit SipHash-2-4 tag, sealed under the header page key (one definition for the vault and
+ * for the streaming wire reader).
+ */
+function passHMacrostateHeader(
+  nbytes: number,
+  domain: number,
+  epoch: number,
+  key: number,
+  tag: bigint
+): Particle16Words[] {
+  const k = (pageKey(key, domain, epoch) ^ 0x438461c5) >>> 0;
+  return [
+    packParticle56(BigInt(nbytes >>> 0) | (BigInt(domain & 0xffffff) << 32n), 2, 0, k),
+    packParticle56(BigInt(domain >>> 24) | (BigInt(epoch >>> 0) << 8n) | ((tag & 0xffffn) << 40n), 2, 1, k),
+    packParticle56((tag >> 16n) | (1n << 48n), 2, 2, k),
+  ];
+}
+
+/** A Uint32Array view decodes the little-endian wire directly only on a little-endian host. */
+const HOST_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
 
 function load7(buf: Uint8Array, off: number, len: number): bigint {
   let x = 0n;
@@ -317,12 +471,7 @@ export class SoftspacePassHVault {
   }
 
   private makeHeader(epoch: number, tag: bigint): Particle16Words[] {
-    const k = (pageKey(this.key, this.domain, epoch) ^ 0x438461c5) >>> 0;
-    return [
-      packParticle56(BigInt(this.nbytes >>> 0) | (BigInt(this.domain & 0xffffff) << 32n), 2, 0, k),
-      packParticle56(BigInt(this.domain >>> 24) | (BigInt(epoch >>> 0) << 8n) | ((tag & 0xffffn) << 40n), 2, 1, k),
-      packParticle56((tag >> 16n) | (1n << 48n), 2, 2, k),
-    ];
+    return passHMacrostateHeader(this.nbytes, this.domain, epoch, this.key, tag);
   }
 
   private materialize(epoch: number, data: Uint8Array, out: Particle16Words[], asDelta: boolean): Particle16Words[] {
@@ -440,6 +589,13 @@ export class SoftspacePassHVault {
  * exact total length: a truncated or oversized image never reaches the authenticator), then every
  * carrier and the SipHash-2-4 macrostate header are verified fail-closed. Returns the exact
  * payload bytes, or null.
+ *
+ * The carriers are streamed once as 4-byte-aligned `Uint32Array` words (a zero-copy view when the
+ * image is aligned on a little-endian host, one aligned little-endian copy otherwise). Each
+ * carrier is read once and that single read feeds the defect accumulator, the hash and the payload
+ * bytes, so the verdict and the returned bytes always describe the same words. The verdict keeps
+ * the vault's redundant decision (header comparison in both operand orders, joined with the
+ * carrier verdict); on any defect the scratch payload is zeroed and null is returned.
  */
 export function readPassHWire(
   bytes: Uint8Array,
@@ -454,20 +610,47 @@ export function readPassHWire(
   if (nbytes < 1 || nbytes > PASS_H_MAX_PAYLOAD_BYTES) return null;
   const count = Math.ceil(nbytes / 7);
   if (bytes.length !== offset + 48 + count * 16) return null;
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let off = offset;
-  const header: Particle16Words[] = new Array(3);
-  for (let h = 0; h < 3; h++) {
-    header[h] = [dv.getUint32(off, true), dv.getUint32(off + 4, true), dv.getUint32(off + 8, true), dv.getUint32(off + 12, true)];
-    off += 16;
+  const dom = domain >>> 0;
+  const ep = epoch >>> 0;
+  const k32 = key >>> 0;
+
+  const wordCount = 12 + count * 4;
+  const absOffset = bytes.byteOffset + offset;
+  let words: Uint32Array;
+  if (HOST_LITTLE_ENDIAN && (absOffset & 3) === 0) {
+    words = new Uint32Array(bytes.buffer, absOffset, wordCount);
+  } else {
+    words = new Uint32Array(wordCount);
+    if (HOST_LITTLE_ENDIAN) {
+      new Uint8Array(words.buffer).set(bytes.subarray(offset, offset + wordCount * 4));
+    } else {
+      const dv = new DataView(bytes.buffer, absOffset, wordCount * 4);
+      for (let w = 0; w < wordCount; w++) words[w] = dv.getUint32(w * 4, true);
+    }
   }
-  const particles: Particle16Words[] = new Array(count);
-  for (let i = 0; i < count; i++) {
-    particles[i] = [dv.getUint32(off, true), dv.getUint32(off + 4, true), dv.getUint32(off + 8, true), dv.getUint32(off + 12, true)];
-    off += 16;
+  const header: Particle16Words[] = [
+    [words[0], words[1], words[2], words[3]],
+    [words[4], words[5], words[6], words[7]],
+    [words[8], words[9], words[10], words[11]],
+  ];
+
+  const h = new SipHash24(k32);
+  h.word(BigInt(dom) | (BigInt(ep) << 32n));
+  h.word(BigInt(nbytes));
+  const out = new Uint8Array(nbytes);
+  // Every carrier is checked, absorbed and unpacked; the defect accumulator has no early exit.
+  const defect = h.absorbCarriers(words, 12, count, pageKey(k32, dom, ep), out);
+  const exp = passHMacrostateHeader(nbytes, dom, ep, k32, h.finish());
+  const carriersOk = isZero32(defect);
+  const headerOk = eqHeader(header, exp) ? 1 : 0;
+  // Redundant decision: the header comparison is repeated with swapped operands and has to agree
+  // with the first verdict and with the carrier verdict (glitch check, as in the C11 vault).
+  const recheck = carriersOk & (eqHeader(exp, header) ? 1 : 0);
+  if ((carriersOk & headerOk & recheck) !== 1) {
+    secureZero(out);
+    return null;
   }
-  const vault = new SoftspacePassHVault({ nbytes, header, particles }, domain, epoch, key);
-  return vault.read(epoch);
+  return out;
 }
 
 /** 3. Nested Two-Carrier N5 Speculative Branch Mounting */

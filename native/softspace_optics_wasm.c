@@ -2042,10 +2042,25 @@ void ss_opt_prepare_scene(void) {
     if (g_scene.mode == 2) {
         float eye_y = g_harmonics[45] > 0.2f ? g_harmonics[45] : 1.20f;
         float look_y = g_harmonics[46] > -2.0f ? g_harmonics[46] : 0.45f;
+        float look_x = 0.0f, look_z = -3.2f;
+        /* A field that holds a mechanical primitive (kind 5..7) frames that part; slots 45 / 46
+         * then carry its homologation cutaway instead of the eye and look heights. */
+        for (int i = 0; i < 4; ++i) {
+            const int o = 48 + i * 8;
+            const int kind = (int)(g_harmonics[o] + 0.5f);
+            if (kind >= 5 && kind <= 7) {
+                const float msc = g_harmonics[o + 4] > 0.04f ? g_harmonics[o + 4] : 0.4f;
+                look_x = g_harmonics[o + 1];
+                look_y = g_harmonics[o + 2];
+                look_z = g_harmonics[o + 3];
+                eye_y = look_y + 0.30f * msc;
+                break;
+            }
+        }
         float f_pitch = ss_fmin(0.65f, ss_fmax(-0.35f, (pitch - 0.35f) * 0.75f));
         float f_dist = 2.60f / zoom;
         g_scene.eye = v3(f_dist * sy, eye_y + f_dist * ss_sin(f_pitch) * 0.45f, f_dist * cy);
-        target = v3(0.0f, look_y, -3.2f);
+        target = v3(look_x, look_y, look_z);
     } else {
         g_scene.eye = v3(target.x + dist * sy * cp, target.y + dist * sp, target.z + dist * cy * cp);
     }
@@ -2455,6 +2470,43 @@ typedef struct {
     float sc, sm, m6, hue, br;
 } SsCfPrim;
 
+/* Mechanical primitives (kinds 5..7) and the homologation cutaway.
+ *
+ * A mechanical primitive occupies one form record; the record after it, when its kind is 0,
+ * carries seven shape ratios (a kind-0 record is never drawn as a form):
+ *   record i   : [+0] kind 5 | 6 | 7, [+1..+3] centre, [+4] scale (world length of the part's
+ *                largest half-extent), [+5] variant, [+6] material, [+7] hue
+ *   record i+1 : [+0] 0, [+1..+7] ratios r1..r7 (lengths as fractions of the scale)
+ *     kind 5, turned body (axis = local y; lens: optical axis = local z)
+ *       variant 0 housing : r1 outer radius, r2 half height, r3 bore radius, r4 chamfer
+ *       variant 1 vessel  : r1 outer radius, r2 half height, r3 cavity radius, r4 chamfer, r5 floor
+ *       variant 2 lens    : r1 aperture radius, r2 front sphere radius, r3 back sphere radius,
+ *                           r4 centre thickness
+ *     kind 6, plate in local xy (thickness along local z)
+ *       variant 0 flexure : r1 half width, r2 half height, r3 half thickness, r4 frame wall,
+ *                           r5 stage half width, r6 stage half height, r7 leaf thickness
+ *                           (four symmetric leaf-spring bridges, flush with the stage ends)
+ *       variant 1 bracket : r1 half width, r2 half height, r3 half thickness, r4 hole radius,
+ *                           r5 hole offset x, r6 hole offset y, r7 slot half length
+ *     kind 7, radial vanes (axis = local z)
+ *       r1 tip radius, r2 hub radius, r3 bore radius, r4 half height, r5 vane thickness,
+ *       r6 vane count (a count, not a length)
+ * The part frame is the world frame turned by a fixed yaw about +y, so the local +x and +z faces
+ * both look toward the observer.
+ *
+ * Slots [45] and [46] are context-typed. A field without a mechanical primitive reads them as the
+ * observer eye and look heights, exactly as before. A field that holds one frames that part, and
+ * [45] > 0.5 enables the cutaway: the half-space local x > [46] * scale is removed and the exposed
+ * section is drawn hatched. */
+typedef struct {
+    int variant;
+    float cut;   /* section plane offset along local x, world units */
+    float r[8];  /* r[1..7] in world units (kind 7: r[6] is the vane count) */
+} SsCfMech;
+
+#define SS_MECH_YAW_C 0.82533561f /* cos(0.6) */
+#define SS_MECH_YAW_S 0.56464247f /* sin(0.6) */
+
 static struct {
     V3 sun_dir, cl_col;
     V3 sh_dc, sh_x, sh_y, sh_z; /* 26-pt strength-7 complementary octahedral cubature (mu_7) ambient irradiance */
@@ -2463,6 +2515,8 @@ static struct {
     float bx0, by0, bz0, bx1, by1, bz1, slack, far_thr;
     int terrain_on, n_prims;
     SsCfPrim prims[4];
+    int mech_n, cut_on;          /* mechanical primitives present; homologation cutaway enabled */
+    SsCfMech mech[4];            /* mech[i] belongs to prims[i] when that primitive is kind 5..7 */
 } g_cf;
 
 /* N3a march hints: surface distance of each pixel on the current scanline, plus the start hint and result of the ray in flight */
@@ -2490,6 +2544,8 @@ static void ss_cf_prepare(void) {
     float top_y = legacy;
     float sm_max = 0.0f;
     g_cf.n_prims = 0;
+    g_cf.mech_n = 0;
+    g_cf.cut_on = 0;
     g_cf.bx0 = 1e9f; g_cf.by0 = 1e9f; g_cf.bz0 = 1e9f;
     g_cf.bx1 = -1e9f; g_cf.by1 = -1e9f; g_cf.bz1 = -1e9f;
     for (int i = 0; i < 4; ++i) {
@@ -2510,6 +2566,9 @@ static void ss_cf_prepare(void) {
             ex = sc * 1.4f + 0.05f; ey = sc * 0.65f + 0.05f; ez = sc * 0.85f + 0.05f; br = sc * 1.77f + 0.05f;
         } else if (kind == 3) {
             ex = sc; ey = sc * 4.5f; ez = sc; br = sc * 4.62f;
+        } else if (kind >= 5 && kind <= 7) {
+            /* The normalized part fits the unit cube in its own frame; the yaw mixes x and z */
+            ex = sc * 1.42f; ey = sc * 1.02f; ez = sc * 1.42f; br = sc * 1.75f;
         } else {
             ex = sc * 1.16f; ey = ex; ez = sc * 0.16f; br = ex;
         }
@@ -2521,6 +2580,29 @@ static void ss_cf_prepare(void) {
         pr->m6 = g_harmonics[o + 6];
         pr->hue = g_harmonics[o + 7];
         pr->br = br;
+        if (kind >= 5 && kind <= 7) {
+            /* Slot +5 is the variant of a mechanical primitive (no smooth blend); the ratio block,
+             * when present, is the next record with kind 0. */
+            static const float defaults[3][8] = {
+                { 0.0f, 0.75f, 1.00f, 0.38f, 0.04f, 0.12f, 0.0f, 0.0f },
+                { 0.0f, 1.00f, 0.50f, 0.20f, 0.12f, 0.30f, 0.30f, 0.02f },
+                { 0.0f, 1.00f, 0.36f, 0.14f, 0.30f, 0.06f, 8.0f, 0.0f },
+            };
+            SsCfMech *m = &g_cf.mech[g_cf.n_prims - 1];
+            const int nb = (i < 3 && g_harmonics[o + 8] < 0.5f && g_harmonics[o + 9] > 0.0f) ? o + 8 : -1;
+            m->variant = (int)(g_harmonics[o + 5] + 0.5f);
+            m->cut = g_harmonics[46] * sc;
+            m->r[0] = 0.0f;
+            for (int j = 1; j <= 7; ++j) {
+                m->r[j] = (nb >= 0 ? g_harmonics[nb + j] : defaults[kind - 5][j]) * sc;
+            }
+            if (kind == 7) {
+                const float count = nb >= 0 ? g_harmonics[nb + 6] : defaults[2][6];
+                m->r[6] = ss_fmin(48.0f, ss_fmax(3.0f, ss_floor(count + 0.5f)));
+            }
+            pr->sm = 0.0f;
+            g_cf.mech_n += 1;
+        }
         if (pr->sm > sm_max) sm_max = pr->sm;
         if (pr->c.x - ex < g_cf.bx0) g_cf.bx0 = pr->c.x - ex;
         if (pr->c.y - ey < g_cf.by0) g_cf.by0 = pr->c.y - ey;
@@ -2533,6 +2615,11 @@ static void ss_cf_prepare(void) {
     if (legacy > top_y) top_y = legacy;
     g_cf.max_y = legacy;
     g_cf.top_y = top_y;
+    if (g_cf.mech_n) {
+        /* A framed part can stand above half the ceiling height: rely on the exact slab test only */
+        g_cf.max_y = 1.0e9f;
+        g_cf.cut_on = g_harmonics[45] > 0.5f ? 1 : 0;
+    }
     g_cf.slack = 0.75f * sm_max;
     g_cf.far_thr = 0.5f + g_cf.slack;
 
@@ -2668,6 +2755,85 @@ static inline float ss_cf_smin(float a, float b, float k) {
     return ss_mix(b, a, h) - k * h * (1.0f - h);
 }
 
+/* |p| - half-extent pair -> exact distance to an axis-aligned rectangle (also the extrusion join) */
+static inline float ss_sd_box2(float dx, float dy) {
+    const float ox = ss_fmax(dx, 0.0f), oy = ss_fmax(dy, 0.0f);
+    return ss_sqrt(ox * ox + oy * oy) + ss_fmin(ss_fmax(dx, dy), 0.0f);
+}
+
+/* atan2 in turns, within 7e-4 turns: enough to choose the nearest of N radial vanes (the two
+ * candidates are equidistant on a sector bisector, so the distance field stays continuous) */
+static inline float ss_atan2_turns(float y, float x) {
+    const float ax = ss_abs(x), ay = ss_abs(y);
+    const float mx = ss_fmax(ax, ay), mn = ss_fmin(ax, ay);
+    const float t = mn / (mx + 1.0e-20f);
+    float a = t * (0.125f + 0.04344930f * (1.0f - t)); /* atan(t) / 2 pi on [0, 1] */
+    if (ay > ax) a = 0.25f - a;
+    if (x < 0.0f) a = 0.5f - a;
+    return y < 0.0f ? -a : a;
+}
+
+/* Distance bound to the whole (uncut) mechanical solid in its own frame */
+static float ss_cf_mech_solid(int kind, const SsCfMech *m, float lx, float ly, float lz) {
+    const float *r = m->r;
+    if (kind == 5) {
+        if (m->variant == 2) {
+            const float rho2 = lx * lx + ly * ly;
+            const float z1 = lz - (0.5f * r[4] - r[2]);
+            const float z2 = lz - (r[3] - 0.5f * r[4]);
+            const float d1 = ss_sqrt(rho2 + z1 * z1) - r[2];
+            const float d2 = ss_sqrt(rho2 + z2 * z2) - r[3];
+            return ss_fmax(ss_fmax(d1, d2), ss_sqrt(rho2) - r[1]);
+        }
+        const float rho = ss_sqrt(lx * lx + lz * lz);
+        const float ax = rho - r[1], ay = ss_abs(ly) - r[2];
+        const float d = ss_fmax(ss_sd_box2(ax, ay), (ax + ay + r[4]) * 0.70710678f);
+        if (m->variant == 1) return ss_fmax(d, ss_fmin(r[3] - rho, ly - (r[5] - r[2])));
+        return ss_fmax(d, r[3] - rho);
+    }
+    if (kind == 6) {
+        const float ax = ss_abs(lx), ay = ss_abs(ly);
+        float d2;
+        if (m->variant == 1) {
+            const float hx = ax - r[5], hy = ay - r[6];
+            const float sx = ss_fmax(ax - r[7], 0.0f);
+            const float holes = r[4] - ss_sqrt(hx * hx + hy * hy);
+            const float slot = r[4] - ss_sqrt(sx * sx + ly * ly);
+            d2 = ss_fmax(ss_sd_box2(ax - r[1], ay - r[2]), ss_fmax(holes, slot));
+        } else {
+            const float frame = ss_fmax(ss_sd_box2(ax - r[1], ay - r[2]),
+                                        -ss_sd_box2(ax - (r[1] - r[4]), ay - (r[2] - r[4])));
+            const float stage = ss_sd_box2(ax - r[5], ay - r[6]);
+            const float half_l = 0.5f * (r[1] - r[4] - r[5]);
+            const float leaf = ss_sd_box2(ss_abs(ax - (r[5] + half_l)) - (half_l + 0.02f * r[1]),
+                                          ss_abs(ay - (r[6] - 0.5f * r[7])) - 0.5f * r[7]);
+            d2 = ss_fmin(frame, ss_fmin(stage, leaf));
+        }
+        return ss_sd_box2(d2, ss_abs(lz) - r[3]);
+    }
+    {
+        const float rho = ss_sqrt(lx * lx + ly * ly);
+        const float n = r[6];
+        const float ang = ss_floor(ss_atan2_turns(ly, lx) * n + 0.5f) / n;
+        const float c = ss_sin_turns(ang + 0.25f), s = ss_sin_turns(ang);
+        const float vx = lx * c + ly * s, vy = ly * c - lx * s;
+        const float x0 = 0.85f * r[2];
+        const float vane = ss_sd_box2(ss_abs(vx - 0.5f * (r[1] + x0)) - 0.5f * (r[1] - x0),
+                                      ss_abs(vy) - 0.5f * r[5]);
+        const float d2 = ss_fmax(ss_fmin(rho - r[2], vane), r[3] - rho);
+        return ss_sd_box2(d2, ss_abs(lz) - r[4]);
+    }
+}
+
+/* Mechanical primitive `i` at world offset q from its centre, with the cutaway half-space applied */
+__attribute__((noinline)) static float ss_cf_mech_sdf(int i, V3 q) {
+    const SsCfMech *m = &g_cf.mech[i];
+    const float lx = q.x * SS_MECH_YAW_C + q.z * SS_MECH_YAW_S;
+    const float lz = q.z * SS_MECH_YAW_C - q.x * SS_MECH_YAW_S;
+    const float d = ss_cf_mech_solid(g_cf.prims[i].kind, m, lx, q.y, lz);
+    return g_cf.cut_on ? ss_fmax(d, lx - m->cut) : d;
+}
+
 static float ss_cf_prims_sdf(V3 p, int detailed, int *out_mat, float *out_hue) {
     float best = 1e6f;
     int mat = 0;
@@ -2699,6 +2865,8 @@ static float ss_cf_prims_sdf(V3 p, int detailed, int *out_mat, float *out_hue) {
             float dy = ss_abs(q.y) - sc * 4.5f;
             float ox = ss_fmax(dr, 0.0f), oy = ss_fmax(dy, 0.0f);
             d = ss_sqrt(ox * ox + oy * oy) + ss_fmin(ss_fmax(dr, dy), 0.0f);
+        } else if (kind >= 5 && kind <= 7) {
+            d = ss_cf_mech_sdf(i, q);
         } else {
             float r_xz = ss_sqrt(q.x * q.x + q.y * q.y) - sc;
             d = ss_sqrt(r_xz * r_xz + q.z * q.z) - sc * 0.16f;
@@ -2741,6 +2909,73 @@ static V3 ss_cf_sky(V3 rd, float time_s) {
         col = v3_mix(col, g_cf.cl_col, mask * 0.62f);
     }
     return col;
+}
+
+/* Surface of a mechanical primitive at hit point p: brushed-metal body, or the hatched section
+ * where the cutaway plane is the surface. Returns 0 when p lies on another form (or on a glass
+ * body, which keeps the dielectric path). */
+__attribute__((noinline)) static int ss_cf_mech_shade(V3 p, V3 n, V3 ray, float ndl, float sh, V3 amb,
+                                                      V3 sun_col, float time_s, V3 *out) {
+    int hit = -1, on_cut = 0;
+    float best = 0.08f, sy = 0.0f, sz = 0.0f;
+    for (int i = 0; i < g_cf.n_prims; ++i) {
+        const SsCfPrim *pr = &g_cf.prims[i];
+        if (pr->kind < 5 || pr->kind > 7) continue;
+        const V3 q = v3_sub(p, pr->c);
+        const float lx = q.x * SS_MECH_YAW_C + q.z * SS_MECH_YAW_S;
+        const float lz = q.z * SS_MECH_YAW_C - q.x * SS_MECH_YAW_S;
+        const float ds = ss_cf_mech_solid(pr->kind, &g_cf.mech[i], lx, q.y, lz);
+        const float dc = g_cf.cut_on ? lx - g_cf.mech[i].cut : -1.0e6f;
+        const float d = ss_abs(ss_fmax(ds, dc));
+        if (d < best) {
+            best = d;
+            hit = i;
+            on_cut = dc > ds ? 1 : 0;
+            sy = q.y;
+            sz = lz;
+        }
+    }
+    if (hit < 0) return 0;
+    const SsCfPrim *pr = &g_cf.prims[hit];
+    if (pr->mat == 2 && !on_cut) return 0;
+    const V3 alb = v3_mix(v3(0.50f, 0.49f, 0.48f), v3(0.78f, 0.79f, 0.82f), ss_sat(pr->hue));
+    const float lit = ndl * sh;
+    if (on_cut) {
+        /* Section plane: matte fresh-cut stock under 45-degree hatching in the plane's own axes */
+        const float u = ss_frac((sy + sz) * (5.0f / pr->sc));
+        const float line = 1.0f - ss_ramp(0.21f, 0.27f, ss_abs(u - 0.5f));
+        const float tone = ss_mix(1.16f, 0.46f, line);
+        *out = v3(
+            alb.x * tone * (amb.x + sun_col.x * lit),
+            alb.y * tone * (amb.y + sun_col.y * lit),
+            alb.z * tone * (amb.z + sun_col.z * lit)
+        );
+        return 1;
+    }
+    const float cos_v = ss_sat(-v3_dot(ray, n));
+    const float f1 = 1.0f - cos_v, f2 = f1 * f1;
+    const float fres = 0.58f + 0.42f * f2 * f2 * f1;
+    const V3 rdir = v3_mirror(ray, n);
+    V3 env = ss_cf_sky(rdir, time_s);
+    if (rdir.y < 0.0f) {
+        const V3 gnd = v3(
+            0.5f * (g_harmonics[20] + g_harmonics[23]),
+            0.5f * (g_harmonics[21] + g_harmonics[24]),
+            0.5f * (g_harmonics[22] + g_harmonics[25])
+        );
+        env = v3_mix(env, gnd, ss_sat(-rdir.y * 4.0f));
+    }
+    const V3 hvec = v3_norm(v3_sub(g_cf.sun_dir, ray));
+    float spec = ss_sat(v3_dot(n, hvec));
+    spec *= spec; spec *= spec; spec *= spec; spec *= spec; spec *= spec; spec *= spec;
+    const float glint = spec * sh * 0.9f;
+    const float mirror = fres * 0.85f;
+    *out = v3(
+        alb.x * (0.42f * (amb.x + sun_col.x * lit) + env.x * mirror) + sun_col.x * glint,
+        alb.y * (0.42f * (amb.y + sun_col.y * lit) + env.y * mirror) + sun_col.y * glint,
+        alb.z * (0.42f * (amb.z + sun_col.z * lit) + env.z * mirror) + sun_col.z * glint
+    );
+    return 1;
 }
 
 static V3 ss_shade_crystal_field_ray(V3 eye, V3 ray) {
@@ -2803,21 +3038,50 @@ static V3 ss_shade_crystal_field_ray(V3 eye, V3 ray) {
             const int high_t = p.y > ter_ceil + ss_fmax(0.0f, g_cf.cov * g_cf.ch) + 0.08f;
             float lo = t - ss_fmax(0.03f, d * 0.6f), hi = t;
             if (lo < 0.06f) lo = 0.06f;
+            /* N3a: the bisection sample that became `hi` is the hit point itself; its terrain height
+             * and primitive distance are kept instead of being evaluated a second time. */
+            int hi_sampled = 0, hi_mat = 0;
+            float hi_h = 0.0f, hi_dp = 1e6f, hi_hue = 0.0f;
             for (int b = 0; b < 3; ++b) {
                 float mid = 0.5f * (lo + hi);
                 V3 pm = v3_add(eye, v3_mul(ray, mid));
-                float dtm = high_t ? 1e6f : pm.y - ss_cf_terrain_h(pm.x, pm.z, time_s, 1);
+                float hm = 0.0f, dtm = 1e6f;
+                if (!high_t) {
+                    hm = ss_cf_terrain_h(pm.x, pm.z, time_s, 1);
+                    dtm = pm.y - hm;
+                }
                 float dpm = far_p ? 1e6f : ss_cf_prims_sdf(pm, 1, &pmat, &phue);
-                if ((dtm < dpm ? dtm : dpm) < 0.0f) hi = mid; else lo = mid;
+                if ((dtm < dpm ? dtm : dpm) < 0.0f) {
+                    hi = mid;
+                    hi_sampled = 1;
+                    hi_h = hm;
+                    hi_dp = dpm;
+                    hi_mat = pmat;
+                    hi_hue = phue;
+                } else {
+                    lo = mid;
+                }
             }
             t_hit = hi;
             V3 pf = v3_add(eye, v3_mul(ray, t_hit));
             float dtf = 1e6f, dpf = 1e6f;
-            if (!high_t) {
-                hit_h0 = ss_cf_terrain_h(pf.x, pf.z, time_s, 1);
-                dtf = pf.y - hit_h0;
+            if (hi_sampled) {
+                if (!high_t) {
+                    hit_h0 = hi_h;
+                    dtf = pf.y - hit_h0;
+                }
+                if (!far_p) {
+                    dpf = hi_dp;
+                    hit_mat = hi_mat;
+                    hit_hue = hi_hue;
+                }
+            } else {
+                if (!high_t) {
+                    hit_h0 = ss_cf_terrain_h(pf.x, pf.z, time_s, 1);
+                    dtf = pf.y - hit_h0;
+                }
+                if (!far_p) dpf = ss_cf_prims_sdf(pf, 1, &hit_mat, &hit_hue);
             }
-            if (!far_p) dpf = ss_cf_prims_sdf(pf, 1, &hit_mat, &hit_hue);
             hit_kind = (dpf < dtf) ? 2 : 1;
             break;
         }
@@ -2943,7 +3207,9 @@ static V3 ss_shade_crystal_field_ray(V3 eye, V3 ray) {
                 alb.z * (amb.z + sun_col.z * ndl * sh * 1.05f)
             );
         } else {
-            if (hit_mat == 2) {
+            if (g_cf.mech_n && ss_cf_mech_shade(p, n, ray, ndl, sh, amb, sun_col, time_s, &col)) {
+                /* mechanical body or hatched homologation section */
+            } else if (hit_mat == 2) {
                 float cos_v = ss_sat(-v3_dot(ray, n));
                 float fr = ss_fresnel_dielectric(cos_v, 1.52f);
                 V3 r_sky = ss_cf_sky(v3_mirror(ray, n), time_s);

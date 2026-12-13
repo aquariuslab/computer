@@ -321,6 +321,36 @@ function createDwellingBridge() {
             twinningBridges: res.twinningBridges,
             program: res.program,
             field: res.field ? { title: res.field.title, summary: res.field.summary, primitiveCount: res.field.primitiveCount } : null,
+            // Undivided resolution: the manufacturable solid and the reflexive state travel with the
+            // program and the field. The STL / STEP text and the 96-float bytecode are included when
+            // the request sets `artifacts: true`; their sizes are always reported.
+            manufacturable: res.manufacturable
+              ? {
+                  kind: res.manufacturable.kind,
+                  title: res.manufacturable.title,
+                  material: res.manufacturable.material,
+                  stated: res.manufacturable.stated,
+                  dimensionsMm: res.manufacturable.dimensionsMm,
+                  volumeMm3: res.manufacturable.volumeMm3,
+                  massG: res.manufacturable.massG,
+                  structural: res.manufacturable.structural,
+                  invariants: res.manufacturable.invariants,
+                  tolerances: res.manufacturable.tolerances,
+                  cutaway: res.manufacturable.cutaway,
+                  mesh: res.manufacturable.mesh,
+                  brep: res.manufacturable.brep,
+                  stlBytes: res.manufacturable.stlAscii.length,
+                  stepBytes: res.manufacturable.stepIso10303.length,
+                  ...(body?.artifacts
+                    ? {
+                        stlAscii: res.manufacturable.stlAscii,
+                        stepIso10303: res.manufacturable.stepIso10303,
+                        harmonics96: Array.from(res.manufacturable.harmonics96),
+                      }
+                    : {}),
+                }
+              : null,
+            reflexive: res.reflexive,
             replyText: res.replyText,
             execution,
             elapsedMs: res.elapsedMs,
