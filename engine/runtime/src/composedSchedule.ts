@@ -320,6 +320,21 @@ interface ActivePhaseGate {
 const scheduleCache = new WeakMap<object, CompiledContractedRv32Schedule>();
 
 /**
+ * A store that keeps compiled schedules between processes. The netlist is fixed, so its schedule
+ * is the same every time; a store hit replaces the compile (measured: about 80 ms per aq command).
+ * This module itself stays free of Node built-ins: the Node side installs a store
+ * (runtime/src/scheduleDiskCache.ts); without one, schedules are compiled as before.
+ */
+export interface ContractedScheduleStore {
+  get(ir: IrScheduleInput): CompiledContractedRv32Schedule | null;
+  set(ir: IrScheduleInput, compiled: CompiledContractedRv32Schedule): void;
+}
+let scheduleStore: ContractedScheduleStore | null = null;
+export function setContractedScheduleStore(store: ContractedScheduleStore | null): void {
+  scheduleStore = store;
+}
+
+/**
  * Compile (or retrieve cached) exact A0 + LUT-3 (`LOP3`) contracted RV32IMA schedule
  * from a canonical `LoadedRv32Ir` instance.
  */
@@ -330,6 +345,11 @@ export function compileContractedRv32Schedule(
   if (!opts?.forceRecompile) {
     const hit = scheduleCache.get(ir as object);
     if (hit) return hit;
+    const stored = scheduleStore?.get(ir) ?? null;
+    if (stored) {
+      scheduleCache.set(ir as object, stored);
+      return stored;
+    }
   }
 
   const t0 = performance.now();
@@ -1100,6 +1120,7 @@ export function compileContractedRv32Schedule(
   };
 
   scheduleCache.set(ir as object, compiled);
+  scheduleStore?.set(ir, compiled);
   return compiled;
 }
 

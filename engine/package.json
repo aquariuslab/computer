@@ -63,7 +63,8 @@
     "build": "tsc -p tsconfig.json && chmod +x bin/aquarius.js dist/cli.js",
     "build:tests": "tsc -p tsconfig.test.json",
     "prepare": "npm run build",
-    "test": "npm run build && npm run build:tests && node --test dist-tests/tests/*.test.js",
+    "test": "npm run build && npm run build:tests && node scripts/run-tests.mjs",
+    "test:all": "npm run build && npm run build:tests && node --test dist-tests/tests/*.test.js",
     "clean": "rm -rf dist dist-tests *.tsbuildinfo"
   },
   "devDependencies": {

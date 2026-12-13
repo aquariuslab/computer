@@ -238,3 +238,48 @@ export * from './softspaceTranscompiler.ts';
 
 export * from './crystalMorphology.ts';
 export * from './frontierDemonstration.ts';
+
+// softspace papers (colony-scribe): exact 𝕂 algebra, Wolfram rule objects, operator
+// algebra and generating functions, certified linear regions, relational gluing,
+// the fixed native transition law, and the native IR: C, C++ and Rust compiled
+// through LLVM IR to word-level reversible code, written back out as C, and run
+// by the native word law (lane-parallel lifts, routing, exchange by address), whose
+// addressing and dispatch the universal lift machine builds from lifts.
+export * from './kField.ts';
+export * from './wolframRules.ts';
+export * from './operatorAlgebra.ts';
+export * from './certifiedRegion.ts';
+export * from './relationalGluing.ts';
+export * from './nativeLaw.ts';
+export * from './nativeIr.ts';
+export * from './llvmFrontend.ts';
+export * from './nativeIrToC.ts';
+export * from './nativeWordLaw.ts';
+export * from './liftMachine.ts';
+export * from './softspaceRun.ts';
+export * from './rv32WordLaw.ts';
+export * from './rv32Link.ts';
+export * from './softspaceLink.ts';
+export * from './intention.ts';
+// both define PHI: the name stays operatorAlgebra's; intention's (the exact Ars ratio) is ARS_PHI
+export { PHI } from './operatorAlgebra.ts';
+export { PHI as ARS_PHI } from './intention.ts';
+export * from './softspaceIntention.ts';
+export * from './intentionSpec.ts';
+export * from './intentionKernel.ts';
+export * from './intentionCli.ts';
+export * from './highwayman.ts';
+export * from './liftCircuitReuse.ts';
+export * from './rv32WordLawFast.ts';
+export * from './softspaceRunEgress.ts';
+export * from './softspaceRunNative.ts';
+export * from './certifiedRegionKernel.ts';
+export * from './certifiedRegionRun.ts';
+export * from './affinePass.ts';
+export * from './intentionPass.ts';
+
+export async function loadNativeRv32Law(runtimeDirOverride?: string) {
+  const runtimeDir = resolveRuntimeDir(runtimeDirOverride);
+  const url = pathToFileURL(`${runtimeDir}/src/nativeRv32Law.ts`).href;
+  return await import(url);
+}

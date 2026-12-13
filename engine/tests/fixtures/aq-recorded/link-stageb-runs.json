@@ -1,0 +1,29 @@
+[
+ {
+  "entry": "ackermann",
+  "end": {
+   "kind": "return",
+   "value": 9,
+   "signed": 9
+  },
+  "output": ""
+ },
+ {
+  "entry": "classify_sum",
+  "end": {
+   "kind": "return",
+   "value": 308,
+   "signed": 308
+  },
+  "output": ""
+ },
+ {
+  "entry": "greet",
+  "end": {
+   "kind": "return",
+   "value": 121,
+   "signed": 121
+  },
+  "output": "stageb_lib: stage b\n"
+ }
+]

@@ -1,0 +1,9 @@
+{
+ "end": {
+  "kind": "return",
+  "value": 0,
+  "signed": 0
+ },
+ "status": 0,
+ "output": "add e8c5bf65\nsub 262ff775\nsll 6777f4df\nslt fb51acb3\nsltu 2bcc0b93\nxor 91a239d5\nsrl d9032613\nsra f18447fb\nor 703390bb\nand 3bc6f2ab\nmul 52ef7697\nmulh 6a722ee5\nmulhsu 63528141\nmulhu ca0a1fb1\ndiv 7bf4b581\ndivu aa7c4e4b\nrem 9fc22d83\nremu ec7962ff\naddi 472be78d\nslti 741bf492\nsltiu b5ee3fb0\nxori a85f0b47\nori b3421019\nandi 32b81113\nslli a312250c\nsrli 2becfa5b\nsrai 273a50bf\nlui ac9987cd\nauipc 810c56d3\nbeq e8d2e914\nbne ab26a675\nblt d3a4d4e4\nbge bc6bcd85\nbltu e1f5bdb4\nbgeu b669bd69\njal 040c5b8c\njalr 040c5b8c\nlb 63939785\nlbu 9eb5cd85\nlh e5bd586d\nlhu 984e586d\nlw e542a91b\nsb da97aa72\nsh 6d2dd3e1\nsw 0addf4a6\nfence 811c9dc5\n"
+}

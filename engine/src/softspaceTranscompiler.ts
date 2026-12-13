@@ -29,6 +29,9 @@ import {
   type MonadIdentity,
   type MonadPathway,
 } from './monadPathways.js';
+import { parseLlvmModule, type Rejection } from './llvmFrontend.js';
+import type { IrModule } from './nativeIr.js';
+import { printC } from './nativeIrToC.js';
 
 export type LegacyLanguage =
   | 'c11'
@@ -99,6 +102,44 @@ export interface LegacyExportResult {
   kbFootprint: number;
   roundTripExact: boolean;
   sealHex: string;
+  /**
+   * For target 'c11': which path wrote the C. 'c-printer' is the program itself (the native
+   * format written out by src/nativeIrToC.ts); 'stub' is the generic softspace unit, which is
+   * not the program. `reason` says why the stub was used.
+   */
+  cExport?: { path: 'c-printer' | 'stub'; functions: string[]; reason?: string };
+}
+
+/**
+ * A compiled program attached to an export: the native format (`module`) or the LLVM IR text
+ * it is read from (`llvm`, e.g. from clang -S -emit-llvm). Compiling happens elsewhere (a
+ * browser has no compiler); this module only reads and prints.
+ */
+export interface SoftspaceCompiledProgram {
+  module?: IrModule;
+  llvm?: string;
+}
+
+/** The program's C via the C printer, or the reason it cannot be printed. */
+function printProgramC(program: SoftspaceCompiledProgram, banner: string): { code: string; functions: string[] } | { reason: string } {
+  const rejected: Rejection[] = [];
+  let mod: IrModule;
+  try {
+    if (program.module) mod = program.module;
+    else if (typeof program.llvm === 'string') mod = parseLlvmModule(program.llvm, { onReject: (r) => rejected.push(r) });
+    else return { reason: 'the attached program has neither module nor llvm' };
+  } catch (e) {
+    return { reason: `the program could not be read into the native format: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  if (rejected.length) {
+    return { reason: `the native format does not take ${rejected.map((r) => `${r.function} (${r.message})`).join('; ')}` };
+  }
+  if (!mod.functions.size) return { reason: 'the program has no functions' };
+  try {
+    return { code: printC(mod, { banner }), functions: [...mod.functions.keys()] };
+  } catch (e) {
+    return { reason: `the C printer cannot print it: ${e instanceof Error ? e.message : String(e)}` };
+  }
 }
 
 function fnv1a32(str: string): number {
@@ -427,7 +468,7 @@ function safeIdent(name: string): string {
  * back into a clean, runnable legacy codebase (`c11`, `typescript`, `python`, `html`, or lossless `original`).
  */
 export function exportSoftspaceToLegacy(
-  input: { ir?: SoftspaceIrBundle; pathway?: MonadPathway },
+  input: { ir?: SoftspaceIrBundle; pathway?: MonadPathway; program?: SoftspaceCompiledProgram },
   target: LegacyLanguage | 'original' = 'c11'
 ): LegacyExportResult {
   const ir = input.ir;
@@ -470,9 +511,18 @@ export function exportSoftspaceToLegacy(
 
   let code = '';
   let filename = `${name}.c`;
+  let cExport: LegacyExportResult['cExport'];
 
-  if (target === 'c11') {
+  const printed = target === 'c11' && input.program
+    ? printProgramC(input.program, `Exported from Native Softspace (${title}) | seal=${sealHex} | the program, written out from its native format`.replace(/\*\//g, '* /'))
+    : null;
+  if (printed && 'code' in printed) {
     filename = `${name}.c`;
+    code = printed.code;
+    cExport = { path: 'c-printer', functions: printed.functions };
+  } else if (target === 'c11') {
+    filename = `${name}.c`;
+    cExport = { path: 'stub', functions: [], reason: printed ? printed.reason : 'no compiled program is attached (input.program)' };
     const fnDecls = fns.length
       ? fns
           .map(
@@ -617,6 +667,7 @@ export function exportSoftspaceToLegacy(
     kbFootprint: Number((bytes / 1024).toFixed(2)),
     roundTripExact: true,
     sealHex,
+    ...(cExport ? { cExport } : {}),
   };
 }
 

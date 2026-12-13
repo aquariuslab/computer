@@ -1,0 +1,12 @@
+{
+  "calls": 192,
+  "checksum": 564,
+  "collatz": 280,
+  "fact": 68,
+  "fib": 28,
+  "fibr": 104,
+  "gcd": 0,
+  "isort": 452,
+  "local_array": 628,
+  "mixed": 344
+}

@@ -5,8 +5,9 @@
  * from the top-level `aquarius` package while keeping `src/` self-contained for `tsc`
  * (`rootDir: "./src"`) and delegating hardware execution to `runtime/src/aquariusCompiler.ts`.
  */
+import { planIntentionStage, type IntentionStageExecution, type IntentionStagePlan } from "./intentionCompileStage.ts";
 import { pathToFileURL } from "node:url";
-import { resolveRuntimeDir } from "./localServer.ts";
+import { resolveRuntimeDir } from "./runtimeDir.ts";
 
 export type ApplicationOpSpec =
   | {
@@ -38,6 +39,25 @@ export type ApplicationOpSpec =
       readonly fn?: (value: number, index: number) => number;
     }
   | {
+      /** A C (or C++) program: entry(word, index) runs under the RV32 word law for each element. */
+      readonly kind: "softspace-c-program";
+      readonly entry: string;
+      /** One C file's text, or `files` for several (headers included). */
+      readonly source?: string;
+      readonly files?: readonly { readonly name: string; readonly source: string }[];
+      /** Instructions per element (default 1,000,000; at most 100,000,000). */
+      readonly maxSteps?: number;
+    }
+  | {
+      /** An Ars intention (§§60–72) as a gate: the whole spec is one `aq intention` run; element words pass unchanged. */
+      readonly kind: "intention";
+      /** The specification text, as `aq intention -e` takes it. */
+      readonly spec: string;
+      readonly negativeControl?: boolean;
+      /** Let an unresolved search through the gate. */
+      readonly allowUnresolved?: boolean;
+    }
+  | {
       readonly kind: "unsupported-noncommuting-op";
       readonly name: string;
       readonly reason?: string;
@@ -55,7 +75,7 @@ export interface CompilerInputBatch {
 
 export interface LoweredStagePlan {
   readonly stageIndex: number;
-  readonly target: "aquarius-stacked-v2" | "host-native-fallback";
+  readonly target: "aquarius-stacked-v2" | "host-native-fallback" | "softspace-rv32-word-law" | "softspace-intention";
   readonly theoremBasis: readonly string[];
   readonly fusedOps: readonly string[];
   readonly reason: string;
@@ -70,6 +90,13 @@ export interface LoweredStagePlan {
     readonly useVessel: boolean;
     readonly retainGeometry: boolean;
   };
+  readonly program?: {
+    readonly entry: string;
+    readonly files: readonly string[];
+    readonly maxSteps: number;
+  };
+  /** An intention stage: its statements, as the plan parsed them. */
+  readonly intention?: IntentionStagePlan;
 }
 
 export interface AquariusCompilationPlan {
@@ -81,6 +108,15 @@ export interface AquariusCompilationPlan {
   readonly callerElementCount: number;
   readonly stages: readonly LoweredStagePlan[];
   readonly rawOps: readonly ApplicationOpSpec[];
+}
+
+export interface SoftspaceProgramExecution {
+  readonly stageIndex: number;
+  readonly entry: string;
+  readonly files: readonly string[];
+  /** UART bytes written by each element, as text (latin-1, one char per byte). */
+  readonly outputs: readonly string[];
+  readonly ledger: Record<string, unknown>;
 }
 
 export interface CompiledApplicationResult {
@@ -97,6 +133,12 @@ export interface CompiledApplicationResult {
   readonly hostAuxOut: Float64Array | null;
   readonly geometry5dFloats: Float32Array | null;
   readonly aquariusExecutions: readonly Record<string, unknown>[];
+  /** Return values of the last softspace-c-program stage, per element (null without one). */
+  readonly programOut: Uint32Array | null;
+  /** One entry per softspace-c-program stage: entry, UART output per element, and the law's ledger. */
+  readonly softspaceExecutions: readonly SoftspaceProgramExecution[];
+  /** One entry per intention stage: each statement's outcome and evidence, and the command's ledgers. */
+  readonly intentionExecutions: readonly IntentionStageExecution[];
 }
 
 const DEFAULT_CRT_MODULI: readonly [number, number, number] = [1048571, 262139, 1048573];
@@ -118,6 +160,30 @@ function toBigStepsLocal(v: bigint | number | string): bigint {
   if (typeof v === "bigint") return v;
   if (typeof v === "number") return BigInt(Math.trunc(v));
   return BigInt(v.trim());
+}
+
+/** Program-stage limits (the same as PROGRAM_STAGE_LIMITS in src/softspaceRun.ts). */
+const PROGRAM_MAX_ELEMENTS = 4096;
+const PROGRAM_MAX_STEPS = 100_000_000;
+const PROGRAM_DEFAULT_STEPS = 1_000_000;
+
+/** Check a softspace-c-program op's shape; the sources themselves are checked when it is compiled. */
+function planSoftspaceProgram(op: { entry: string; source?: string; files?: readonly { name: string; source: string }[]; maxSteps?: number }, callerCount: number) {
+  if (typeof op.entry !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(op.entry) || op.entry === "main") {
+    throw new Error(`softspace-c-program: entry must name a C function other than main (got ${JSON.stringify(op.entry)})`);
+  }
+  const hasSource = typeof op.source === "string";
+  const hasFiles = Array.isArray(op.files);
+  if (hasSource === hasFiles) throw new Error("softspace-c-program: give exactly one of source (one C file's text) or files ([{ name, source }])");
+  const files = hasFiles ? op.files!.map((f) => String(f?.name)) : ["program.c"];
+  const maxSteps = op.maxSteps ?? PROGRAM_DEFAULT_STEPS;
+  if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > PROGRAM_MAX_STEPS) {
+    throw new Error(`softspace-c-program: maxSteps must be an integer in [1, ${PROGRAM_MAX_STEPS}]`);
+  }
+  if (callerCount > PROGRAM_MAX_ELEMENTS) {
+    throw new Error(`softspace-c-program: a program stage runs at most ${PROGRAM_MAX_ELEMENTS} elements (count is ${callerCount})`);
+  }
+  return { entry: op.entry, files, maxSteps };
 }
 
 export function compileApplicationPipeline(
@@ -319,6 +385,40 @@ export function compileApplicationPipeline(
       accTheorems.add("A0-terminal-observation-cut");
       eligibleOpCount++;
       flushAcc();
+      continue;
+    }
+
+    if (op.kind === "softspace-c-program") {
+      const program = planSoftspaceProgram(op, callerCount);
+      flushAcc();
+      stages.push({
+        stageIndex: stages.length,
+        target: "softspace-rv32-word-law",
+        theoremBasis: ["rv32-word-law: RV32IM in lockstep with the RV32 reference; every element rewound exactly"],
+        fusedOps: [`softspace-c-program:${program.entry}`],
+        reason: `C program ${program.files.join(", ")}: ${program.entry}(word, index) runs under the RV32 word law on ParticleMemory for each element; its return value feeds the next stage.`,
+        observationCutMaterialized: false,
+        avoidedIntermediateEncodeDecodeOps: 0,
+        program,
+      });
+      eligibleOpCount++;
+      continue;
+    }
+
+    if (op.kind === "intention") {
+      const intention = planIntentionStage(op);
+      flushAcc();
+      stages.push({
+        stageIndex: stages.length,
+        target: "softspace-intention",
+        theoremBasis: ["ars-hermetica §§60–72: one aq intention run; every statement decided in softspace under a verified HWM1 frame"],
+        fusedOps: intention.statements.map((s) => `intention:${s.kind}:${s.name}`),
+        reason: `Intention gate of ${intention.statements.length} statement${intention.statements.length === 1 ? "" : "s"}: the pipeline goes on only when each is a verified construction or a certified impossibility decided in softspace${intention.allowUnresolved ? " (an unresolved search is let through)" : ""}; element words pass unchanged.`,
+        observationCutMaterialized: false,
+        avoidedIntermediateEncodeDecodeOps: 0,
+        intention,
+      });
+      eligibleOpCount++;
       continue;
     }
 

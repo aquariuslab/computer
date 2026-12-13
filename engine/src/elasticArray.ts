@@ -1,4 +1,8 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import v8 from 'node:v8';
 import { performance } from 'node:perf_hooks';
 import { Aq8rRefMachine, ROM_WORDS } from './isa.ts';
@@ -655,6 +659,10 @@ export interface ElasticDeviceProfile {
   readonly memoryLimitMachines: number;
   readonly headroomPct: number;
   readonly stepBudgetMs: number;
+  /** When these points were measured (ISO time). */
+  readonly measuredAt?: string;
+  /** True when the points were measured by an earlier command on this machine and kept. */
+  readonly stored?: boolean;
 }
 
 export interface ElasticBatchResult {
@@ -671,6 +679,8 @@ export interface ElasticBatchResult {
   readonly junctionEvalsPerSec: number;
   readonly lightPoint: OperatingPointMeasurement;
   readonly heavyPoint: OperatingPointMeasurement;
+  readonly pointsMeasuredAt?: string;
+  readonly pointsStored?: boolean;
   readonly items: readonly { index: number; input: string; output: string; expected: string; matched: boolean }[];
 }
 
@@ -936,6 +946,68 @@ export function measureDeviceOperatingPoints(opts?: {
  * Pick machine count from queued work using the measured light & heavy operating points,
  * execute every queued monitor command, and verify every single machine against `Aq8rRefMachine`.
  */
+/**
+ * The operating points of this machine, measured once and kept between commands.
+ *
+ * A measurement grows the array until one step takes the step budget, so it costs about 200 ms
+ * whatever the speed of the engine. The points depend on the machine and on this code, not on the
+ * command, so they are kept on disk under a key of both and of the options. AQ_REMEASURE=1 (or
+ * `remeasure`) measures again; AQ_OPERATING_POINT_CACHE=0 turns the store off.
+ */
+export function deviceOperatingPoints(opts?: {
+  stepBudgetMs?: number;
+  probeCycles?: number;
+  maxMachinesOverride?: number;
+  remeasure?: boolean;
+}): ElasticDeviceProfile {
+  const measure = (): ElasticDeviceProfile => ({ ...measureDeviceOperatingPoints(opts), measuredAt: new Date().toISOString() });
+  if (process.env.AQ_OPERATING_POINT_CACHE === '0') return measure();
+  let file: string | null = null;
+  try {
+    let source = '';
+    for (const ext of ['.ts', '.js']) {
+      try {
+        source = readFileSync(fileURLToPath(new URL(`./elasticArray${ext}`, import.meta.url)), 'utf8');
+        break;
+      } catch {
+        // the other extension
+      }
+    }
+    const key = createHash('sha256')
+      .update(JSON.stringify({
+        v: 1,
+        source: createHash('sha256').update(source).digest('hex'),
+        cpu: os.cpus()[0]?.model ?? '',
+        cpus: os.cpus().length,
+        mem: os.totalmem(),
+        node: process.version,
+        stepBudgetMs: opts?.stepBudgetMs ?? 40,
+        probeCycles: opts?.probeCycles ?? 8,
+        maxMachinesOverride: opts?.maxMachinesOverride ?? null,
+      }))
+      .digest('hex');
+    file = join(os.tmpdir(), 'aquarius-operating-points', `${key}.json`);
+    if (!opts?.remeasure && process.env.AQ_REMEASURE !== '1') {
+      const kept = JSON.parse(readFileSync(file, 'utf8')) as ElasticDeviceProfile;
+      if (kept?.lightPoint?.verified && kept.heavyPoint?.verified) return { ...kept, stored: true };
+    }
+  } catch {
+    // nothing kept yet, or unreadable: measure
+  }
+  const profile = measure();
+  if (file && profile.lightPoint.verified && profile.heavyPoint.verified) {
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(profile));
+      renameSync(tmp, file);
+    } catch {
+      // not kept: the next command measures again
+    }
+  }
+  return profile;
+}
+
 export function runElasticMonitorWorkload(
   commands: readonly string[],
   opts?: {
@@ -947,7 +1019,7 @@ export function runElasticMonitorWorkload(
   if (commands.length === 0) {
     throw new Error('No commands supplied');
   }
-  const profile = measureDeviceOperatingPoints({
+  const profile = deviceOperatingPoints({
     stepBudgetMs: opts?.stepBudgetMs,
     maxMachinesOverride: opts?.maxMachinesOverride,
   });
@@ -1031,6 +1103,8 @@ export function runElasticMonitorWorkload(
     junctionEvalsPerSec: Math.round(totalJunctionEvals / (elapsedMs / 1000)),
     lightPoint: profile.lightPoint,
     heavyPoint: profile.heavyPoint,
+    pointsMeasuredAt: profile.measuredAt,
+    pointsStored: profile.stored === true,
     items,
   };
 }

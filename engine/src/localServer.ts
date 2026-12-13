@@ -15,8 +15,11 @@
  *   - Passive capacity queries launch zero competing workloads or native benchmarks.
  */
 import { existsSync, readFileSync } from "node:fs";
-import http, { type IncomingMessage, type ServerResponse } from "node:http";
-import { registerHooks } from "node:module";
+import type { IncomingMessage, Server as HttpServer, ServerResponse } from "node:http";
+import { createRequire, registerHooks } from "node:module";
+// node:http by require, not as an ES module: the ES module facade reads every export of node:http, and
+// one of them loads undici (about 17 ms on every `aq` command, whether or not a server starts)
+const http = createRequire(import.meta.url)("node:http") as typeof import("node:http");
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -528,6 +531,7 @@ async function loadRuntimeModules(runtimeDir: string) {
     projectCapacityGlyphState: capMod.projectCapacityGlyphState,
     auditWorkspaceHardwareTruth: a0Mod.auditWorkspaceHardwareTruth,
     measureDeviceOperatingPoints: elasticMod.measureDeviceOperatingPoints,
+    deviceOperatingPoints: elasticMod.deviceOperatingPoints,
     getAq8rJunctionBreakdown: netlistMod.getAq8rJunctionBreakdown,
   };
 }
@@ -978,7 +982,7 @@ export async function createLocalEngineSession(
       const ir = mods.loadCanonicalIrFromDir(join(runtimeDir, "fixtures", "rv32-ir"), false);
       const dag = mods.analyzeRv32DagSchedule(ir);
       const aq8r = mods.getAq8rJunctionBreakdown();
-      const aq8rElastic = mods.measureDeviceOperatingPoints({ stepBudgetMs: 40 });
+      const aq8rElastic = mods.deviceOperatingPoints({ stepBudgetMs: 40 });
 
       return toJsonSafe({
         engineVersion: ENGINE_VERSION,
@@ -1768,6 +1772,7 @@ export async function createLocalEngineSession(
         inputBytes: execRes.inputBytes,
         outputBytes: execRes.outputBytes,
         outputDigest64: execRes.outputDigest64,
+        egress: execRes.egress ?? null,
         packedOutputBase64: includeOutputBase64 ? outBuf.toString("base64") : null,
         packedOutputHex: includeOutputHex ? outBuf.toString("hex") : null,
         retainedGeometryBase64: geomBuf ? geomBuf.toString("base64") : null,
@@ -1865,12 +1870,22 @@ export async function createLocalEngineSession(
             })
           : Math.min(count, 256);
 
-      const execOut = await compMod.executeCompiledPipeline(plan, inputBatch, {
-        backend: rawBackend,
-        allowFallback,
-        executionMode: execModeRaw,
-        runtimeDir,
-      });
+      let execOut: any;
+      try {
+        execOut = await compMod.executeCompiledPipeline(plan, inputBatch, {
+          backend: rawBackend,
+          allowFallback,
+          executionMode: execModeRaw,
+          runtimeDir,
+        });
+      } catch (err) {
+        // a program stage's source, link, fault or limit error is the request's, and says so
+        const name = err instanceof Error ? err.constructor.name : "";
+        if (["SourceError", "LinkError", "Rv32Fault"].includes(name)) {
+          throw new LocalApiInputError(`softspace-c-program: ${(err as Error).message}`);
+        }
+        throw err;
+      }
 
       const aqSummaries = (execOut.aquariusExecutions as any[]).map((ex) => ({
         resolvedBackend: ex.resolvedBackend,
@@ -1878,6 +1893,7 @@ export async function createLocalEngineSession(
         gpuExecuted: ex.gpuExecuted,
         nElements: ex.nElements,
         outputDigest64: ex.outputDigest64,
+        egress: ex.egress ?? null,
         residentBytes: ex.residentBytes,
         timingsMs: ex.timingsMs,
       }));
@@ -1891,7 +1907,9 @@ export async function createLocalEngineSession(
           schema: execOut.schema,
           count: execOut.count,
           decodeLimit,
-          resolvedBackend: lastAq?.resolvedBackend ?? "host-native-fallback",
+          resolvedBackend:
+            lastAq?.resolvedBackend ??
+            ((execOut.softspaceExecutions ?? []).length > 0 ? "softspace-rv32-word-law" : "host-native-fallback"),
           deviceName: lastAq?.deviceName ?? os.cpus()[0]?.model ?? "Host CPU",
           gpuExecuted: Boolean(lastAq?.gpuExecuted),
           outputDigest64: lastAq?.outputDigest64 ?? null,
@@ -1909,6 +1927,14 @@ export async function createLocalEngineSession(
             ? Array.from((execOut.geometry5dFloats as Float32Array).subarray(0, decodeLimit * 6))
             : null,
           aquariusExecutions: aqSummaries,
+          programOut: execOut.programOut
+            ? Array.from((execOut.programOut as Uint32Array).subarray(0, decodeLimit))
+            : null,
+          softspaceExecutions: (execOut.softspaceExecutions ?? []).map((ex: any) => ({
+            ...ex,
+            outputs: ex.outputs.slice(0, decodeLimit),
+          })),
+          intentionExecutions: execOut.intentionExecutions ?? [],
         },
       });
     },
@@ -2446,7 +2472,7 @@ export async function dispatchLocalApiRequest(
 }
 
 export async function startLocalApiServer(opts: LocalApiServerOptions = {}): Promise<{
-  server: http.Server;
+  server: HttpServer;
   host: string;
   port: number;
   url: string;
@@ -2721,7 +2747,7 @@ export const LOCAL_MCP_TOOLS = [
   {
     name: "aquarius_compile",
     description:
-      "Compile an application pipeline of recurrence, CRT modular transition, M1 Gray-stride, A17 12-channel phase exchange, 5D observation-cut, and host fallback operations using Theorem A0/A10/A17/A18(c) lowering, and optionally execute on hardware.",
+      "Compile an application pipeline of recurrence, CRT modular transition, M1 Gray-stride, A17 12-channel phase exchange, 5D observation-cut, and host fallback operations using Theorem A0/A10/A17/A18(c) lowering, and optionally execute on hardware. An op { kind: \"softspace-c-program\", entry, source | files, maxSteps? } compiles C on this host and runs entry(word, index) under the RV32 word law for each element (at most 4096 elements).",
     inputSchema: {
       type: "object",
       properties: {

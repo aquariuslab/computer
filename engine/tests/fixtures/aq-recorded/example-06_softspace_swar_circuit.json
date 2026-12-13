@@ -1,0 +1,9 @@
+{
+ "end": {
+  "kind": "return",
+  "value": 0,
+  "signed": 0
+ },
+ "status": 0,
+ "output": "{\"program\":\"06_softspace_swar_circuit\",\"present\":{\"gc\":12,\"tc\":4,\"peres_qc\":20},\"keccak_chi5\":{\"gc\":20,\"tc\":7,\"asap_depth\":12},\"spec_err\":0,\"inv_err\":0,\"interior_bits_erased\":0,\"external_disk_bytes\":0,\"passed\":true}\n"
+}

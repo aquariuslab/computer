@@ -431,6 +431,39 @@ export class ParticleMemory {
   }
 
   /**
+   * The two words of a sibling pair (2k, 2k + 1), added beside readWord. Each word's addressed
+   * read decodes the same two leaves, so they are decoded once; each word then goes through its
+   * own full A13 MUX tree, exactly as in readWord, and is counted as one word read with its
+   * junction evaluations.
+   */
+  readWordPair(wordIdx: number): [number, number] {
+    const base = (wordIdx >>> 0) & (this.wordCount - 1) & ~1;
+    const leaves = [this.readLeafRaw(base) | 0, this.readLeafRaw(base | 1) | 0];
+    const out: [number, number] = [0, 0];
+    for (let j = 0; j < 2; j++) {
+      const w = base | j;
+      const selLeaf = leaves[j];
+      const sibLeaf = leaves[j ^ 1];
+      const s0Mask = w & 1 ? -1 : 0;
+      let cur =
+        w & 1
+          ? a13Mux4Bitsliced(s0Mask, sibLeaf, selLeaf)
+          : a13Mux4Bitsliced(s0Mask, selLeaf, sibLeaf);
+      for (let lvl = 1; lvl < this.addrBits; lvl++) {
+        const s = (w >>> lvl) & 1;
+        const sMask = s ? -1 : 0;
+        cur = s
+          ? a13Mux4Bitsliced(sMask, 0, cur)
+          : a13Mux4Bitsliced(sMask, cur, 0);
+      }
+      this.totalWordReads++;
+      this.totalJunctionEvals += this.evalsPerWordRead;
+      out[j] = cur >>> 0;
+    }
+    return out;
+  }
+
+  /**
    * Masked 32-bit word write (`byteMask` in 0..15) through geometric particle encoding,
    * with explicit erasure accounting (`reversible-log` vs `discard-labeled`).
    */

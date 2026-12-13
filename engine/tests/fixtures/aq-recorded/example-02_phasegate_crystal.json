@@ -1,0 +1,9 @@
+{
+ "end": {
+  "kind": "return",
+  "value": 0,
+  "signed": 0
+ },
+ "status": 0,
+ "output": "{\"program\":\"02_phasegate_crystal\",\"total_states\":1024,\"max_orbit\":76,\"num_orbits\":48,\"inv_err\":0,\"bijection_err\":0,\"interior_bits_erased\":0,\"external_disk_bytes\":0,\"passed\":true}\n"
+}

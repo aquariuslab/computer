@@ -1,0 +1,9 @@
+{
+ "end": {
+  "kind": "return",
+  "value": 0,
+  "signed": 0
+ },
+ "status": 0,
+ "output": "{\"program\":\"01_pass_h_cavity\",\"particles\":12,\"arx_rotations\":[30,26,9,22],\"ticks_each_way\":1000,\"inv_err\":0,\"overlay_err\":0,\"pass_h_decode_errors\":0,\"interior_bits_erased\":0,\"external_disk_bytes\":0,\"passed\":true}\n"
+}

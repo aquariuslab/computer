@@ -138,6 +138,9 @@ aq run --stacked-v2 --n 65536 --json
 # lower & fuse a mathematical/application pipeline via theorem a0 observation-cut contraction
 aq compile --count 1000 --execute --json
 
+# a c program as a pipeline stage: f(word, index) runs in softspace for each element, each result sealed in its own frame
+aq compile --count 8 --execute --ops '[{"kind":"softspace-c-program","entry":"f","source":"unsigned f(unsigned w, unsigned i) { return w * w + i; }"}]'
+
 
 # start stdio json-rpc 2.0 mcp server
 ```
