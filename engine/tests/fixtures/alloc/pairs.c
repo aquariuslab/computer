@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* Part 2: 1,000 allocate-and-release pairs of 64 bytes. Every pair gets the same block back
    (eq. 17), the pool partitions after every step, and at the end the free list is one interval
    with no block leaked (canon invariant 5). The status is 0 only if all of it held. */

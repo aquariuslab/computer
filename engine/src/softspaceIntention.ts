@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The Ars §65 intention compiler as a program that runs in softspace.
  *

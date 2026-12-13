@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 // npm test: every compiled test except the original tests that judge softspace by comparing it
 // with the host (the RV32 reference simulator, JavaScript's arithmetic, a BigInt reference, the
 // host's printf, llvm-objcopy). Those files are kept unchanged and run with `npm run test:all`;

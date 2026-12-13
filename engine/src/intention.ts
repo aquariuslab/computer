@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The intention compiler of Ars Hermetica Computandi, §§60–72, over 𝕂 = ℚ(√2, √3, √5).
  *

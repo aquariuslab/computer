@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * Tests run softspace through the aquarius binary (bin/aquarius.js, `aq`) and take their
  * evidence from those runs: the exit status, the exact rewind, the agreement of a direct run

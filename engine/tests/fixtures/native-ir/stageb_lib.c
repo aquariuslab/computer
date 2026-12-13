@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* The second object of the stage B program: data that the first object uses. */
 const char lib_name[] = "stageb_lib";
 static int scale_table[3] = {3, 5, 7};

@@ -1,4 +1,5 @@
 #!/bin/sh
+# Authored by: @greebledmind
 # Rebuild memory_probe.bin with Homebrew LLVM (Apple clang has no RISC-V target).
 # One object, everything in .text, -mno-relax: the assembler resolves every
 # reference, so no linker is needed. The script fails if any relocation remains.

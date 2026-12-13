@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* Stage B: RV32IM machine code run by the word law. Linked from two objects
  * (stageb.c, stageb_lib.c) by the engine's stage-0 loader (src/rv32Link.ts), with
  * globals, strings, function pointers in data and a switch jump table. */

@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* stdio.h for programs run by aq softspace: output goes to the UART (see softspace.h). */
 #ifndef SOFTSPACE_STDIO_H
 #define SOFTSPACE_STDIO_H

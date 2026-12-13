@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The universal lift machine: the native word law with its two declared primitives,
  * addressing and dispatch, built from lifts and routing.

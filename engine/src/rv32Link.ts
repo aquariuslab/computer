@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * Stage-0 loader: links RV32 ELF relocatable objects (from clang) into one memory image
  * for computer's RV32 platform. It replaces the llvm-objcopy and Python call patching the

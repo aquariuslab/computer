@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * liftCircuitReuse: a lift circuit that is built once and run again on new inputs.
  *

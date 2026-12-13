@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /*
  * softspace_math.c: sqrt, sin, cos, log2 and log10 for double, in integer code (RV32IM has no
  * floating-point unit), for programs run under the softspace word law.

@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * Relational gluing across a network of vessels (Principia Computandi Monadica §5).
  *

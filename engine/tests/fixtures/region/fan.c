@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* The papers' two-addition loop (Generating Functions §5, the fan graph): f += s; s += f, n times,
    in machine arithmetic mod 2^32. Its state (f, s) evolves by U = [[1,1],[1,2]], det U = 1. */
 #include <stdint.h>

@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* Part 2: a program that needs more than its first window (84 KiB): 48 live blocks of 4 KiB
    (192 KiB) from the reserve, filled and summed, then released. Status 0 when the sum is right and the pool partitions with every free cell blank. */
 #include <stdlib.h>

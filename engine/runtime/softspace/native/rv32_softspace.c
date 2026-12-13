@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /*
  * rv32_softspace.c: the RV32 word law in the C11 softspace substrate (aquarius-ramblings canon v2),
  * beside the JavaScript law (src/rv32WordLaw.ts, unchanged). aq runs a program here by default

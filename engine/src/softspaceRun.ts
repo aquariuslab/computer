@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * `aq softspace run | emit-c | census`: compile C, C++, Rust or LLVM IR to the native
  * format and run it under the softspace word law, then rewind the run and check that

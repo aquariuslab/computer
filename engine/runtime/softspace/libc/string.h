@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* string.h for programs run by aq softspace. */
 #ifndef SOFTSPACE_STRING_H
 #define SOFTSPACE_STRING_H

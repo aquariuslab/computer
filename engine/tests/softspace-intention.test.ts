@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The Ars Hermetica intention compiler (§§60–72): the restricted instruction algebra on 𝕂,
  * constructive reachability, inverse construction, the three outcomes, linear control,

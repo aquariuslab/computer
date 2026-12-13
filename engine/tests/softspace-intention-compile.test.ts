@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * An intention as a kind of `aq compile` (src/intentionCompileStage.ts).
  *

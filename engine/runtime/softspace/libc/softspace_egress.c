@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /*
  * softspace_egress.c: the one way an RV32 program writes out (Highwayman minimal egress,
  * aquarius-ramblings docs/PURE_SOFTSPACE_CANON_V2_PLAYBOOK.md section 4).

@@ -1,3 +1,4 @@
+<!-- Authored by: @greebledmind -->
 # cross-checks (not part of `npm test`)
 
 The test suite takes its evidence from softspace runs through the aquarius binary

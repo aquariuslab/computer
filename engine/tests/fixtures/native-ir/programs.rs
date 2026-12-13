@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 // programs.rs: freestanding Rust for the native IR tests (Rust -> LLVM IR -> native IR -> C).
 #![no_std]
 

@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /*
  * Every user-level RV32IM operation at edge values, each by its own instruction (inline
  * assembly), with a digest of the results per operation printed as one line. Run directly

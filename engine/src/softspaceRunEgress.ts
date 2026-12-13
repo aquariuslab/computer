@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * softspaceRunEgress: RV32 runs whose output leaves only as Highwayman frames, as an addition
  * beside src/softspaceRun.ts (which is unchanged apart from the lines that select this path).

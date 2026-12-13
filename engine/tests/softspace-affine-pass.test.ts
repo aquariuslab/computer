@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The affine-composition pass: a native kernel form beside the CRT translation pass.
  *

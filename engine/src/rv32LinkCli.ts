@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * `node src/rv32LinkCli.ts OUT.bin OUT.json IN.o...`: the native linker (src/softspaceLink.ts)
  * as a build step (used by tests/fixtures/native-ir/build.sh). Writes the linked image, read

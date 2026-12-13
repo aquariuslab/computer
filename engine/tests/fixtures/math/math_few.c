@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* A few calls of each math function, small enough to run nested. */
 #include <stdint.h>
 #include <stdio.h>

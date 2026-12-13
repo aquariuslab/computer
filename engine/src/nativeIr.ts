@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * Native IR: a word-level reversible instruction set and its fixed interpreter.
  *

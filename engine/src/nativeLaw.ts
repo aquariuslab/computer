@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * A fixed native transition law U made of reversible rule lifts.
  *

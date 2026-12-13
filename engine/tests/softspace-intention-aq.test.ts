@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * `aq intention`: the Ars §§60–72 intention compiler through the aquarius binary.
  * Standing rule (owner, 2026-12-12): test evidence comes from softspace runs through the

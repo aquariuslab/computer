@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 import { after, describe, it } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';

@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * Certified optimization connected to programs (roadmap part 5, steps 2–4).
  *

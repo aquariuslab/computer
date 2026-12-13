@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The common field 𝕂 = ℚ(√2, √3, √5), computed exactly.
  *

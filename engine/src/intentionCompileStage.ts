@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * An intention as a kind of `aq compile` (owner, 2026-12-13: an intention as a kind in `aq compile`).
  *

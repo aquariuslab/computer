@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * Operator algebra and generating functions, computed exactly over ℚ and 𝕂.
  *

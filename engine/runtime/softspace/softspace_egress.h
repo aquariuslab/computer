@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /*
  * softspace_egress.h: softspace.h (unchanged beside it) for programs whose output leaves only as
  * Highwayman frames. aq puts it in front of a program (clang -include), so it defines the

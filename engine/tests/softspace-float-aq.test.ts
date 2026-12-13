@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';

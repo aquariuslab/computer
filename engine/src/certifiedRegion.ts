@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * Certified optimization of linear regions: the paper's compile_region, made concrete.
  *

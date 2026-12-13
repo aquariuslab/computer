@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The operations of tests/fixtures/float/batch-N.c, as generated: inputs only. Their results
  * are what `aq` records; this list lets the cross-check compare those records with JavaScript.

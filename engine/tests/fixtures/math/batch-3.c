@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 #include <stdint.h>
 #include <stdio.h>
 double sqrt(double); double sin(double); double cos(double); double log2(double); double log10(double);

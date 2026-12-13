@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The canonical RV32IMA core compiled into one fixed native transition law, and
  * the eq. 19 refinement check against Rv32IrReferenceAdapter.

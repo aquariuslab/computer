@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The native word law: one fixed, reversible transition rule that runs native IR
  * programs stored as data.

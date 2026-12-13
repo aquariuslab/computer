@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The mod-m statements of `aq intention` (evolution, family, investigate) as cases of the pass
  * (src/affinePass.ts): a step written a·x + b by the affine-composition form, an evolution by the

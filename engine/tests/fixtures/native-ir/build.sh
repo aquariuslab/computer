@@ -1,4 +1,5 @@
 #!/bin/sh
+# Authored by: @greebledmind
 # Rebuild the native IR fixtures with Homebrew LLVM (and rustc for programs.rs):
 #   programs.ll         C as LLVM IR (riscv32, -O1): the front end's input
 #   programs.rv32.bin   the same C as RV32IM machine code, for computer's reference

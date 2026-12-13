@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * Ars §71, the higher-order step: "A higher-order cavity can investigate multiple such compilers,
  * discover their shared structure and derive more general certified domains of applicability."

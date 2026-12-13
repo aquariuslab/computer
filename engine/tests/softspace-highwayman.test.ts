@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * Highwayman egress (aquarius-ramblings playbook §4): what leaves softspace is a payload and one
  * 88-byte HWM1 frame that binds it, and no other byte.

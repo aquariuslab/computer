@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The softspace word law executing RV32IM machine code from memory, one instruction per
  * step, reversibly (stage B).

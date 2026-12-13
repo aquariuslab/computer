@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The certified-region kernel, repaired (roadmap part 5, step 1), beside src/certifiedRegion.ts,
  * which is unchanged and whose proposer and certificate checks this module uses.

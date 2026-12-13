@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The specification language of the intention compiler (Ars Hermetica §70: "a specification
  * language, exact field arithmetic, … a constraint solver, a program synthesizer, an independent

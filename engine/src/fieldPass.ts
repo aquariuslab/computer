@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The word-shape form of the pass (src/affinePass.ts): the search for the shortest word over
  * 𝕂 = ℚ(√2, √3, φ), Ars Hermetica §§63–66, with every word shape as one element.

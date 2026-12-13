@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 #include <stdint.h>
 #include <stdio.h>
 double __adddf3(double, double); double __subdf3(double, double); double __muldf3(double, double); double __divdf3(double, double);

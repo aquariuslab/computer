@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The Metal stacked host writes out only under Highwayman frames, and stays resident between aq
  * commands (runtime/src/stacked_capacity_metal_host.mm, runtime/src/stackedNativeService.ts).

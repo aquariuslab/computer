@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The native softspace linker: RV32 objects linked inside Pass-H vaults.
  *

@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /*
  * Laws of sqrt, sin, cos, log2 and log10, checked by the program itself under the softspace
  * law: no answer comes from outside the run. Each law that fails prints a line; main returns

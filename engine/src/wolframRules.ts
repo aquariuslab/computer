@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * Wolfram rules as field objects, packed reversible rule operations, and the
  * Rule 90 spacetime generating function.

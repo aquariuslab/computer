@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * Binary → derived rules → native realization (Wolfram eq. 23; §5.1: "a static translator can specialize
  * a binary into a network of native configurations"), for the native law under the contract `final`.

@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * softspaceRunNative: RV32 runs in the C11 softspace substrate (runtime/softspace/native/rv32_softspace.c),
  * the default law for `aq softspace run --isa rv32` on the egress path (src/softspaceRunEgress.ts).

@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* time.h for programs run by aq softspace. The platform has no clock: time stands still at 0,
  * so a run gives the same output every time. */
 #ifndef SOFTSPACE_TIME_H

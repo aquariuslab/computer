@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* %f and %e checked against the host's printf (tests/softspace-libc.test.ts): exact decimal
  * values, rounded once with ties to even, at the edge classes and on random bit patterns. */
 #include <stdint.h>

@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* math.h for programs run by aq softspace (RV32IM: float and double in integer code,
  * runtime/softspace/libc/softspace_float.c).
  * Provided, exact: fabs fabsf fmax fmaxf fmin fminf rintf llround lround.

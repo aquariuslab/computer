@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /*
  * softspace_alloc.c: reversible allocation and release (Principia §8.2, eq. 17) with a
  * coalescing interval free list (aquarius-ramblings canon v2, invariant 5, IMP-5: "coalescing

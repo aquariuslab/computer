@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The checking kernel of the intention compiler, as one program that runs in softspace.
  *

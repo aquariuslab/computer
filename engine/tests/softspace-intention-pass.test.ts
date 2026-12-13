@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * `aq intention`: the mod-m statements (evolution, family, investigate) are decided by the pass
  * (src/affinePass.ts), and by the RV32 kernel only with --no-pass.

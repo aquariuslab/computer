@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /*
  * softspace_libc.c: the small C library linked into programs that `aq softspace run --isa rv32`
  * and the aq compile program stage run under the RV32 word law. Output goes to the UART and the

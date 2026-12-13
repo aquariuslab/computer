@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /*
  * rv32_nest: an RV32IM machine written in C, for running a program inside softspace.
  *

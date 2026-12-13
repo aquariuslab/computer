@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* Programs for `aq softspace run`: the UART tapes, the heap, argv, syscon and traps.
  * report() and echo_upper() avoid globals and string literals, so the same C also runs on
  * computer's RV32 reference (build.sh extracts .text only and defines TAPE_TEXT_ONLY). */

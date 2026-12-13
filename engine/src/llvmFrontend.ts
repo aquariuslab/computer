@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * LLVM IR (text) → native IR.
  *

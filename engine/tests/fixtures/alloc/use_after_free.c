@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /* negative_control: a cell written after its release is not blank, and the next allocation of
    its class ends the run with status 125. */
 #include <stdlib.h>

@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /*
  * programs.c: freestanding C for the native IR tests (C -> LLVM IR -> native IR -> C).
  * No libc, no globals: every function can also run on computer's RV32 reference.

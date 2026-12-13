@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * The word-shape form of the pass: the search of `aq intention` for the shortest word over
  * 𝕂 = ℚ(√2, √3, φ), with every word shape as one element.

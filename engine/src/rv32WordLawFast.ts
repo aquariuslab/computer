@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * rv32WordLawFast: the RV32 word law (src/rv32WordLaw.ts) with three speed-ups, as an addition
  * beside it. Rv32WordLaw is unchanged; `Rv32WordLawFast` extends it and replaces four of its

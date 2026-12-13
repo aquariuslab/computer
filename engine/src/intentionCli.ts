@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * `aq intention`: read a specification (src/intentionSpec.ts), let the host propose an answer
  * for each statement (src/intention.ts), and have the softspace kernel decide it

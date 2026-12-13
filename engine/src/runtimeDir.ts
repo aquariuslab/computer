@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /**
  * resolveRuntimeDir, the same as in src/localServer.ts, in a module of its own: the compiler needs only this,
  * and importing src/localServer.ts loads node:http (and with it undici, about 17 ms) on every `aq` command.

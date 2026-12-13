@@ -1,3 +1,4 @@
+// Authored by: @greebledmind
 /*
  * softspace_float.c: IEEE 754 binary32 and binary64 arithmetic in integer code, for RV32IM
  * programs (no F or D extension) run under the softspace word law.
