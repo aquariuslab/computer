@@ -232,6 +232,7 @@ export async function loadStackedNativeService(runtimeDirOverride?: string) {
   return await import(stUrl);
 }
 export * from './softspaceUniversal.ts';
+export * from './softspaceIncrementalSeal.ts';
 
 export * from './monadPathways.ts';
 export * from './softspaceTranscompiler.ts';

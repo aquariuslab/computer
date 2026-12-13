@@ -326,6 +326,74 @@ uint32_t ss_crystal_monolayer_index(uint32_t phase0, uint32_t phase_n);
 void ss_crystal_project_habit(uint64_t personal_salt, uint64_t monolayers,
                               const float spectrum32[32], SsCrystalHabit *out);
 
+/* ── 11. Incremental Seal: O(changed) Commits, Sparse Involutory Patches ───── */
+
+/* A sealed slab of Pass-H carriers whose macrostate digest is a keyed, position-bound
+ * additive sum  D = sum_i PRF_k(i, carrier_i)  (two independent 64-bit lanes, 128 bits).
+ * Changing carrier i updates D with one subtraction and one addition, so a commit costs
+ * what it changes; the update is an exact add/sub pair, so undo restores the seal bit
+ * for bit. Carriers are tagged with a vault key that stays fixed across epochs; the
+ * four-carrier header seals (D, nbytes, domain, epoch) under a 128-bit key. */
+
+typedef struct {
+    uint64_t lo;
+    uint64_t hi;
+} SsDigest128;
+
+typedef struct {
+    SsCarrier16 header[4];
+    SsCarrier16 *particles;
+    size_t nbytes;
+    size_t count;
+    uint32_t domain;
+    uint32_t epoch;
+    uint32_t carrier_key;
+    uint64_t k[4];
+    SsDigest128 sum;
+    SsTraffic traffic;
+} SsSealVault;
+
+typedef struct {
+    uint32_t index;
+    SsCarrier16 x;
+} SsSealPatchEntry;
+
+typedef struct {
+    SsCarrier16 before[4];
+    SsCarrier16 after[4];
+    SsSealPatchEntry *entries;
+    size_t entry_count;
+    size_t nbytes;
+    SsDigest128 delta;
+    uint32_t domain;
+    uint32_t from_epoch;
+    uint32_t to_epoch;
+} SsSealPatch;
+
+int ss_seal_init(SsSealVault *v, const void *data, size_t n, uint32_t domain,
+                 uint32_t epoch, const uint8_t key[16]);
+void ss_seal_free(SsSealVault *v);
+
+/* Full audit: every carrier MAC, the re-derived sum, and the header. O(n), parallel. */
+int ss_seal_verify(SsSealVault *v, uint32_t expected_epoch);
+/* Full audit followed by payload decode. */
+int ss_seal_read(SsSealVault *v, uint32_t expected_epoch, void *out, size_t n);
+/* Header check plus MAC check of the touched carriers only. O(len). */
+int ss_seal_read_range(SsSealVault *v, uint32_t expected_epoch, size_t offset,
+                       void *out, size_t len);
+
+/* Writes len bytes at offset and advances from_epoch -> to_epoch. O(len). When patch is
+ * non-NULL (zero-initialized), it receives the sparse involutory patch for this commit. */
+int ss_seal_commit_range(SsSealVault *v, uint32_t from_epoch, uint32_t to_epoch,
+                         size_t offset, const void *data, size_t len, SsSealPatch *patch);
+/* Whole-buffer commit (same shape as ss_vault_commit): re-seals only carriers that differ. */
+int ss_seal_commit(SsSealVault *v, uint32_t from_epoch, uint32_t to_epoch,
+                   const void *data, size_t n, SsSealPatch *patch);
+
+/* Applies the patch at from_epoch or exactly undoes it at to_epoch. Fails closed. */
+int ss_seal_patch_toggle(SsSealVault *v, const SsSealPatch *p);
+void ss_seal_patch_free(SsSealPatch *p);
+
 #ifdef __cplusplus
 }
 #endif
