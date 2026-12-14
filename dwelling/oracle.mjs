@@ -29,10 +29,11 @@ function sha256Buf(data) {
 
 export function siphash24_128(msgBuf, keyBuf = DEFAULT_HOP_KEY) {
   if (keyBuf.length !== 16) throw new RangeError('a Highwayman key is 16 bytes');
-  const k0l = keyBuf.readUInt32LE(0);
-  const k0h = keyBuf.readUInt32LE(4);
-  const k1l = keyBuf.readUInt32LE(8);
-  const k1h = keyBuf.readUInt32LE(12);
+  const kv = new DataView(keyBuf.buffer, keyBuf.byteOffset, 16);
+  const k0l = kv.getUint32(0, true);
+  const k0h = kv.getUint32(4, true);
+  const k1l = kv.getUint32(8, true);
+  const k1h = kv.getUint32(12, true);
 
   let v0l = (0x70736575 ^ k0l) >>> 0, v0h = (0x736f6d65 ^ k0h) >>> 0;
   let v1l = (0x6e646f6d ^ k1l ^ 0xee) >>> 0, v1h = (0x646f7261 ^ k1h) >>> 0;

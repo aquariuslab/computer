@@ -123,11 +123,14 @@ static uint64_t steps;
 static char reason[160];
 static uint64_t bits_value, bits_tag, bits_place, bits_control, bits_device, mem_log_bits, full_steps, transfers, peak_bits, entries, peak_entries;
 
-/* Live INV-003 wave-boundary Highwayman state */
+/* Live INV-003 wave-boundary Highwayman + 16 KiB L1d RCU Blackboard state */
+static SsRcuBlackboard256 g_rcu_bb;
+_Static_assert(sizeof(g_rcu_bb.shards) == 16384u, "g_rcu_bb shards must be 16 KiB L1d");
 static SsHwm1Sl2_88 g_wave_env;
 static SsDaatSep20  g_last_daat;
 static uint64_t     g_hwm1_wave_steps;
 static uint64_t     g_daat_shard_seals;
+static uint32_t     g_bb_shards_active;
 static uint64_t     g_next_wave_step;
 static uint8_t      g_run_key[16];
 static uint64_t     g_run_k0, g_run_k1;
@@ -150,16 +153,19 @@ static void inv003_wave_seam(uint32_t cur_pc, uint32_t cur_a0) {
     g_inv003_ok = 0;
   }
 
-  memset(&g_last_daat, 0, sizeof(g_last_daat));
-  g_last_daat.magic = SS_HWM_MAGIC_DAAT;
-  g_last_daat.tag = 3u; /* INV-003 wave seam */
-  g_last_daat.arity = 1u;
-  g_last_daat.ref_id = 0x52563332u;
-  g_last_daat.epoch = (uint32_t)(g_hwm1_wave_steps & 0xffffffffu);
-  g_last_daat.rel_code = cur_pc ^ cur_a0;
-  ss_daat20_seal(&g_last_daat, g_run_k0, g_run_k1);
+  /* Live 16 KiB L1d RCU Blackboard single-writer shard commit + SsDaatSep20 seal (0 B IPC) */
+  uint32_t shard_idx = (uint32_t)((g_hwm1_wave_steps - 1ull) & (SS_HWM_TOTAL_SHARDS - 1u));
+  SsRcuShard64 prev_snap;
+  if (ss_rcu_bb_read_shard(&g_rcu_bb, shard_idx, &prev_snap) && prev_snap.completed_waves == 0ull) {
+    g_bb_shards_active++;
+  }
+  uint64_t metric_q16 = ((uint64_t)(cur_pc ^ cur_a0)) | ((uint64_t)(g_hwm1_wave_steps & 0xffffffffull) << 32);
+  if (!ss_rcu_bb_publish_shard(&g_rcu_bb, shard_idx, metric_q16, steps, 2u, 1u,
+                               g_wave_env.state_root, &g_last_daat, g_run_k0, g_run_k1)) {
+    g_inv003_ok = 0;
+  }
   g_daat_shard_seals++;
-  if (!ss_daat20_verify(&g_last_daat, g_run_k0, g_run_k1)) {
+  if (!ss_daat20_verify(&g_last_daat, g_run_k0, g_run_k1) || g_rcu_bb.internal_ipc_bytes != 0ull) {
     g_inv003_ok = 0;
   }
 }
@@ -240,7 +246,7 @@ static inline void st(uint32_t a, uint32_t n, uint32_t v) {
   if (n > 1) p[1] = (uint8_t)(v >> 8);
   if (n > 2) { p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 }
-static inline uint32_t sext(uint32_t v, int bits) { return (uint32_t)((int32_t)(v << (32 - bits)) >> (32 - bits)); }
+static inline uint32_t sext(uint32_t v, int bits) { return (uint32_t)((int32_t)((uint32_t)v << (32 - bits)) >> (32 - bits)); }
 
 typedef enum { OP_ILL, OP_LUI, OP_AUIPC, OP_JAL, OP_JALR, OP_BR, OP_LD, OP_ST, OP_IMM, OP_REG, OP_FENCE } kind_t;
 
@@ -334,9 +340,9 @@ static uint32_t *src_tgt; static uint16_t *src_idx;
 static uint32_t imm_of(uint32_t w, kind_t k) {
   switch (k) {
     case OP_LUI: case OP_AUIPC: return w & 0xfffff000u;
-    case OP_JAL: return (uint32_t)((((int32_t)w >> 31) << 20) | (((w >> 12) & 255) << 12) | (((w >> 20) & 1) << 11) | (((w >> 21) & 1023) << 1));
-    case OP_BR: return (uint32_t)((((int32_t)w >> 31) << 12) | (((w >> 7) & 1) << 11) | (((w >> 25) & 63) << 5) | (((w >> 8) & 15) << 1));
-    case OP_ST: return (uint32_t)((((int32_t)w >> 25) << 5) | ((w >> 7) & 31));
+    case OP_JAL: return ((uint32_t)((int32_t)w >> 31) << 20) | (((w >> 12) & 255u) << 12) | (((w >> 20) & 1u) << 11) | (((w >> 21) & 1023u) << 1);
+    case OP_BR: return ((uint32_t)((int32_t)w >> 31) << 12) | (((w >> 7) & 1u) << 11) | (((w >> 25) & 63u) << 5) | (((w >> 8) & 15u) << 1);
+    case OP_ST: return ((uint32_t)((int32_t)w >> 25) << 5) | ((w >> 7) & 31u);
     default: return (uint32_t)((int32_t)w >> 20);
   }
 }
@@ -813,8 +819,8 @@ static void build_table(uint32_t lo, uint32_t hi) {
     if (k == OP_JALR) { jalr_site[widx(p)] = ++njalr; continue; }
     if (k != OP_JAL && k != OP_BR) continue;
     uint32_t imm;
-    if (k == OP_JAL) imm = (uint32_t)((((int32_t)w >> 31) << 20) | (((w >> 12) & 255) << 12) | (((w >> 20) & 1) << 11) | (((w >> 21) & 1023) << 1));
-    else imm = (uint32_t)((((int32_t)w >> 31) << 12) | (((w >> 7) & 1) << 11) | (((w >> 25) & 63) << 5) | (((w >> 8) & 15) << 1));
+    if (k == OP_JAL) imm = ((uint32_t)((int32_t)w >> 31) << 20) | (((w >> 12) & 255u) << 12) | (((w >> 20) & 1u) << 11) | (((w >> 21) & 1023u) << 1);
+    else imm = ((uint32_t)((int32_t)w >> 31) << 12) | (((w >> 7) & 1u) << 11) | (((w >> 25) & 63u) << 5) | (((w >> 8) & 15u) << 1);
     const uint32_t t = p + imm;
     if ((t & 3) || !in_range_q(t)) continue;
     const uint32_t ti = widx(t);
@@ -967,7 +973,9 @@ static int handle_request(int framed) {
   uint32_t x0[32]; memcpy(x0, x, sizeof x0);
   const uint32_t pc0 = pc;
 
-  /* Initialize live INV-003 wave-boundary SsHwm1Sl2_88 + SsDaatSep20 seam state */
+  /* Initialize live INV-003 wave-boundary SsHwm1Sl2_88 + SsDaatSep20 + 16 KiB SsRcuBlackboard256 */
+  ss_rcu_bb_init(&g_rcu_bb);
+  g_bb_shards_active = 0u;
   memcpy(g_run_key, key, 16);
   memcpy(&g_run_k0, key, 8);
   memcpy(&g_run_k1, key + 8, 8);
@@ -1166,11 +1174,20 @@ static int handle_request(int framed) {
   out32(rl); out_bytes((const uint8_t *)reason, rl);
   out_bytes(out_copy_buf, out_n);
 
+  /* Fold live 16 KiB L1d RCU Blackboard into SsSsz2_728 and verify (0 B internal IPC) */
+  SsSsz2_728 bb_ssz2;
+  memset(&bb_ssz2, 0, sizeof(bb_ssz2));
+  bb_ssz2.addressable_agents = SS_HWM_TOTAL_SHARDS;
+  ss_rcu_bb_fold_ssz2(&g_rcu_bb, &bb_ssz2, g_run_key);
+  const int ssz2_ok = ss_ssz2_verify(&bb_ssz2, g_run_key) &&
+                      (g_rcu_bb.internal_ipc_bytes == 0ull) &&
+                      (g_bb_shards_active >= 1u);
+
   /* INV-003 authenticated wave-seam trailer (inside the HWM1 payload, 0 intermediate egress bytes) */
   out32(RV32_INV3_TRAILER_MAGIC);
   out64(g_hwm1_wave_steps);
   out64(g_daat_shard_seals);
-  out32((uint32_t)(g_inv003_ok && inv003_neg_epoch_ok));
+  out32((uint32_t)(g_inv003_ok && inv003_neg_epoch_ok && ssz2_ok));
   out32((uint32_t)inv003_neg_epoch_ok);
   out32(0u); /* intermediate_egress_bytes == 0 */
   uint8_t env_raw[sizeof(SsHwm1Sl2_88)];
@@ -1179,6 +1196,9 @@ static int handle_request(int framed) {
   memcpy(daat_raw, &g_last_daat, sizeof(daat_raw));
   out_bytes(env_raw, sizeof(env_raw));
   out_bytes(daat_raw, sizeof(daat_raw));
+  out32(g_bb_shards_active);
+  out64(g_rcu_bb.internal_ipc_bytes);
+  out32((uint32_t)ssz2_ok);
 
   seal_and_emit_egress(key, ((hwm_u64)end_kind << 32) | (hwm_u64)end_value, (hwm_u64)instructions, framed);
   ss_vault_free(&vault);

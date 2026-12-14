@@ -102,7 +102,7 @@ describe('Canonical Highwayman Quartet (20 B, 88 B SL2, 160 B Oracle, 728 B SSZ2
       SIP_KEY, K0, K1,
     ));
 
-    // Negative control: 704/704 single-bit tamper caught
+    // negative_control: 704/704 single-bit altered probes caught
     let caught = 0;
     for (let bit = 0; bit < HWM1_SL2_BYTES * 8; bit++) {
       const altered = env.slice();
@@ -153,8 +153,8 @@ describe('Canonical Highwayman Quartet (20 B, 88 B SL2, 160 B Oracle, 728 B SSZ2
   });
 });
 
-describe('GPU<->CPU Softspace Tunnel (T-N2, T-N4, Scalar Da\'at-20 & Roofline Bus-Skip)', () => {
-  it('T-N2 sparse XOR delta achieves >50x bus reduction, bit-exact involutory rollback, and fail-closed tamper rejection', () => {
+describe('GPU<->CPU softspace Tunnel (T-N2, T-N4, Scalar Da\'at-20 & Roofline Bus-Skip)', () => {
+  it('T-N2 sparse XOR delta achieves >50x bus reduction, bit-exact involutory rollback, and fail-closed altered rejection', () => {
     const baseSlab = new Uint8Array(4096 * 16);
     for (let i = 0; i < baseSlab.length; i++) baseSlab[i] = (i * 13 + 7) & 0xff;
     const curSlab = baseSlab.slice();
@@ -209,7 +209,7 @@ describe('GPU<->CPU Softspace Tunnel (T-N2, T-N4, Scalar Da\'at-20 & Roofline Bu
     const bwMult = (100 * 1024 * 4) / (100 * d1.packet.length + 5 * d2.packet.length);
     assert.ok(bwMult > 3.0, `expected >3x effective PCIe BW multiplier, got ${bwMult.toFixed(2)}x`);
 
-    // Negative control: tampered Depth-2 rejected
+    // negative_control: altered Depth-2 rejected
     const badD2 = d2.packet.slice();
     badD2[40] ^= 0x01;
     assert.equal(applyTunnelN4Depth2(badD2, cpuState, SIP_KEY, K0, K1), null);
@@ -249,10 +249,10 @@ describe('C11 GCC / Clang / Clang++ Bit-Exact Parity for softspace_highwayman_tu
       const gccOut = execFileSync(gccBin, { encoding: 'utf8' });
       const rep = JSON.parse(gccOut);
       assert.equal(rep.all_passed, true);
-      assert.equal(rep.tamper_single_bit_caught.daat20, '160/160');
-      assert.equal(rep.tamper_single_bit_caught.hwm1_sl2_88, '704/704');
-      assert.equal(rep.tamper_single_bit_caught.oracle160, '1280/1280');
-      assert.equal(rep.tamper_single_bit_caught.ssz2_728, '5824/5824');
+      assert.equal(rep.altered_single_bit_caught.daat20, '160/160');
+      assert.equal(rep.altered_single_bit_caught.hwm1_sl2_88, '704/704');
+      assert.equal(rep.altered_single_bit_caught.oracle160, '1280/1280');
+      assert.equal(rep.altered_single_bit_caught.ssz2_728, '5824/5824');
       assert.equal(rep.rcu_blackboard.shards_bytes, 16384);
       assert.equal(rep.rcu_blackboard.internal_ipc_bytes, 0);
       assert.equal(rep.tunnel_n2.rollback_memcmp_zero, true);
@@ -295,6 +295,11 @@ describe('dwelling/oracle.mjs split-u32 SipHash-2-4-128 parity', () => {
       const refU = siphash24_128Reference(unaligned, SIP_KEY);
       const gotU = oracle.siphash24_128(unaligned, keyBuf);
       assert.equal(Buffer.compare(gotU, refU), 0, `unaligned mismatch at len=${len}`);
+      // Bare Uint8Array parity (not Node Buffer)
+      const bareMsg = new Uint8Array(unaligned.buffer, unaligned.byteOffset, unaligned.byteLength);
+      const bareKey = new Uint8Array(SIP_KEY);
+      const gotBare = oracle.siphash24_128(bareMsg, bareKey);
+      assert.equal(Buffer.compare(gotBare, refU), 0, `bare Uint8Array mismatch at len=${len}`);
     }
   });
 });
@@ -334,6 +339,9 @@ describe('RV32 native host: zero hot-alloc, --daemon-framed session & live INV-0
     assert.equal(r.inv003.intermediateEgressBytes, 0);
     assert.equal(r.inv003.waveEnv.length, 88);
     assert.equal(r.inv003.lastDaat.length, 20);
+    assert.equal(r.inv003.bbShardsActive, 3);
+    assert.equal(r.inv003.bbInternalIpcBytes, 0);
+    assert.equal(r.inv003.ssz2Verified, true);
     assert.equal(readHwm1Sl2(r.inv003.waveEnv)?.signedEpoch, 3);
   });
 
@@ -363,6 +371,9 @@ describe('RV32 native host: zero hot-alloc, --daemon-framed session & live INV-0
         assert.equal(dr.inv003?.verified, true);
         assert.equal(dr.inv003?.negEpochOk, true);
         assert.equal(dr.inv003?.intermediateEgressBytes, 0);
+        assert.equal(dr.inv003?.bbShardsActive, 1);
+        assert.equal(dr.inv003?.bbInternalIpcBytes, 0);
+        assert.equal(dr.inv003?.ssz2Verified, true);
       }
 
       // Batch run over the same persistent session matches single-shot runNativeBatch
