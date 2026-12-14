@@ -1,0 +1,31 @@
+{
+  "id": "c83-gjk-epa-signed-distance-witness",
+  "prefix": "gjw",
+  "cycle": 83,
+  "stratum": 7,
+  "domain": "convex-collision-geometry",
+  "title": "GJK Distance and EPA Penetration with Witness Points for Convex Hulls",
+  "lawLine": "The widest slab between is the distance.",
+  "opticalLaw": "Two convex mounts clear each other by the width of the widest slab that fits between them, and one point on each stands exactly that far apart. When they interfere, the least shift that frees them is the depth of the origin inside their difference body, taken along the normal of its nearest face.",
+  "ioSignature": "int gjw_query(const gjw_v3 *a, int na, const gjw_v3 *b, int nb, gjw_result *out) -> 0 separate | 1 overlapping or touching | -1 bad argument (1 <= na, nb <= 64; out: status, distance, depth, unit normal from A toward B, witness points pa and pb, iterations) ; double gjw_signed_distance(const gjw_v3 *a, int na, const gjw_v3 *b, int nb) -> distance | -depth | NaN",
+  "invariants": [
+    "apart: |pb - pa| is the distance, pb - pa is the distance times the unit normal, and the slab between the hulls along the normal has that width",
+    "overlapping: pa - pb is the depth times the normal, the overlap along the normal is the depth, and moving B by the depth plus 1e-6 along the normal leaves a gap of 1e-6",
+    "6000 box pairs under one rigid motion match the closed form for boxes within 1e-9, and exact touching is reported as depth 0",
+    "seeded polytopes of 4 to 20 points match the exhaustive vertex-face and edge-edge distance and the exhaustive separating-axis depth",
+    "unit cubes at gaps 1, sqrt 2 and sqrt 3 and at overlap depth 0.5 give those values within 1e-12",
+    "a NaN coordinate, an empty set, more than 64 points or a null result is refused with -1, and an altered answer fails its certificate"
+  ],
+  "selfcheck": "gjw_selfcheck",
+  "port": "gjw_port",
+  "portMeaning": "the excitation on a 2^-16 grid places an integer box B (centre in [-7, 7]^3, half-widths 1 to 3) beside an integer box A at the origin, and the query is checked against the closed form for boxes; y = { status, distance, depth, centre of B (3), summed half-widths (3) }",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_e7_gjk_epa_convex_distance",
+      "sharedInvariant": "Unit-half-width cubes at centre offsets (3, 0, 0), (3, 3, 0) and (3, 3, 3) are 1, sqrt 2 and sqrt 3 apart, and at offset (1.5, 0.2, 0.1) they overlap by 0.5 along x.",
+      "transferLaw": "The Cycle 80 kernel answers for two hull structs; this one takes the point arrays of an instance it has never seen and returns the same distance, depth and normal with a witness point on each body."
+    }
+  ]
+}

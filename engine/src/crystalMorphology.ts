@@ -100,6 +100,22 @@ export interface CrystallizedOperator {
   hilbertKey?: number;
   stratum?: number;
   aqssSealHex: string;
+  /** The law as it can be said on the glass: one complete sentence (growth capsules, cycle 81 on). */
+  lawLine?: string;
+  /** Composition port of a growth capsule: its one prefix and the two entry points a fused program calls. */
+  port?: OperatorPort;
+}
+
+/** The entry points a settled chain calls on a growth capsule (dwelling/growth/README.md). */
+export interface OperatorPort {
+  /** Every file-scope name of the sealed kernel begins with this prefix. */
+  prefix: string;
+  /** `int <selfcheck>(void)`: 0 when every invariant of the law holds. */
+  selfcheck: string;
+  /** `int <port>(const double *x, int n, double *y, int m)`: the excitation in, the law's response out. */
+  port: string;
+  /** What the port derives from the excitation and what it returns. */
+  meaning?: string;
 }
 
 export interface TwinningPlane {
@@ -111,6 +127,8 @@ export interface TwinningPlane {
   resonanceCosine: number;
   sharedInvariant: string;
   transferLaw: string;
+  /** Operator id whose compiled harness asserts `sharedInvariant` on silicon (explicit planes). */
+  assertedBy?: string;
 }
 
 export interface SeparableN5Critic {
@@ -167,6 +185,12 @@ export interface PersonalCrystalState {
   triAxis?: TriAxisEvolutionMetrics;
   foundingImageDigest?: string;
   criticWords?: Record<string, string>;
+  /**
+   * Operators whose sealed C11 kernel was isolated under the fusion transform (crystalFusion.ts),
+   * compiled alone with `-O3 -std=c11 -Wall -Wextra -Werror` and run on silicon. A chain drawn from
+   * these fuses into one translation unit on a vessel that has no compiler to ask.
+   */
+  fusion?: { isolatedC11: string[] };
 }
 
 export interface CrystalTypographyHabit {
@@ -505,6 +529,9 @@ export function mergeCrystalLattice(
       ? { expressiveEvolution: local.expressiveEvolution ?? remote.expressiveEvolution }
       : {}),
     ...(local.triAxis ?? remote.triAxis ? { triAxis: local.triAxis ?? remote.triAxis } : {}),
+    ...(local.fusion ?? remote.fusion
+      ? { fusion: { isolatedC11: Array.from(new Set([...(remote.fusion?.isolatedC11 ?? []), ...(local.fusion?.isolatedC11 ?? [])])).sort() } }
+      : {}),
   };
 }
 
@@ -783,6 +810,8 @@ export interface WorkshopCrystallizationInput {
   invariants?: string[];
   dependsOn?: string[];
   stratum?: number;
+  lawLine?: string;
+  port?: OperatorPort;
 }
 
 /**
@@ -884,6 +913,8 @@ export function crystallizeWorkshopTurn(
     hilbertKey: hilbertKeyFromSpectrum32(ir.u32Spectrum),
     stratum: input.stratum,
     aqssSealHex: ir.vaultHeaderHex,
+    ...(input.lawLine ? { lawLine: input.lawLine } : {}),
+    ...(input.port ? { port: input.port } : {}),
   };
 
   // 4. Forge Cross-Domain Twinning Plane across distinct domains where H_32 isomorphism peaks
@@ -991,6 +1022,55 @@ export function crystallizeWorkshopTurn(
     twinning,
     critic,
   };
+}
+
+/**
+ * Forges one explicit cross-domain twinning plane between two operators that are both in the
+ * lattice. Unlike the plane a workshop turn finds by spectral resonance alone, an explicit plane
+ * states its shared invariant in words and names the operator whose compiled harness asserts it.
+ * The resonance recorded is the measured H_32 cosine of the two facets, whatever its size.
+ * Returns the identity unchanged (and `plane: null`) when either facet is absent.
+ */
+export function forgeExplicitTwinningPlane(
+  identity: MonadIdentity,
+  spec: { facetA: string; facetB: string; sharedInvariant: string; transferLaw: string; assertedBy: string }
+): { identity: MonadIdentity; plane: TwinningPlane | null } {
+  const ensured = ensurePersonalCrystalState(identity);
+  const cr = ensured.crystal!;
+  const a = cr.operators.find((o) => o.id === spec.facetA);
+  const b = cr.operators.find((o) => o.id === spec.facetB);
+  if (!a || !b || a.id === b.id) return { identity, plane: null };
+  const slug = (id: string): string => id.replace(/^op_/, '').replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 40);
+  const plane: TwinningPlane = {
+    id: `bridge-${slug(a.id)}--${slug(b.id)}`,
+    facetA: a.id,
+    facetB: b.id,
+    domainA: a.domain,
+    domainB: b.domain,
+    resonanceCosine: Number(Math.abs(spectrumCosine(a.u32Spectrum, b.u32Spectrum)).toFixed(4)),
+    sharedInvariant: spec.sharedInvariant,
+    transferLaw: spec.transferLaw,
+    assertedBy: spec.assertedBy,
+  };
+  const nextCrystal: PersonalCrystalState = {
+    ...cr,
+    twinningPlanes: [...cr.twinningPlanes.filter((t) => t.id !== plane.id), plane].slice(-MAX_CRYSTAL_TWINNING),
+  };
+  const nextBase: Omit<MonadIdentity, 'vaultSealHex'> = { ...ensured, crystal: nextCrystal };
+  return { identity: { ...nextBase, vaultSealHex: computeIdentityVaultSeal(nextBase) }, plane };
+}
+
+/**
+ * Records which operators' sealed C11 kernels passed the fusion transform on silicon. The list is
+ * replaced as a whole (sorted, deduplicated, restricted to operators in the lattice).
+ */
+export function recordIsolatedKernels(identity: MonadIdentity, operatorIds: readonly string[]): MonadIdentity {
+  const ensured = ensurePersonalCrystalState(identity);
+  const cr = ensured.crystal!;
+  const present = new Set(cr.operators.map((o) => o.id));
+  const isolatedC11 = Array.from(new Set(operatorIds.filter((id) => present.has(id)))).sort();
+  const nextBase: Omit<MonadIdentity, 'vaultSealHex'> = { ...ensured, crystal: { ...cr, fusion: { isolatedC11 } } };
+  return { ...nextBase, vaultSealHex: computeIdentityVaultSeal(nextBase) };
 }
 
 /**
@@ -2390,6 +2470,8 @@ export function composeSovereignIdentity(base: MonadIdentity, overlay: Sovereign
     ...(triAxis ? { triAxis } : {}),
     ...(bcr?.foundingImageDigest ? { foundingImageDigest: bcr.foundingImageDigest } : {}),
     ...(Object.keys(criticWords).length > 0 ? { criticWords } : {}),
+    // the fusion ledger is a fact about canonical kernels: it travels with the base
+    ...(bcr?.fusion ? { fusion: { isolatedC11: bcr.fusion.isolatedC11.slice() } } : {}),
   };
   const totalImprints = base.totalImprints + nonNegative(p.imprints);
   const composed: Omit<MonadIdentity, 'vaultSealHex'> = {

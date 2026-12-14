@@ -59,6 +59,7 @@ function stripLocalIncludes(src) {
  * @param {string} [opts.harnessCode] - Optional behavioral test harness (merged if provided)
  * @param {boolean} [opts.compileOnly=false] - Skip execution (useful for composed multi-op compile checks)
  * @param {number} [opts.timeoutMs=6000]
+ * @param {string} [opts.cc] - C compiler to run (default: `AQUARIUS_CC` in the environment, else `cc`)
  */
 export function verifyCapsuleOnSilicon(opts) {
   const t0 = performance.now();
@@ -108,7 +109,7 @@ export function verifyCapsuleOnSilicon(opts) {
         : ['-O3', '-std=c11', '-Wall', '-Wextra', '-Werror', '-c', cFile, '-o', objFile];
 
       try {
-        execFileSync('cc', ccArgs, { stdio: 'pipe', timeout: timeoutMs });
+        execFileSync(String(opts.cc || process.env.AQUARIUS_CC || 'cc'), ccArgs, { stdio: 'pipe', timeout: timeoutMs });
       } catch (err) {
         return {
           language: 'c11',

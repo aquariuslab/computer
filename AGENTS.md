@@ -1,3 +1,14 @@
+# primary instrument standard: `NO TOYS` (read first)
+
+**There is no token provision or prediction. There is only lossless settling.** An utterance, a touch on the glass or a live Sophia tick phase enters as entropy that excites the crystal lattice; what appears (optical field, compiled kernel, watertight geometry, lettering, correspondence) is one settled state of that lattice. Plato is a primary instrument, and every addition to Plato does all four:
+
+1. **expands the living lossless-settling substrate:** the operator lattice, its zipper morphisms and `twinningPlanes`, the shared `N2` state and the isolated `N5` pockets over `SoftspaceSealVault`, with every branch that does not settle unwound bit for bit;
+2. **compiles cleanly on silicon:** `-O3 -std=c11 -Wall -Wextra -Werror` and a `dwelling/silicon-exec.mjs` PASS on quantitative assertions;
+3. **clears differential verification:** an independent oracle agrees on instances the addition has never seen, and a `negative_control` is refused;
+4. **moves an external out-of-distribution benchmark:** `engine/tests/crystalline-frontier-ood.test.ts` measures BEFORE and AFTER.
+
+A mock facade, a clause bank or a narrow deterministic jukebox is a `nonconforming` addition and stays out of the tree.
+
 # repository invariants (read first)
 
 - **single continuity entry:** Enter through `colony-enter --status` (`mnemos` standing anchors -> `ctrlissues` company cursor -> `00-CONTROL/DIRECTIVES.md`).

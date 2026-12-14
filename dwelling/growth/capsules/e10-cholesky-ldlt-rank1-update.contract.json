@@ -1,0 +1,30 @@
+{
+  "id": "e10-cholesky-ldlt-rank1-update",
+  "prefix": "ldl",
+  "cycle": 82,
+  "stratum": 6,
+  "domain": "spd-factor-updates",
+  "title": "LDL^T Factorization with O(n^2) Rank-One Update and Guarded Downdate",
+  "lawLine": "A factor follows a rank-one change.",
+  "opticalLaw": "A least-squares fit of a wavefront gains or loses one measurement by a rank-one change of its normal matrix, and the factor follows in n squared steps. Taking a measurement out is allowed only while the matrix stays positive definite, and one scalar decides that before any entry moves.",
+  "ioSignature": "int ldl_factor(int n, const double *a, double *l, double *d) -> 0 | pivot k > 0 that is not positive | -1 (n at most 32, a row-major symmetric, l unit lower n*n, d n) ; int ldl_update(int n, double *l, double *d, const double *v, double sigma) -> 0 | pivot k > 0 a downdate would lose (l, d unchanged) | -1 (sigma is +1 or -1) ; void ldl_solve(int n, const double *l, const double *d, const double *b, double *x) ; void ldl_reconstruct(int n, const double *l, const double *d, double *a)",
+  "invariants": [
+    "after each of 120 updates and downdates at n = 8, 16 and 24 the factor equals a full refactorization within 1e-10",
+    "adding v v^T and subtracting it again returns L and D within 1e-10",
+    "a downdate past the boundary v^T A^-1 v = 1 is refused with L and D bit for bit unchanged, at the pivot a full factorization of the indefinite matrix names",
+    "the factor solves A x = b with relative residual below 1e-10 and agrees with conjugate gradients within 1e-10",
+    "ldl_factor names the first pivot of an indefinite matrix that is not positive, and refuses NaN"
+  ],
+  "selfcheck": "ldl_selfcheck",
+  "port": "ldl_port",
+  "portMeaning": "the excitation on a 2^-16 grid selects an integer 6 by 6 matrix M and an integer vector v; A = M^T M + 6 I is factored, downdated by v v^T where that stays definite and updated by v v^T; y = { n, trace A, v.v, det A, det(A + v v^T), the pivot that refuses A - v v^T or 0 }, all integers",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_e5_preconditioned_cg_cholesky",
+      "sharedInvariant": "A symmetric positive definite system has one solution: the LDL^T factor and conjugate gradients reach it within 1e-10 of each other.",
+      "transferLaw": "The factor kept current here is the exact form of the incomplete factor that preconditions the conjugate-gradient operator; after a rank-one change of the system the same solve costs n squared."
+    }
+  ]
+}

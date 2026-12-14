@@ -1,0 +1,801 @@
+// recursiveController.ts — the lossless settling controller: Deepen / Retry / Split / Stop
+//
+// A problem is not answered by one emission. It is excited, candidates are explored, and what does
+// not settle is unwound until one state stands that verifies itself. Four moves are open at every
+// node of that exploration, and one small policy, shared by every node at every depth, chooses
+// among them from what the node can see of itself (its checker verdicts, its confidence, how its
+// candidates agree, what compute is left):
+//
+//   Stop     return the best-supported candidate; the node is settled when that candidate verifies itself
+//   Retry    one more candidate of the same problem
+//   Deepen   one candidate from a deeper pass (the solver's middle layers repeated once more)
+//   Split    hand the problem to smaller problems and settle each with this same controller
+//
+// Shared N2 state and isolated N5 pockets. The policy's weights lie in the head of one sealed slab
+// (softspaceIncrementalSeal.ts, byte-exact with ss_seal_* of the C11 substrate) and are read in place
+// by every node, never copied and never written while a problem settles. Behind them every node
+// owns one pocket of the same slab and commits its record there in O(changed) carriers. A node that
+// does not settle takes its patches back in reverse order: every patch is an involution, so the
+// slab returns bit for bit to what it was (the audit counts differing bits and expects 0), and a
+// sibling that did settle keeps what it wrote.
+//
+// Two families of problems are settled through the one interface below: products decomposed into
+// verifiable sums over the frozen base solver (frozenSolver.ts), and chains of crystal operators
+// (crystalCore.ts). No node import: the worker, the browser and the local computer run this file.
+
+import { SoftspaceSealVault, type SealPatch } from './softspaceIncrementalSeal.js';
+import { FrozenSolver, addPrompt, mulPrompt, splitmix64Hash, type CheckerVerdict } from './frozenSolver.js';
+
+export type SettlingAction = 'stop' | 'retry' | 'deepen' | 'split';
+export const SETTLING_ACTIONS: readonly SettlingAction[] = ['stop', 'retry', 'deepen', 'split'];
+
+/** Node kinds the shared policy tells apart (one input each). */
+export const SETTLING_KINDS = ['product', 'sum', 'part-sum', 'chain', 'clause'] as const;
+export type SettlingKind = (typeof SETTLING_KINDS)[number];
+
+export interface Candidate {
+  /** What the candidate stands for; candidates with one key support one another. '?' is no answer. */
+  key: string;
+  /** 2: it verifies itself; 1: nothing to verify, or not all of it; 0: it contradicts itself. */
+  gate: CheckerVerdict;
+  /** Mean log-probability of its own symbols (<= 0), or the family's equivalent. */
+  logp: number;
+  work: number;
+  calls: number;
+  via: 'first' | 'retry' | 'deepen' | 'split';
+}
+
+export interface SplitPlan {
+  /** The next smaller problem given what has settled so far; null when nothing remains (or the plan cannot go on). */
+  next(results: readonly Settlement[]): SettlingProblem | null;
+  /** The candidate the settled parts amount to, or null when they do not amount to one. */
+  combine(results: readonly Settlement[]): Candidate | null;
+}
+
+export interface SettlingProblem {
+  readonly kind: number;
+  readonly label: string;
+  /** 0..1: how large the instance is within its kind. */
+  readonly size: number;
+  readonly maxRetries: number;
+  readonly maxDeepens: number;
+  /** Upper bound of the work one candidate of this problem can cost (budget admission). */
+  readonly callWorkBound: number;
+  first(): Candidate;
+  retry(i: number): Candidate;
+  deepen(j: number): Candidate;
+  split(): SplitPlan | null;
+}
+
+export interface Settlement {
+  label: string;
+  kind: number;
+  depth: number;
+  /** The answer that stands, or null. */
+  key: string | null;
+  /** True when the standing candidate verifies itself. */
+  settled: boolean;
+  work: number;
+  calls: number;
+  actions: SettlingAction[];
+  /** The parts of the split that stood (empty when no split stood). */
+  children: Settlement[];
+  /** Sub-branches under this node that did not settle and were unwound. */
+  unwound: number;
+}
+
+export interface SettlingBudget {
+  workCap: number;
+  workLeft: number;
+  callsLeft: number;
+}
+
+export const newBudget = (workCap: number, calls = 32): SettlingBudget => ({ workCap, workLeft: workCap, callsLeft: calls });
+
+// ── features and policy ──────────────────────────────────────────────────────────────────────
+
+export const SETTLING_FEATURES = [
+  'bias',
+  ...SETTLING_KINDS.map((k) => `kind:${k}`),
+  'best-verifies', 'last-verifies', 'last-contradicts', 'best-confidence', 'last-confidence',
+  'candidates', 'retries', 'deepens', 'agreement', 'compute-left', 'depth', 'size', 'split-open', 'split-unwound',
+] as const;
+export const SETTLING_FEATURE_COUNT = SETTLING_FEATURES.length;
+
+/** A decision state, as the policy reads it. Integers on a 1/256 grid, so one state has one reading everywhere. */
+export interface DecisionState {
+  problem: SettlingProblem;
+  depth: number;
+  candidates: readonly Candidate[];
+  retries: number;
+  deepens: number;
+  splitOpen: boolean;
+  splitUnwound: boolean;
+  budget: SettlingBudget;
+  /** Work and calls this node (with everything under it) has spent so far. */
+  spent: { work: number; calls: number };
+}
+
+const clampQ = (x: number): number => (x <= 0 ? 0 : x >= 1 ? 256 : Math.round(x * 256));
+const confidenceQ = (logp: number): number => clampQ(1 - Math.min(4, Math.max(0, -logp)) / 4);
+
+/**
+ * exp(x) for x <= 0 from IEEE add and multiply alone (reduction by ln 2, a thirteen-term series,
+ * exact halvings), so one candidate list has one ranking on every engine.
+ */
+export function exactOrderExp(x: number): number {
+  if (!(x > -700)) return 0;
+  if (x > 0) return 1;
+  const k = Math.round(x * 1.4426950408889634);
+  const r = x - k * 6.93147180369123816490e-1 - k * 1.90821492927058770002e-10;
+  let p = 1 / 6227020800;
+  for (const c of [1 / 479001600, 1 / 39916800, 1 / 3628800, 1 / 362880, 1 / 40320, 1 / 5040, 1 / 720, 1 / 120, 1 / 24, 1 / 6, 0.5, 1, 1]) p = p * r + c;
+  for (let i = 0; i > k; i--) p *= 0.5;
+  return p;
+}
+
+/** Support of each key among the candidates: verifying candidates count 25, unverifiable 1, contradicting 1/200, each weighted by its probability. */
+export function bestSupported(candidates: readonly Candidate[]): { key: string | null; settled: boolean; best: Candidate | null } {
+  const support = new Map<string, number>();
+  const verified = new Map<string, Candidate>();
+  for (const c of candidates) {
+    if (c.key === '?') continue;
+    const w = exactOrderExp(Math.max(-40, c.logp)) * (c.gate === 2 ? 25 : c.gate === 1 ? 1 : 0.005);
+    support.set(c.key, (support.get(c.key) ?? 0) + w);
+    if (c.gate === 2 && !verified.has(c.key)) verified.set(c.key, c);
+  }
+  // a candidate that verifies itself stands before any amount of unverified agreement
+  if (verified.size > 0) {
+    let top: string | null = null;
+    for (const key of verified.keys()) if (top === null || (support.get(key) ?? 0) > (support.get(top) ?? 0)) top = key;
+    return { key: top, settled: true, best: verified.get(top as string) ?? null };
+  }
+  let top: string | null = null;
+  for (const [key, w] of support) if (top === null || w > (support.get(top) ?? 0)) top = key;
+  return { key: top, settled: false, best: top === null ? null : candidates.find((c) => c.key === top) ?? null };
+}
+
+export function settlingFeatures(s: DecisionState): Int32Array {
+  const f = new Int32Array(SETTLING_FEATURE_COUNT);
+  const n = s.candidates.length;
+  const last = n > 0 ? s.candidates[n - 1] : null;
+  let i = 0;
+  f[i++] = 256;
+  for (let k = 0; k < SETTLING_KINDS.length; k++) f[i++] = s.problem.kind === k ? 256 : 0;
+  let bestLogp = -4;
+  let bestVerifies = false;
+  const votes = new Map<string, number>();
+  for (const c of s.candidates) {
+    if (c.gate === 2) bestVerifies = true;
+    if (c.logp > bestLogp) bestLogp = c.logp;
+    if (c.key !== '?') votes.set(c.key, (votes.get(c.key) ?? 0) + 1);
+  }
+  let plurality = 0;
+  for (const v of votes.values()) if (v > plurality) plurality = v;
+  f[i++] = bestVerifies ? 256 : 0;
+  f[i++] = last && last.gate === 2 ? 256 : 0;
+  f[i++] = last && last.gate === 0 ? 256 : 0;
+  f[i++] = confidenceQ(bestLogp);
+  f[i++] = last ? confidenceQ(last.logp) : 0;
+  f[i++] = clampQ(n / 8);
+  f[i++] = clampQ(s.retries / 8);
+  f[i++] = clampQ(s.deepens / 2);
+  f[i++] = n > 0 ? clampQ(plurality / n) : 0;
+  f[i++] = clampQ(s.budget.workCap > 0 ? Math.max(0, s.budget.workLeft) / s.budget.workCap : 0);
+  f[i++] = clampQ(s.depth / 2);
+  f[i++] = clampQ(s.problem.size);
+  f[i++] = s.splitOpen ? 256 : 0;
+  f[i++] = s.splitUnwound ? 256 : 0;
+  return f;
+}
+
+/** A two-layer policy in integers: hidden = relu((w1 f + b1) >> 8), score = w2 hidden + b2. */
+export interface SettlingPolicy {
+  schema: 'plato.settling.policy.v1';
+  features: number;
+  hidden: number;
+  /** hidden x features, row-major, Q8.8 */
+  w1: number[];
+  b1: number[];
+  /** 4 x hidden (stop, retry, deepen, split), Q8.8 */
+  w2: number[];
+  b2: number[];
+}
+
+export const policyWeightCount = (p: Pick<SettlingPolicy, 'features' | 'hidden'>): number => p.hidden * p.features + p.hidden + 4 * p.hidden + 4;
+
+export function policyToInt16(p: SettlingPolicy): Int16Array {
+  const out = new Int16Array(policyWeightCount(p));
+  let o = 0;
+  for (const part of [p.w1, p.b1, p.w2, p.b2]) for (const v of part) out[o++] = Math.max(-32768, Math.min(32767, Math.round(v)));
+  return out;
+}
+
+export type ActionMask = readonly [boolean, boolean, boolean, boolean];
+
+/** The four scores of a state under weights laid out as policyToInt16 lays them out. */
+export function policyScores(weights: Int16Array, features: number, hidden: number, f: Int32Array): Int32Array {
+  const h = new Int32Array(hidden);
+  let o = 0;
+  for (let j = 0; j < hidden; j++) {
+    let acc = 0;
+    for (let i = 0; i < features; i++) acc += weights[o++] * f[i];
+    h[j] = acc;
+  }
+  for (let j = 0; j < hidden; j++) {
+    const v = Math.floor(h[j] / 256) + weights[o++];
+    h[j] = v > 0 ? v : 0;
+  }
+  const scores = new Int32Array(4);
+  for (let a = 0; a < 4; a++) {
+    let acc = 0;
+    for (let j = 0; j < hidden; j++) acc += weights[o++] * h[j];
+    scores[a] = Math.max(-0x40000000, Math.min(0x3fffffff, Math.floor(acc / 256)));
+  }
+  for (let a = 0; a < 4; a++) scores[a] += weights[o++];
+  return scores;
+}
+
+/** The allowed action of highest score (the earlier action on a tie). Stop is always allowed. */
+export function decideAction(weights: Int16Array, features: number, hidden: number, f: Int32Array, allowed: ActionMask): SettlingAction {
+  const scores = policyScores(weights, features, hidden, f);
+  let best = 0;
+  for (let a = 1; a < 4; a++) if (allowed[a] && (!allowed[best] || scores[a] > scores[best])) best = a;
+  return SETTLING_ACTIONS[best];
+}
+
+export type Decider = (state: DecisionState, allowed: ActionMask) => SettlingAction;
+
+// ── the slab: shared N2 weights, isolated N5 pockets ─────────────────────────────────────────
+
+/** One pocket is exactly eight 7-byte carriers: no carrier is shared between two pockets or with the weights. */
+export const POCKET_BYTES = 56;
+const POCKET_ATTEMPTS = 5;
+export const SETTLING_SLAB_DOMAIN = 0x5345544c; // 'SETL'
+
+export interface PocketHandle {
+  index: number;
+  /** Journal height when the pocket was opened: unwinding returns the journal to it. */
+  mark: number;
+  /** Every word of the slab and its header as they were when the pocket was opened. */
+  before: Uint32Array;
+  attempts: number;
+}
+
+const popcount32 = (x: number): number => {
+  let v = x >>> 0;
+  let n = 0;
+  while (v) { v &= v - 1; n++; }
+  return n;
+};
+
+const fnv1a32 = (s: string): number => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h >>> 0;
+};
+
+/**
+ * One sealed slab. Its head holds the policy weights (N2: read in place by every node); behind
+ * the head lie the pockets (N5: one per node). Every commit is a sparse involutory patch on a
+ * journal, so any suffix of the work can be taken back exactly.
+ */
+export class SettlingSlab {
+  readonly vault: SoftspaceSealVault;
+  readonly weightBytes: number;
+  readonly pockets: number;
+  readonly features: number;
+  readonly hidden: number;
+  readonly audit = { opened: 0, settled: 0, unwound: 0, commits: 0, carriersWritten: 0, leakedBits: 0, weightReads: 0 };
+  private journal: SealPatch[] = [];
+  private nextPocket = 0;
+  private weightCache: Int16Array | null = null;
+  private readonly headDigest: string;
+  private readonly sealed: Uint32Array;
+
+  constructor(policy: SettlingPolicy, key: Uint8Array, pockets = 48) {
+    const w = policyToInt16(policy);
+    this.features = policy.features;
+    this.hidden = policy.hidden;
+    // the head is padded to a whole number of carriers, so the first pocket starts on its own carrier
+    this.weightBytes = Math.ceil((w.length * 2) / 7) * 7;
+    this.pockets = pockets;
+    const plain = new Uint8Array(this.weightBytes + pockets * POCKET_BYTES);
+    const dv = new DataView(plain.buffer);
+    for (let i = 0; i < w.length; i++) dv.setInt16(2 * i, w[i], true);
+    this.vault = new SoftspaceSealVault(plain, SETTLING_SLAB_DOMAIN, 0, key);
+    this.headDigest = this.headWords();
+    this.sealed = this.snapshot();
+  }
+
+  private headWords(): string {
+    const carriers = Math.ceil(this.weightBytes / 7);
+    let s = '';
+    for (let i = 0; i < carriers; i++) s += this.vault.carrierWords(i).join(',') + ';';
+    return s;
+  }
+
+  /** The weights, read in place from the head of the slab (every touched carrier's MAC is checked). */
+  weights(): Int16Array {
+    if (this.weightCache) return this.weightCache;
+    const bytes = this.vault.readRange(this.vault.epoch, 0, this.weightBytes);
+    if (!bytes) throw new Error('the shared weights do not verify');
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const out = new Int16Array(policyWeightCount({ features: this.features, hidden: this.hidden }));
+    for (let i = 0; i < out.length; i++) out[i] = dv.getInt16(2 * i, true);
+    this.audit.weightReads++;
+    this.weightCache = out;
+    return out;
+  }
+
+  /** Whether the head of the slab is, word for word, what it was when the slab was sealed. */
+  weightsUntouched(): boolean {
+    return this.headWords() === this.headDigest;
+  }
+
+  private snapshot(): Uint32Array {
+    const out = new Uint32Array(this.vault.particles.length + 16);
+    out.set(this.vault.particles, 0);
+    out.set(this.vault.header, this.vault.particles.length);
+    return out;
+  }
+
+  open(): PocketHandle {
+    if (this.nextPocket >= this.pockets) throw new Error('the slab has no free pocket');
+    this.audit.opened++;
+    return { index: this.nextPocket++, mark: this.journal.length, before: this.snapshot(), attempts: 0 };
+  }
+
+  /** A point to unwind to, without a pocket of its own (the start of a split). */
+  mark(): PocketHandle {
+    return { index: this.nextPocket, mark: this.journal.length, before: this.snapshot(), attempts: 0 };
+  }
+
+  private commit(h: PocketHandle, offset: number, data: Uint8Array): void {
+    const at = this.weightBytes + h.index * POCKET_BYTES + offset;
+    const patch = this.vault.commitRange(this.vault.epoch, (this.vault.epoch + 1) >>> 0, at, data);
+    if (!patch) throw new Error('a pocket commit was refused: the slab does not verify');
+    this.journal.push(patch);
+    this.audit.commits++;
+    this.audit.carriersWritten += patch.entries.length;
+  }
+
+  // pocket layout: [0] kind + 1, [1] depth, [2..5] label hash, [6] 1 settled / 2 returned unsettled,
+  // [7] candidates, [8..11] work, [12..15] answer, [16..55] five candidate records of 8 bytes
+
+  /** The node's identity, at the start of its pocket. */
+  begin(h: PocketHandle, kind: number, depth: number, label: string): void {
+    const b = new Uint8Array(6);
+    b[0] = kind + 1;
+    b[1] = depth;
+    new DataView(b.buffer).setUint32(2, fnv1a32(label), true);
+    this.commit(h, 0, b);
+  }
+
+  /** One candidate, appended to the pocket (the last slot is rewritten when the pocket is full). */
+  record(h: PocketHandle, c: Candidate): void {
+    const slot = Math.min(h.attempts, POCKET_ATTEMPTS - 1);
+    const b = new Uint8Array(8);
+    const dv = new DataView(b.buffer);
+    b[0] = c.gate;
+    b[1] = c.via === 'first' ? 1 : c.via === 'retry' ? 2 : c.via === 'deepen' ? 3 : 4;
+    b[2] = Math.min(255, Math.round(Math.min(7.9, Math.max(0, -c.logp)) * 32));
+    b[3] = Math.min(255, c.calls);
+    dv.setUint16(4, Math.min(65535, c.work), true);
+    dv.setUint16(6, fnv1a32(c.key) & 0xffff, true);
+    this.commit(h, 16 + slot * 8, b);
+    h.attempts++;
+  }
+
+  /** The node's outcome, then the pocket stays as written. */
+  settle(h: PocketHandle, s: Pick<Settlement, 'key' | 'settled' | 'work' | 'calls'>): void {
+    const b = new Uint8Array(10);
+    const dv = new DataView(b.buffer);
+    b[0] = s.settled ? 1 : 2;
+    b[1] = Math.min(255, h.attempts);
+    dv.setUint32(2, s.work >>> 0, true);
+    const numeric = s.key !== null && /^\d{1,9}$/.test(s.key) ? Number(s.key) : 0xffffffff;
+    dv.setUint32(6, numeric >>> 0, true);
+    this.commit(h, 6, b);
+    this.audit.settled++;
+  }
+
+  /** The answer a settled pocket holds (0xffffffff when it is not a number), read back through the seal. */
+  answerOf(index: number): number {
+    const at = this.weightBytes + index * POCKET_BYTES + 12;
+    const bytes = this.vault.readRange(this.vault.epoch, at, 4);
+    if (!bytes) throw new Error('the pocket does not verify');
+    return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
+  }
+
+  /**
+   * Takes back everything committed since the pocket was opened, newest first, and compares every
+   * word of the slab with what it was. Returns the number of differing bits (0 when the unwind is exact).
+   */
+  unwind(h: PocketHandle): number {
+    while (this.journal.length > h.mark) {
+      const patch = this.journal.pop() as SealPatch;
+      if (!this.vault.togglePatch(patch)) throw new Error('a patch could not be taken back: the slab does not verify');
+    }
+    this.nextPocket = h.index;
+    const now = this.snapshot();
+    let leaked = 0;
+    for (let i = 0; i < now.length; i++) leaked += popcount32(now[i] ^ h.before[i]);
+    this.audit.unwound++;
+    this.audit.leakedBits += leaked;
+    return leaked;
+  }
+
+  /**
+   * Takes back every commit on the journal (between problems). Returns the number of bits in which
+   * the slab then differs from the slab as it was sealed: 0 when every pocket unfolded exactly.
+   */
+  reset(): number {
+    while (this.journal.length > 0) {
+      const patch = this.journal.pop() as SealPatch;
+      if (!this.vault.togglePatch(patch)) throw new Error('a patch could not be taken back: the slab does not verify');
+    }
+    this.nextPocket = 0;
+    const now = this.snapshot();
+    let leaked = 0;
+    for (let i = 0; i < now.length; i++) leaked += popcount32(now[i] ^ this.sealed[i]);
+    this.audit.leakedBits += leaked;
+    return leaked;
+  }
+}
+
+// ── the settling loop ────────────────────────────────────────────────────────────────────────
+
+export interface SettleOptions {
+  decide: Decider;
+  budget: SettlingBudget;
+  slab?: SettlingSlab;
+  /** Deepest node that may still split (0 = only the root). */
+  maxSplitDepth?: number;
+  /** The root goes straight to its split, without a candidate of its own (the fixed always-split rule). */
+  rootSkipsFirst?: boolean;
+  /** Called at every decision, with the action taken (rollout collection). */
+  onDecision?: (state: DecisionState, allowed: ActionMask, action: SettlingAction, path: string) => void;
+}
+
+function admit(budget: SettlingBudget, bound: number): boolean {
+  return budget.callsLeft > 0 && budget.workLeft >= bound;
+}
+
+function charge(budget: SettlingBudget, c: Candidate): void {
+  budget.callsLeft -= c.calls;
+  budget.workLeft -= c.work;
+}
+
+/**
+ * Settles one problem: candidates are drawn, the policy chooses the next move, and a split hands
+ * smaller problems to this same function. A sub-branch that does not settle is unwound and its
+ * parent goes on from where it stood.
+ */
+export function settle(problem: SettlingProblem, opts: SettleOptions, depth = 0, path = '0'): Settlement {
+  const { budget, slab } = opts;
+  const maxSplitDepth = opts.maxSplitDepth ?? 1;
+  const pocket = slab ? slab.open() : null;
+  if (slab && pocket) slab.begin(pocket, problem.kind, depth, problem.label);
+  const out: Settlement = { label: problem.label, kind: problem.kind, depth, key: null, settled: false, work: 0, calls: 0, actions: [], children: [], unwound: 0 };
+  const candidates: Candidate[] = [];
+  let retries = 0;
+  let deepens = 0;
+  let splitOpen = depth <= maxSplitDepth;
+  let splitUnwound = false;
+  let plan: SplitPlan | null | undefined;
+
+  const take = (c: Candidate): void => {
+    candidates.push(c);
+    charge(budget, c);
+    out.work += c.work;
+    out.calls += c.calls;
+    if (slab && pocket) slab.record(pocket, c);
+  };
+
+  const runSplit = (): void => {
+    if (plan === undefined) plan = problem.split();
+    splitOpen = false;
+    if (!plan) return;
+    const mark = slab ? slab.mark() : null;
+    const parts: Settlement[] = [];
+    let whole = true;
+    for (;;) {
+      const next = plan.next(parts);
+      if (!next) break;
+      const part = settle(next, opts, depth + 1, `${path}.${parts.length}`);
+      out.work += part.work;
+      out.calls += part.calls;
+      out.unwound += part.unwound;
+      parts.push(part);
+      if (!part.settled) { whole = false; break; }
+    }
+    const combined = whole ? plan.combine(parts) : null;
+    if (!combined) {
+      // the split did not settle: everything its parts committed is taken back, bit for bit
+      if (slab && mark) slab.unwind(mark);
+      out.unwound += 1;
+      splitUnwound = true;
+      return;
+    }
+    out.children = parts;
+    candidates.push(combined);
+    if (slab && pocket) slab.record(pocket, combined);
+  };
+
+  if (depth === 0 && opts.rootSkipsFirst) {
+    out.actions.push('split');
+    runSplit();
+  } else if (admit(budget, problem.callWorkBound)) {
+    take({ ...problem.first(), via: 'first' });
+  }
+
+  for (;;) {
+    const state: DecisionState = { problem, depth, candidates, retries, deepens, splitOpen, splitUnwound, budget, spent: { work: out.work, calls: out.calls } };
+    const canCall = admit(budget, problem.callWorkBound);
+    const allowed: ActionMask = [
+      true,
+      canCall && retries < problem.maxRetries,
+      canCall && deepens < problem.maxDeepens && admit(budget, Math.ceil(problem.callWorkBound * 1.7)),
+      splitOpen && budget.callsLeft > 0 && budget.workLeft > 0,
+    ];
+    let action: SettlingAction = candidates.length === 0 && !allowed[1] && !allowed[2] && !allowed[3] ? 'stop' : opts.decide(state, allowed);
+    if (!allowed[SETTLING_ACTIONS.indexOf(action)]) action = 'stop';
+    if (opts.onDecision) opts.onDecision(state, allowed, action, path);
+    out.actions.push(action);
+    if (action === 'stop') break;
+    if (action === 'retry') take({ ...problem.retry(++retries), via: 'retry' });
+    else if (action === 'deepen') take({ ...problem.deepen(++deepens), via: 'deepen' });
+    else runSplit();
+    if (out.actions.length > 64) break;
+  }
+
+  const stand = bestSupported(candidates);
+  out.key = stand.key;
+  out.settled = stand.settled;
+  if (slab && pocket) slab.settle(pocket, out);
+  return out;
+}
+
+/** A decider that reads the shared weights from the slab (or from an array, when no slab is used). */
+export function policyDecider(source: SettlingSlab | { weights: Int16Array; features: number; hidden: number }): Decider {
+  if (source instanceof SettlingSlab) {
+    return (state, allowed) => decideAction(source.weights(), source.features, source.hidden, settlingFeatures(state), allowed);
+  }
+  return (state, allowed) => decideAction(source.weights, source.features, source.hidden, settlingFeatures(state), allowed);
+}
+
+/** The hand rule the first rollouts follow: stop on a verified candidate, split a product, re-pose a sum before re-associating it. */
+export const handRule: Decider = (state, allowed) => {
+  if (state.candidates.some((c) => c.gate === 2)) return 'stop';
+  if (state.problem.kind === 0) return allowed[3] ? 'split' : 'stop';
+  if (allowed[1] && state.retries < 3) return 'retry';
+  if (allowed[3]) return 'split';
+  if (allowed[1]) return 'retry';
+  return 'stop';
+};
+
+/** The fixed rule of the comparison: never anything but a retry until a sum verifies itself. */
+export const retryUntilVerified: Decider = (state, allowed) => {
+  if (state.candidates.some((c) => c.gate === 2)) return 'stop';
+  return allowed[1] ? 'retry' : 'stop';
+};
+
+// ── products over the frozen solver ──────────────────────────────────────────────────────────
+
+/** Temperatures of the standing sixteen-candidate method, after its two candidates at temperature 0. */
+export const SAMPLING_TEMPERATURES: readonly number[] = [0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9];
+const SUM_RETRY_TEMPERATURES: readonly number[] = [0, 0.3, 0.3, 0.5, 0.5, 0.7, 0.7];
+
+const numericKey = (answer: string): string => (/^\d{1,7}$/.test(answer) ? String(Number(answer)) : '?');
+
+/**
+ * The sums a product is made of. With m1 = a, the doublings m2 = m1 + m1, m4 = m2 + m2, m8 = m4 + m4
+ * that the digits of b call for, then the terms (a multiple for each set bit of the ones digit, ten
+ * times a multiple for each set bit of the tens digit) added smallest first. Every operand stays
+ * below 1000, the range the solver reads. The runtime only shifts by ten and orders the terms; every
+ * addition is the solver's.
+ */
+export function additionChain(b: number): { doublings: number[]; terms: Array<{ multiple: number; tens: boolean }> } {
+  const ones = b % 10;
+  const tens = Math.floor(b / 10);
+  const need = new Set<number>();
+  const terms: Array<{ multiple: number; tens: boolean }> = [];
+  for (const m of [8, 4, 2, 1]) if (ones & m) { terms.push({ multiple: m, tens: false }); need.add(m); }
+  for (const m of [2, 1]) if (tens & m) { terms.push({ multiple: m, tens: true }); need.add(m); }
+  const doublings: number[] = [];
+  const top = Math.max(1, ...need);
+  for (let m = 2; m <= top; m *= 2) doublings.push(m);
+  return { doublings, terms };
+}
+
+export const chainLength = (b: number): number => {
+  const c = additionChain(b);
+  return c.doublings.length + Math.max(0, c.terms.length - 1);
+};
+
+export interface ArithmeticOptions {
+  /** Mixed into every seed: another salt, another draw of every sampled candidate. */
+  salt: bigint;
+  /** Candidates by (prompt, ticks, temperature, seed): the solver is a function of these. */
+  memo?: Map<string, { answer: string; gate: CheckerVerdict; logp: number; work: number }>;
+}
+
+/** Products and sums as settling problems over one frozen solver. */
+export class ArithmeticSettling {
+  constructor(private readonly solver: FrozenSolver, private readonly opts: ArithmeticOptions) {}
+
+  private think(prompt: string, ticks: number, temp: number, seed: bigint): { answer: string; gate: CheckerVerdict; logp: number; work: number } {
+    const key = `${prompt}|${ticks}|${temp}|${seed}`;
+    const held = this.opts.memo?.get(key);
+    if (held) return held;
+    const t = this.solver.think(prompt, { seed, ticks, temp });
+    const got = { answer: t.answer, gate: t.gate, logp: t.logp, work: t.work };
+    this.opts.memo?.set(key, got);
+    return got;
+  }
+
+  private seed(label: string, i: number): bigint {
+    return splitmix64Hash(this.opts.salt ^ (BigInt(fnv1a32(label)) << 20n) ^ BigInt(i + 1));
+  }
+
+  /** a * b as the solver's own product format poses it (3 <= a, b <= 39). */
+  product(a: number, b: number): SettlingProblem {
+    const prompt = mulPrompt(a, b);
+    const label = `${a}*${b}`;
+    const fitted = this.solver.fittedTicks;
+    const cand = (ticks: number, temp: number, i: number): Candidate => {
+      const t = this.think(prompt, ticks, temp, this.seed(label, i));
+      return { key: numericKey(t.answer), gate: t.gate, logp: t.logp, work: t.work, calls: 1, via: 'first' };
+    };
+    // the factor whose digits make the shorter chain is the one taken apart
+    const along = chainLength(a) < chainLength(b) ? { base: b, digits: a } : { base: a, digits: b };
+    return {
+      kind: 0,
+      label,
+      size: Math.min(1, (a * b) / 1521),
+      maxRetries: SAMPLING_TEMPERATURES.length,
+      maxDeepens: 2,
+      callWorkBound: 64 * (2 + 2 * fitted),
+      first: () => cand(fitted, 0, 0),
+      retry: (i) => cand(fitted, SAMPLING_TEMPERATURES[(i - 1) % SAMPLING_TEMPERATURES.length], i),
+      deepen: (j) => cand(fitted + j, 0, 100 + j),
+      split: () => this.chainPlan(along.base, along.digits),
+    };
+  }
+
+  private chainPlan(base: number, digits: number): SplitPlan {
+    const chain = additionChain(digits);
+    const nDoublings = chain.doublings.length;
+    const multiples = new Map<number, number>([[1, base]]);
+    let order: number[] | null = null;
+    const valueOf = (results: readonly Settlement[], idx: number): number => Number(results[idx].key);
+    return {
+      next: (results) => {
+        // doublings first: m2, m4, m8
+        if (results.length < nDoublings) {
+          const m = chain.doublings[results.length];
+          if (results.length > 0) multiples.set(chain.doublings[results.length - 1], valueOf(results, results.length - 1));
+          const half = multiples.get(m / 2) as number;
+          return this.sum(half, half);
+        }
+        if (nDoublings > 0) multiples.set(chain.doublings[nDoublings - 1], valueOf(results, nDoublings - 1));
+        if (!order) {
+          order = chain.terms.map((t) => (multiples.get(t.multiple) as number) * (t.tens ? 10 : 1)).sort((x, y) => x - y);
+        }
+        const folds = results.length - nDoublings;
+        if (folds >= order.length - 1) return null;
+        const acc = folds === 0 ? order[0] : valueOf(results, results.length - 1);
+        return this.sum(acc, order[folds + 1]);
+      },
+      combine: (results) => {
+        if (results.length !== nDoublings + Math.max(0, chain.terms.length - 1)) return null;
+        if (nDoublings > 0) multiples.set(chain.doublings[nDoublings - 1], valueOf(results, nDoublings - 1));
+        const terms = order ?? chain.terms.map((t) => (multiples.get(t.multiple) as number) * (t.tens ? 10 : 1));
+        const value = terms.length === 1 ? terms[0] : valueOf(results, results.length - 1);
+        return { key: String(value), gate: results.every((r) => r.settled) ? 2 : 1, logp: 0, work: 0, calls: 0, via: 'split' };
+      },
+    };
+  }
+
+  /**
+   * x + y for operands below 1000. Both are shifted by a power of ten so that the larger has three
+   * digits (the range the solver adds reliably) and the shift is taken off the answer. A retry poses
+   * the sum again, the other way round on odd retries.
+   */
+  sum(x: number, y: number, depth = 1): SettlingProblem {
+    const label = `${x}+${y}`;
+    const fitted = this.solver.fittedTicks;
+    const big = Math.max(x, y);
+    const scale = big >= 100 ? 1 : big >= 10 ? 10 : 100;
+    const posable = x >= 0 && y >= 0 && big <= 999 && Number.isInteger(x) && Number.isInteger(y);
+    const structural = (value: number): Candidate => ({ key: String(value), gate: 2, logp: 0, work: 0, calls: 0, via: 'first' });
+    const pose = (swapped: boolean, ticks: number, temp: number, i: number): Candidate => {
+      if (!posable) return { key: '?', gate: 0, logp: -4, work: 0, calls: 0, via: 'first' };
+      if (x === 0) return structural(y);
+      if (y === 0) return structural(x);
+      const [p, q] = swapped ? [y * scale, x * scale] : [x * scale, y * scale];
+      const t = this.think(addPrompt(p, q), ticks, temp, this.seed(`${label}${swapped ? '~' : ''}`, i));
+      const n = /^\d{1,7}$/.test(t.answer) ? Number(t.answer) : NaN;
+      const whole = Number.isFinite(n) && n % scale === 0;
+      return { key: whole ? String(n / scale) : '?', gate: whole ? t.gate : (Math.min(t.gate, 1) as CheckerVerdict), logp: t.logp, work: t.work, calls: 1, via: 'first' };
+    };
+    return {
+      kind: depth >= 2 ? 2 : 1,
+      label,
+      size: Math.min(1, (x + y) / 1998),
+      maxRetries: x === 0 || y === 0 || !posable ? 0 : SUM_RETRY_TEMPERATURES.length,
+      maxDeepens: x === 0 || y === 0 || !posable ? 0 : 2,
+      callWorkBound: 64 * (2 + 2 * fitted),
+      first: () => pose(false, fitted, 0, 0),
+      retry: (i) => pose(i % 2 === 1, fitted, SUM_RETRY_TEMPERATURES[(i - 1) % SUM_RETRY_TEMPERATURES.length], i),
+      deepen: (j) => pose(j % 2 === 0, fitted + 1, 0, 100 + j),
+      split: () => this.reassociate(x * scale, y * scale, scale, depth),
+    };
+  }
+
+  /** x + y as (x + part of y) + rest of y, the parts taken by place value, each sum below 1000 on its way in. */
+  private reassociate(x: number, y: number, scale: number, depth: number): SplitPlan | null {
+    const parts = (v: number): [number, number] | null => {
+      const hundreds = Math.floor(v / 100) * 100;
+      const rest = v % 100;
+      if (hundreds > 0 && rest > 0) return [rest, hundreds];
+      const tens = Math.floor(v / 10) * 10;
+      const ones = v % 10;
+      return tens > 0 && ones > 0 ? [ones, tens] : null;
+    };
+    const py = parts(y);
+    const px = py ? null : parts(x);
+    if (!py && !px) return null;
+    const [u, [lo, hi]] = py ? [x, py] : [y, px as [number, number]];
+    // first (u + lo) + hi; when u + lo leaves the range the solver reads, (u + hi) + lo instead
+    let second = false;
+    return {
+      next: (results) => {
+        if (results.length === 0) return this.sum(u, lo, depth + 1);
+        if (results.length === 1) {
+          const s1 = Number(results[0].key);
+          if (s1 <= 999) return this.sum(s1, hi, depth + 1);
+          second = true;
+          return this.sum(u, hi, depth + 1);
+        }
+        if (results.length === 2 && second) {
+          const s1 = Number(results[1].key);
+          return s1 <= 999 ? this.sum(s1, lo, depth + 1) : null;
+        }
+        return null;
+      },
+      combine: (results) => {
+        if (results.length !== (second ? 3 : 2) || !results.every((r) => r.settled)) return null;
+        const n = Number(results[results.length - 1].key);
+        if (!Number.isFinite(n) || n % scale !== 0) return null;
+        return { key: String(n / scale), gate: 2, logp: 0, work: 0, calls: 0, via: 'split' };
+      },
+    };
+  }
+}
+
+// ── the three methods of the comparison ──────────────────────────────────────────────────────
+
+export interface MethodOutcome {
+  answer: string | null;
+  settled: boolean;
+  work: number;
+  calls: number;
+}
+
+/** The standing method on a product: sixteen candidates, the checker's vote. */
+export function flatSixteen(solver: FrozenSolver, a: number, b: number, salt: bigint): MethodOutcome {
+  const r = solver.flat16(mulPrompt(a, b), splitmix64Hash(salt ^ (BigInt(a) << 32n) ^ BigInt(b)));
+  return { answer: numericKey(r.answer) === '?' ? null : numericKey(r.answer), settled: r.gate === 2, work: r.work, calls: 16 };
+}
+
+/** The fixed rule: split at once, retry every sum until it verifies itself, nothing else. */
+export function alwaysSplit(arith: ArithmeticSettling, a: number, b: number, workCap: number, slab?: SettlingSlab): Settlement {
+  return settle(arith.product(a, b), { decide: retryUntilVerified, budget: newBudget(workCap), rootSkipsFirst: true, maxSplitDepth: 0, slab });
+}
+
+/** The controller: one policy at every node. */
+export function settleProduct(arith: ArithmeticSettling, a: number, b: number, decide: Decider, workCap: number, slab?: SettlingSlab): Settlement {
+  return settle(arith.product(a, b), { decide, budget: newBudget(workCap), maxSplitDepth: 1, slab });
+}

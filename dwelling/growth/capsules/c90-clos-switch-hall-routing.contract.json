@@ -1,0 +1,44 @@
+{
+  "id": "c90-clos-switch-hall-routing",
+  "prefix": "csr",
+  "cycle": 90,
+  "stratum": 8,
+  "domain": "bridge-hall-matching-optical-switch-routing",
+  "title": "Rearrangeable Clos Optical Switch Routed by Hall Decomposition",
+  "lawLine": "Every permutation of light finds a path.",
+  "opticalLaw": "A three-stage optical switch with as many middle switches as inputs per edge switch carries every permutation of its beams at once. The requests form a regular bipartite multigraph, Hall's theorem takes one perfect matching out of it per middle switch, and with two middle switches the two matchings are the two colours of the Benes looping algorithm.",
+  "ioSignature": "int csr_route(int n, int r, int m, const int *perm, int *middle) -> 0 | -1 bad argument | -2 not a permutation | -3 m < n ; int csr_verify(int n, int r, int m, const int *perm, const int *middle) -> 0 | clause number (n at most 16, r and m at most 32)",
+  "invariants": [
+    "after csr_route no middle switch carries two connections of one ingress switch or of one egress switch",
+    "with m = n every middle switch carries exactly r connections",
+    "the recursion with n = m = 2 sets a Benes network of N terminals with N log2 N - N/2 switches and realises the requested permutation exactly",
+    "m < n is refused with -3 and no assignment of C(1, 2, 2) passes csr_verify",
+    "an altered assignment or a request that is not a permutation is refused"
+  ],
+  "selfcheck": "csr_selfcheck",
+  "port": "csr_port",
+  "portMeaning": "the excitation on a 2^-16 grid shuffles 16 terminals, routed through C(4, 4, 4); y = { terminals, n, r, m, middle switch of inputs 0..7 }",
+  "organ": {
+    "name": "dense-solver",
+    "commit": "4946f39",
+    "read": [
+      "src/reason_hall.c"
+    ],
+    "licence": "MIT"
+  },
+  "dependsOn": [
+    "c83-hall-konig-bipartite-matching"
+  ],
+  "bridges": [
+    {
+      "facet": "op_c13_c13_benes_looping_mzi_switch_fabric",
+      "sharedInvariant": "A Benes network is the recursive Clos network C(2, 2, N/2): the looping algorithm two-colours the request graph that Hall decomposition splits into two perfect matchings, and both set N log2 N - N/2 switches.",
+      "transferLaw": "A perfect matching of the request graph is one middle stage of the fabric; the Konig cover bounds how many beams any stage passes."
+    },
+    {
+      "facet": "op_c83_hall_konig_bipartite_matching",
+      "sharedInvariant": "A regular bipartite multigraph of degree n holds a perfect matching, so n rounds of matching empty it.",
+      "transferLaw": "csr_route calls hkm_solve once per middle switch on the requests that remain."
+    }
+  ]
+}

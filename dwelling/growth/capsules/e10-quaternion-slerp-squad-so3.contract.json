@@ -1,0 +1,31 @@
+{
+  "id": "e10-quaternion-slerp-squad-so3",
+  "prefix": "qss",
+  "cycle": 82,
+  "stratum": 6,
+  "domain": "rotation-geodesics",
+  "title": "Unit Quaternion SO(3) Exponential, Shortest-Arc SLERP and C1 SQUAD",
+  "lawLine": "The shortest turn runs at constant speed.",
+  "opticalLaw": "A camera, a mirror or a polarizer turned from one attitude to another along the shortest arc of the rotation group sweeps equal angles in equal steps. SQUAD carries the view through a sequence of attitudes with no jump in angular velocity at any key, and q and -q show the same picture.",
+  "ioSignature": "qss_quat qss_normalize(qss_quat q) ; qss_quat qss_mul(qss_quat a, qss_quat b) ; qss_quat qss_exp(const double v[3]) ; void qss_log(qss_quat q, double v[3]) ; double qss_angle(qss_quat a, qss_quat b) -> [0, pi] ; qss_quat qss_slerp(qss_quat a, qss_quat b, double t) ; qss_quat qss_squad(qss_quat q0, qss_quat q1, qss_quat q2, qss_quat q3, double t) ; void qss_to_matrix(qss_quat q, double r[9])",
+  "invariants": [
+    "exp lands on the unit sphere within 1e-12 and log inverts it below a half turn",
+    "the angle from a to slerp(a, b, t) is t times the angle from a to b within 1e-9, in equal steps",
+    "the matrix equals the one Rodrigues' formula gives, with R^T R = I and det R = +1 within 1e-12",
+    "q and -q give the same matrix bit for bit and the same arc",
+    "SQUAD meets its keys, and its angular velocity at a key is (rv(q2^-1 q3) - rv(q2^-1 q1)) / 2 from both sides within 1e-4",
+    "the arc taken with no hemisphere choice has length 2 pi minus the angle, and qss_slerp returns the arc of length the angle"
+  ],
+  "selfcheck": "qss_selfcheck",
+  "port": "qss_port",
+  "portMeaning": "the excitation on a 2^-16 grid selects two integer quaternions p, q and a step t = k/16; y = { the exact Hamilton product p q (4), N(p), N(q), the angle between them, t, slerp(p, q, t) (4) }, the last six values on a 1e-6 grid; N(p q) = N(p) N(q) is checked exactly",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c10_quaternion_su2_polarization_holonomy_c11",
+      "sharedInvariant": "A unit quaternion q and its negative -q are one rotation: the same 3 by 3 matrix bit for bit, as an SU(2) Jones operator and its negative are one rotation of the Poincare sphere.",
+      "transferLaw": "A unit quaternion is an element of SU(2); the rotation it applies to the Poincare sphere is the matrix qss_to_matrix returns, and a retarder swept between two states follows qss_slerp."
+    }
+  ]
+}
