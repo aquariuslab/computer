@@ -50,8 +50,17 @@ function writeAtomic(path, data, mode = 0o600) {
 /**
  * Opens the sovereign store. `engine` is the set of built engine modules
  * ({ morphology, pathways, vaultFile }); `upstream` is a base URL or 'off'.
+ * Optional `legacyIdentityPath` imports an existing legacy `monad-identity.json`
+ * once on cold startup when the overlay vault is empty (never rewriting it on hot turns).
  */
-export function createSovereignStore({ dataDir, webDir, upstream = DEFAULT_UPSTREAM, engine, fetchImpl = globalThis.fetch }) {
+export function createSovereignStore({
+  dataDir,
+  webDir,
+  upstream = DEFAULT_UPSTREAM,
+  engine,
+  fetchImpl = globalThis.fetch,
+  legacyIdentityPath = null,
+}) {
   const { morphology: M, pathways: P, vaultFile: V } = engine;
   const canonicalDir = join(dataDir, 'canonical');
   const overlayDir = join(dataDir, 'overlay');
@@ -60,9 +69,20 @@ export function createSovereignStore({ dataDir, webDir, upstream = DEFAULT_UPSTR
 
   let active = null; // { release, file }
   let baseIdentity = null;
+  let fallbackBaseIdentity = null;
+  let baseDiffIndex = null; // cached canonical record maps for O(1) unchanged-record skipping
   let composed = null; // { release, epoch, identity, tally }
+  let ramOnlyIdentity = null; // fallback when overlay vault failed audit
   let lastCheck = { at: null, verdict: 'not_checked', reason: 'no upstream check has run', upstream };
   const history = [];
+  const persistence = {
+    fullJsonRewrites: 0,
+    sparseCommits: 0,
+    sparseBytesWritten: 0,
+    legacyJsonImports: 0,
+    explicitJsonExports: 0,
+    inRamCacheHits: 0,
+  };
 
   const readActive = () => {
     try {
@@ -96,6 +116,7 @@ export function createSovereignStore({ dataDir, webDir, upstream = DEFAULT_UPSTR
     history.push({ release: release.release, sha256Prefix: release.sha256.slice(0, 12), source, previous: active ? active.release.release : null });
     active = { release: descriptor, file };
     baseIdentity = identity;
+    baseDiffIndex = null;
     composed = null;
     return { ok: true };
   };
@@ -140,6 +161,125 @@ export function createSovereignStore({ dataDir, webDir, upstream = DEFAULT_UPSTR
     if (!active) return null;
     if (!baseIdentity) baseIdentity = P.unpackIdentityCrystal(new Uint8Array(readFileSync(active.file)));
     return baseIdentity;
+  };
+
+  const effectiveBase = () => {
+    const b = base();
+    if (b) return b;
+    if (!fallbackBaseIdentity) {
+      fallbackBaseIdentity = M.ensurePersonalCrystalState(P.createFoundingMonadIdentity('plato-local-monad'));
+    }
+    return fallbackBaseIdentity;
+  };
+
+  const validId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 256;
+  const bigOf = (s) => {
+    try {
+      return typeof s === 'string' && /^\d+$/.test(s) ? BigInt(s) : 0n;
+    } catch {
+      return 0n;
+    }
+  };
+  const nonNegative = (n) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
+
+  const buildRecordIndex = (list, idOf) => {
+    const map = new Map();
+    for (const c of list ?? []) {
+      const id = idOf(c);
+      if (!validId(id) || map.has(id)) continue;
+      const text = M.stableStringify(c);
+      map.set(id, { ref: c, text, digest: M.overlayRecordDigest(text) });
+    }
+    return map;
+  };
+
+  const getBaseDiffIndex = (baseId) => {
+    if (baseDiffIndex && baseDiffIndex.baseRef === baseId) return baseDiffIndex;
+    const bcr = baseId.crystal;
+    const criticWords = new Map();
+    for (const [k, v] of Object.entries(bcr?.criticWords ?? {})) {
+      criticWords.set(k, { value: v, digest: M.overlayRecordDigest(M.stableStringify(v)) });
+    }
+    baseDiffIndex = {
+      baseRef: baseId,
+      pathway: buildRecordIndex(baseId.pathways, (x) => x?.id),
+      module: buildRecordIndex(baseId.savedModules, (x) => x?.moduleId),
+      operator: buildRecordIndex(bcr?.operators, (x) => x?.id),
+      morphism: buildRecordIndex(bcr?.zipperMorphisms, (x) => x?.id),
+      twinning: buildRecordIndex(bcr?.twinningPlanes, (x) => x?.id),
+      critic: buildRecordIndex(bcr?.critics, (x) => x?.id),
+      criticWord: criticWords,
+      opticalText: M.stableStringify(bcr?.opticalEvolution ?? null),
+      expressiveText: M.stableStringify(bcr?.expressiveEvolution ?? null),
+      triAxisText: M.stableStringify(bcr?.triAxis ?? null),
+    };
+    return baseDiffIndex;
+  };
+
+  const diffRecordsFast = (out, kind, mine, canonMap, idOf) => {
+    const seen = new Set();
+    for (const x of mine ?? []) {
+      const id = idOf(x);
+      if (!validId(id) || seen.has(id)) continue;
+      seen.add(id);
+      const held = canonMap.get(id);
+      if (!held) {
+        out.push({ kind, id, revises: null, value: x });
+      } else if (x !== held.ref) {
+        if (M.stableStringify(x) !== held.text) {
+          out.push({ kind, id, revises: held.digest, value: x });
+        }
+      }
+    }
+  };
+
+  /**
+   * Produces the exact same SovereignOverlay as M.extractSovereignOverlay(identity, baseId),
+   * while skipping stableStringify in O(1) for every untouched canonical record reference.
+   */
+  const extractOverlayFast = (identity, baseId) => {
+    const id = M.ensurePersonalCrystalState(identity);
+    const cr = id.crystal;
+    const bcr = baseId.crystal;
+    const idx = getBaseDiffIndex(baseId);
+    const records = [];
+    diffRecordsFast(records, 'pathway', id.pathways, idx.pathway, (x) => x?.id);
+    diffRecordsFast(records, 'module', id.savedModules, idx.module, (x) => x?.moduleId);
+    diffRecordsFast(records, 'operator', cr.operators, idx.operator, (x) => x?.id);
+    diffRecordsFast(records, 'morphism', cr.zipperMorphisms, idx.morphism, (x) => x?.id);
+    diffRecordsFast(records, 'twinning', cr.twinningPlanes, idx.twinning, (x) => x?.id);
+    diffRecordsFast(records, 'critic', cr.critics, idx.critic, (x) => x?.id);
+    for (const key of Object.keys(cr.criticWords ?? {})) {
+      if (!validId(key)) continue;
+      const word = cr.criticWords[key];
+      const held = idx.criticWord.get(key);
+      if (!held) records.push({ kind: 'criticWord', id: key, revises: null, value: word });
+      else if (held.value !== word) records.push({ kind: 'criticWord', id: key, revises: held.digest, value: word });
+    }
+    const differs = (mine, canonRef, canonText) =>
+      mine !== undefined && mine !== canonRef && M.stableStringify(mine) !== canonText;
+    const horizon = bigOf(id.virtualHorizonExplored) - bigOf(baseId.virtualHorizonExplored);
+    const personal = {
+      identityId: id.identityId,
+      createdAt: id.createdAt,
+      updatedAt: id.updatedAt,
+      personalSaltHex: cr.personalSaltHex,
+      phase0: cr.phase0,
+      phaseCurrent: cr.phaseCurrent,
+      monolayers: cr.monolayers,
+      habitSpectrum32: cr.habitSpectrum32.slice(),
+      autopoieticGrowths: cr.autopoieticGrowths,
+      lockedCoordinateId: cr.lockedCoordinateId,
+      epochs: nonNegative(id.epoch - baseId.epoch),
+      imprints: nonNegative(id.totalImprints - baseId.totalImprints),
+      selfTrainBranches: nonNegative(id.totalSelfTrainBranches - baseId.totalSelfTrainBranches),
+      virtualHorizon: (horizon > 0n ? horizon : 0n).toString(),
+      internetAbsorptions: nonNegative(id.internetAbsorptions - baseId.internetAbsorptions),
+      ...(differs(cr.opticalEvolution, bcr?.opticalEvolution, idx.opticalText) ? { opticalEvolution: cr.opticalEvolution } : {}),
+      ...(differs(cr.expressiveEvolution, bcr?.expressiveEvolution, idx.expressiveText) ? { expressiveEvolution: cr.expressiveEvolution } : {}),
+      ...(differs(cr.triAxis, bcr?.triAxis, idx.triAxisText) ? { triAxis: cr.triAxis } : {}),
+    };
+    return { schema: M.SOVEREIGN_OVERLAY_SCHEMA, personal, records };
   };
 
   const store = {
@@ -187,6 +327,7 @@ export function createSovereignStore({ dataDir, webDir, upstream = DEFAULT_UPSTR
         overlay: overlay
           ? { epoch: overlay.vault.epoch, ...overlay.vault.stats, bytesWritten: overlay.store.bytesWritten, recoveredJournal: overlay.recovered, fresh: overlay.fresh }
           : { error: overlayError },
+        persistence: { ...persistence },
       };
     },
 
@@ -294,10 +435,108 @@ export function createSovereignStore({ dataDir, webDir, upstream = DEFAULT_UPSTR
       const b = base();
       if (!b) return null;
       const epoch = overlay ? overlay.vault.epoch : -1;
-      if (composed && composed.release === active.release.release && composed.epoch === epoch) return composed.identity;
+      if (composed && composed.release === active.release.release && composed.epoch === epoch) {
+        persistence.inRamCacheHits += 1;
+        return composed.identity;
+      }
       const tally = M.composeSovereignIdentity(b, overlay ? overlay.vault.readOverlay() : null);
       composed = { release: active.release.release, epoch, identity: tally.identity, tally };
       return composed.identity;
+    },
+
+    /**
+     * In-RAM cached MonadIdentity for hot local turns (canonical base + overlay, or founding fallback
+     * + overlay when no canonical release is bundled). Performs 0 disk reads/writes on cache hits.
+     */
+    monadIdentity() {
+      const rel = active ? active.release.release : 0;
+      const epoch = overlay ? overlay.vault.epoch : -1;
+      if (!overlay && ramOnlyIdentity) {
+        persistence.inRamCacheHits += 1;
+        return ramOnlyIdentity;
+      }
+      if (composed && composed.release === rel && composed.epoch === epoch) {
+        persistence.inRamCacheHits += 1;
+        return composed.identity;
+      }
+      const b = effectiveBase();
+      const tally = M.composeSovereignIdentity(b, overlay ? overlay.vault.readOverlay() : null);
+      composed = { release: rel, epoch, identity: tally.identity, tally };
+      return composed.identity;
+    },
+
+    /**
+     * Commits a mutated MonadIdentity via sparse O(changed) positional overlay vault writes,
+     * keeping hot local turns at 0 full-JSON disk rewrites and keeping the RAM cache warm.
+     */
+    commitIdentity(nextIdentity) {
+      const b = effectiveBase();
+      const rel = active ? active.release.release : 0;
+      const nextOverlay = extractOverlayFast(nextIdentity, b);
+      if (!overlay) {
+        const tally = M.composeSovereignIdentity(b, nextOverlay);
+        ramOnlyIdentity = tally.identity;
+        composed = { release: rel, epoch: -1, identity: tally.identity, tally };
+        return {
+          ok: true,
+          identity: tally.identity,
+          sparseCommit: { transactions: 0, touchedCarriers: 0, bytesWritten: 0, epoch: -1 },
+          fullJsonRewrites: persistence.fullJsonRewrites,
+        };
+      }
+      const putRes = store.putOverlay(nextOverlay);
+      if (putRes.status !== 200) {
+        throw new Error(`sparse overlay commit failed: ${putRes.body?.error || putRes.status}`);
+      }
+      if (putRes.body.transactions > 0) {
+        persistence.sparseCommits += 1;
+        persistence.sparseBytesWritten += putRes.body.bytesWritten;
+      }
+      const tally = M.composeSovereignIdentity(b, nextOverlay);
+      composed = { release: rel, epoch: overlay.vault.epoch, identity: tally.identity, tally };
+      return {
+        ok: true,
+        identity: composed.identity,
+        sparseCommit: putRes.body,
+        fullJsonRewrites: persistence.fullJsonRewrites,
+      };
+    },
+
+    /**
+     * One-time cold-start import of a legacy monad-identity.json into RAM + sparse overlay vault.
+     * Never rewrites the legacy JSON file.
+     */
+    importLegacyIdentityJson(filePath) {
+      if (!filePath || !existsSync(filePath)) return { imported: false, reason: 'missing' };
+      if (overlay && overlay.vault.readOverlay() !== null) return { imported: false, reason: 'overlay_not_empty' };
+      try {
+        const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+        if (!parsed || parsed.schema !== 'plato.monad.identity.v1') {
+          return { imported: false, reason: 'invalid_schema' };
+        }
+        const committed = store.commitIdentity(parsed);
+        persistence.legacyJsonImports += 1;
+        return { imported: true, identity: committed.identity, sparseCommit: committed.sparseCommit };
+      } catch (err) {
+        return { imported: false, reason: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    /** Explicit JSON snapshot export (never called during hot local turns). */
+    exportIdentityJson(targetPath) {
+      const id = store.monadIdentity();
+      writeAtomic(targetPath, `${JSON.stringify(id, null, 2)}\n`, 0o600);
+      persistence.explicitJsonExports += 1;
+      return { ok: true, path: targetPath, epoch: id.epoch, vaultSealHex: id.vaultSealHex };
+    },
+
+    /** Machine-local 16-byte 0600 vault key for deriving binary HWM1 bridge session keys. */
+    vaultKey() {
+      return overlay ? new Uint8Array(overlay.store.key) : null;
+    },
+
+    persistenceStats() {
+      return { ...persistence };
     },
 
     composition() {
@@ -307,5 +546,12 @@ export function createSovereignStore({ dataDir, webDir, upstream = DEFAULT_UPSTR
       return tally;
     },
   };
+
+  // 3. Backward-compatible cold-start import: if a legacy JSON identity exists and the overlay vault
+  //    is empty, import it once into RAM/overlay without ever rewriting the legacy JSON on hot turns.
+  if (legacyIdentityPath && existsSync(legacyIdentityPath) && overlay && overlay.vault.readOverlay() === null) {
+    store.importLegacyIdentityJson(legacyIdentityPath);
+  }
+
   return store;
 }
