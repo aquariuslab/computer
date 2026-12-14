@@ -14,8 +14,8 @@
 //   Expand       tri-axis co-evolution, the Golomb-Rice cartridge, the fusion ledger, then the
 //                Pass-H seal of the sovereign crystal with its fail-closed check.
 //
-//   node dwelling/crystalline-growth.mjs --verify [--only id,id] [--cc gcc]
-//   node dwelling/crystalline-growth.mjs --grow [--to-cycle N] [--out-dir DIR] [--publish-founding]
+//   node dwelling/crystalline-growth.mjs --verify [--only id,id] [--cc gcc] [--jobs N] [--compact-json]
+//   node dwelling/crystalline-growth.mjs --grow [--to-cycle N] [--out-dir DIR] [--publish-founding] [--jobs N] [--compact-json]
 //   node dwelling/crystalline-growth.mjs --status
 //
 // `--verify` needs no crystal (a clean clone can run it). `--grow` needs the sovereign crystal of
@@ -24,9 +24,39 @@
 
 import { createHash } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpus } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { verifyCapsuleOnSilicon } from './silicon-exec.mjs';
+
+function verifyCapsuleSource(kernelCode, harness, cc) {
+  const alone = verifyCapsuleOnSilicon({ language: 'c11', kernelCode, compileOnly: true, timeoutMs: 15000, cc });
+  if (!alone.compiled) return { ok: false, stage: 'kernel alone', silicon: alone };
+  const silicon = verifyCapsuleOnSilicon({ language: 'c11', kernelCode, harnessCode: harness, timeoutMs: 15000, cc });
+  const lastLine = silicon.stdout.split('\n').filter(Boolean).pop() || '';
+  const measured = silicon.execVerified && /PASS$/.test(lastLine.trim()) && /\d/.test(lastLine);
+  return {
+    ok: Boolean(measured),
+    stage: silicon.execVerified ? (measured ? 'pass' : 'stdout does not end in a measured PASS line') : silicon.summary,
+    silicon,
+    stdoutLine: lastLine,
+  };
+}
+
+if (!isMainThread && workerData?.__growthVerifyWorker) {
+  parentPort.on('message', (msg) => {
+    try {
+      const { id, task } = msg;
+      const res = task.kind === 'capsule'
+        ? verifyCapsuleSource(task.kernelCode, task.harness, task.cc)
+        : verifyCapsuleOnSilicon(task.opts);
+      parentPort.postMessage({ id, ok: true, res });
+    } catch (err) {
+      parentPort.postMessage({ id, ok: false, error: String(err?.message || err) });
+    }
+  });
+}
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const GROWTH_DIR = join(__dir, 'growth');
@@ -44,6 +74,13 @@ const argVal = (flag, fallback = null) => {
   return i >= 0 && i + 1 < process.argv.length ? process.argv[i + 1] : fallback;
 };
 const hasFlag = (flag) => process.argv.includes(flag);
+const formatJson = (val) => (hasFlag('--compact-json') ? JSON.stringify(val) : JSON.stringify(val, null, 2));
+const resolveJobs = () => {
+  const raw = argVal('--jobs');
+  if (raw === null) return Math.max(1, Math.min(cpus().length || 1, 8));
+  if (!/^[1-9]\d*$/.test(raw)) throw new Error(`--jobs must be a positive integer (got ${raw})`);
+  return Number.parseInt(raw, 10);
+};
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const operatorIdOf = (capsuleId) => `op_${capsuleId.replace(/[^a-zA-Z0-9_]/g, '_')}`;
 const slugify = (text) => text.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
@@ -195,16 +232,75 @@ function contractErrors(cap, all, fMod) {
   return errs;
 }
 
-function verifyCapsule(cap, byId, cc) {
+function prepareCapsuleSource(cap, byId) {
   const deps = dependencyClosure(cap, byId);
   const prelude = deps.map((d) => d.kernel).join('\n\n');
-  const kernelCode = prelude ? `${prelude}\n\n${cap.kernel}` : cap.kernel;
-  const alone = verifyCapsuleOnSilicon({ language: 'c11', kernelCode, compileOnly: true, timeoutMs: 15000, cc });
-  if (!alone.compiled) return { ok: false, stage: 'kernel alone', silicon: alone };
-  const silicon = verifyCapsuleOnSilicon({ language: 'c11', kernelCode, harnessCode: cap.harness, timeoutMs: 15000, cc });
-  const lastLine = silicon.stdout.split('\n').filter(Boolean).pop() || '';
-  const measured = silicon.execVerified && /PASS$/.test(lastLine.trim()) && /\d/.test(lastLine);
-  return { ok: Boolean(measured), stage: silicon.execVerified ? (measured ? 'pass' : 'stdout does not end in a measured PASS line') : silicon.summary, silicon, stdoutLine: lastLine };
+  return prelude ? `${prelude}\n\n${cap.kernel}` : cap.kernel;
+}
+
+function verifyCapsule(cap, byId, cc) {
+  return verifyCapsuleSource(prepareCapsuleSource(cap, byId), cap.harness, cc);
+}
+
+/**
+ * Bounded worker-thread pool for independent silicon verification tasks.
+ * Preserves 100% deterministic output ordering (results[i] corresponds to items[i]);
+ * when `jobs <= 1` or `items.length <= 1`, runs synchronously in-process with zero workers.
+ */
+async function runVerifyTasksBounded(items, jobs, makeTask, runSerial) {
+  if (items.length === 0) return [];
+  if (jobs <= 1 || items.length === 1) {
+    return items.map((item) => runSerial(item));
+  }
+  const poolSize = Math.min(jobs, items.length);
+  const results = new Array(items.length);
+  const workerUrl = new URL(import.meta.url);
+  const workers = [];
+  let nextIdx = 0;
+  let completed = 0;
+  let settled = false;
+
+  try {
+    await new Promise((resolveAll, rejectAll) => {
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        rejectAll(err instanceof Error ? err : new Error(String(err)));
+      };
+      const dispatch = (worker) => {
+        if (settled || nextIdx >= items.length) return;
+        const idx = nextIdx++;
+        worker.postMessage({ id: idx, task: makeTask(items[idx]) });
+      };
+      for (let w = 0; w < poolSize; w++) {
+        const worker = new Worker(workerUrl, { workerData: { __growthVerifyWorker: true } });
+        workers.push(worker);
+        worker.on('message', (msg) => {
+          if (settled) return;
+          if (!msg.ok) {
+            fail(new Error(msg.error || 'worker verification failure'));
+            return;
+          }
+          results[msg.id] = msg.res;
+          completed++;
+          if (completed === items.length) {
+            settled = true;
+            resolveAll();
+          } else {
+            dispatch(worker);
+          }
+        });
+        worker.on('error', fail);
+        worker.on('exit', (code) => {
+          if (!settled && code !== 0) fail(new Error(`verification worker exited with code ${code}`));
+        });
+        dispatch(worker);
+      }
+    });
+  } finally {
+    await Promise.all(workers.map((w) => w.terminate().catch(() => {})));
+  }
+  return results;
 }
 
 /** Every kernel in one translation unit: all selfchecks called and one excitation carried through all ports. */
@@ -234,16 +330,29 @@ async function loadEngine() {
 
 async function runVerify() {
   const cc = argVal('--cc');
+  const jobs = resolveJobs();
   const only = (argVal('--only') || '').split(',').filter(Boolean);
   const engine = await loadEngine();
   const all = loadCapsules();
   const byId = new Map(all.map((c) => [c.id, c]));
   const chosen = only.length > 0 ? all.filter((c) => only.includes(c.id)) : all;
+  const errsByIdx = chosen.map((cap) => contractErrors(cap, all, engine?.fMod ?? null));
+  const validIndices = [];
+  for (let i = 0; i < chosen.length; i++) if (errsByIdx[i].length === 0) validIndices.push(i);
+  const verifiedList = await runVerifyTasksBounded(
+    validIndices,
+    jobs,
+    (idx) => ({ kind: 'capsule', kernelCode: prepareCapsuleSource(chosen[idx], byId), harness: chosen[idx].harness, cc }),
+    (idx) => verifyCapsule(chosen[idx], byId, cc),
+  );
+  const verdictByIdx = new Map();
+  for (let k = 0; k < validIndices.length; k++) verdictByIdx.set(validIndices[k], verifiedList[k]);
   const rows = [];
   let bad = 0;
-  for (const cap of chosen) {
-    const errs = contractErrors(cap, all, engine?.fMod ?? null);
-    const v = errs.length === 0 ? verifyCapsule(cap, byId, cc) : null;
+  for (let i = 0; i < chosen.length; i++) {
+    const cap = chosen[i];
+    const errs = errsByIdx[i];
+    const v = verdictByIdx.get(i) ?? null;
     const ok = errs.length === 0 && Boolean(v?.ok);
     if (!ok) bad++;
     rows.push({
@@ -263,7 +372,7 @@ async function runVerify() {
     if (!fusion.ok) bad++;
     console.error(`  [${fusion.ok ? 'PASS' : 'FAIL'}] all ${fusion.kernels} kernels in one translation unit · ${fusion.stdout || fusion.summary}`);
   }
-  console.log(JSON.stringify({ mode: 'verify', cc: cc || process.env.AQUARIUS_CC || 'cc', capsules: chosen.length, passed: rows.filter((r) => r.ok).length, engineChecks: Boolean(engine), fusion, rows }, null, 2));
+  console.log(formatJson({ mode: 'verify', cc: cc || process.env.AQUARIUS_CC || 'cc', capsules: chosen.length, passed: rows.filter((r) => r.ok).length, engineChecks: Boolean(engine), fusion, rows }));
   if (bad > 0) process.exit(1);
 }
 
@@ -272,6 +381,7 @@ async function runVerify() {
 async function runGrow() {
   const engine = await loadEngine();
   if (!engine) throw new Error('engine/dist is not built: run npm --prefix engine run build');
+  const jobs = resolveJobs();
   const { mMod, cMod, ccMod, fMod } = engine;
   const outDir = argVal('--out-dir') ? resolve(argVal('--out-dir')) : null;
   const publishFounding = hasFlag('--publish-founding') && !outDir;
@@ -342,9 +452,16 @@ async function runGrow() {
     console.error(`\n================ CYCLE ${cycleNum} (CRYSTALLINE GROWTH · ${batch.length} capsules · 0 remote calls) ================`);
 
     // ── Phase A: absorb ──
+    const batchVerdicts = await runVerifyTasksBounded(
+      batch,
+      jobs,
+      (cap) => ({ kind: 'capsule', kernelCode: prepareCapsuleSource(cap, byId), harness: cap.harness, cc: null }),
+      (cap) => verifyCapsule(cap, byId),
+    );
     let absorbed = 0;
-    for (const cap of batch) {
-      const v = verifyCapsule(cap, byId);
+    for (let bi = 0; bi < batch.length; bi++) {
+      const cap = batch[bi];
+      const v = batchVerdicts[bi];
       if (!v.ok) throw new Error(`cycle ${cycleNum}: ${cap.id} does not pass on silicon (${v.stage}): ${String(v.silicon?.diagnostic || '').slice(0, 600)}`);
       const c = cap.contract;
       const clean = (s) => String(s).trim().replace(/[.\s]+$/, '');
@@ -420,23 +537,63 @@ async function runGrow() {
     for (const x of layer0CriticIds) if (!cur.c.has(x)) layer0Missing++;
 
     const sample = state.sealedCapsules.slice(-6);
-    let retention = 0;
-    for (const s of sample) {
+    const sampleItems = sample.map((s) => {
       const cap = byId.get(s.id);
-      if (cap ? verifyCapsule(cap, byId).ok : (existsSync(s.kernelPath) && verifyCapsuleOnSilicon({ language: s.language, kernelCode: readFileSync(s.kernelPath, 'utf8'), harnessCode: s.harnessPath && existsSync(s.harnessPath) ? readFileSync(s.harnessPath, 'utf8') : '' }).execVerified)) retention++;
+      if (cap) return { kind: 'capsule', kernelCode: prepareCapsuleSource(cap, byId), harness: cap.harness, cc: null };
+      if (!existsSync(s.kernelPath)) return null;
+      return {
+        kind: 'silicon',
+        opts: {
+          language: s.language,
+          kernelCode: readFileSync(s.kernelPath, 'utf8'),
+          harnessCode: s.harnessPath && existsSync(s.harnessPath) ? readFileSync(s.harnessPath, 'utf8') : '',
+        },
+      };
+    });
+    const activeSampleIdx = [];
+    for (let i = 0; i < sampleItems.length; i++) if (sampleItems[i] !== null) activeSampleIdx.push(i);
+    const sampleResults = await runVerifyTasksBounded(
+      activeSampleIdx,
+      jobs,
+      (idx) => sampleItems[idx],
+      (idx) => {
+        const t = sampleItems[idx];
+        return t.kind === 'capsule' ? verifyCapsuleSource(t.kernelCode, t.harness, t.cc) : verifyCapsuleOnSilicon(t.opts);
+      },
+    );
+    let retention = 0;
+    for (let k = 0; k < activeSampleIdx.length; k++) {
+      const t = sampleItems[activeSampleIdx[k]];
+      const r = sampleResults[k];
+      if (t.kind === 'capsule' ? r.ok : r.execVerified) retention++;
     }
 
     const deficits = [];
     let composed = 0;
     let compiled = 0;
-    for (const xfer of HELD_OUT_TRANSFERS) {
+    const xferPrepared = HELD_OUT_TRANSFERS.map((xfer) => {
       const comp = cMod.composeOperatorsOffline(id, xfer.prompt, xfer.language, 3);
-      if (!comp) { deficits.push({ id: xfer.id, language: xfer.language, prompt: xfer.prompt, reason: 'no matching sealed operators yet' }); continue; }
-      composed++;
+      if (!comp) return { xfer, comp: null, topSrc: null };
       const topMod = (id.savedModules || []).find((m) => m.moduleId === comp.selectedOperatorIds[0]);
       let topSrc = comp.code;
       try { const ir = topMod?.irJson ? JSON.parse(topMod.irJson) : null; if (ir?.sealedSource) topSrc = ir.sealedSource; } catch { /* keep the composed code */ }
-      const check = verifyCapsuleOnSilicon({ language: xfer.language, kernelCode: topSrc, compileOnly: true });
+      return { xfer, comp, topSrc };
+    });
+    const xferToCompile = [];
+    for (let i = 0; i < xferPrepared.length; i++) if (xferPrepared[i].comp) xferToCompile.push(i);
+    const xferChecks = await runVerifyTasksBounded(
+      xferToCompile,
+      jobs,
+      (idx) => ({ kind: 'silicon', opts: { language: xferPrepared[idx].xfer.language, kernelCode: xferPrepared[idx].topSrc, compileOnly: true } }),
+      (idx) => verifyCapsuleOnSilicon({ language: xferPrepared[idx].xfer.language, kernelCode: xferPrepared[idx].topSrc, compileOnly: true }),
+    );
+    const xferCheckByIdx = new Map();
+    for (let k = 0; k < xferToCompile.length; k++) xferCheckByIdx.set(xferToCompile[k], xferChecks[k]);
+    for (let i = 0; i < xferPrepared.length; i++) {
+      const { xfer, comp } = xferPrepared[i];
+      if (!comp) { deficits.push({ id: xfer.id, language: xfer.language, prompt: xfer.prompt, reason: 'no matching sealed operators yet' }); continue; }
+      composed++;
+      const check = xferCheckByIdx.get(i);
       if (check.compiled) compiled++;
       else deficits.push({ id: xfer.id, language: xfer.language, prompt: xfer.prompt, reason: `offline compile deficit: ${check.diagnostic.slice(0, 140)}` });
     }
@@ -451,6 +608,8 @@ async function runGrow() {
     // fusion ledger: every sealed C11 kernel without a port, isolated, compiled alone and run
     const isolated = [];
     const modById = new Map((id.savedModules || []).map((m) => [m.moduleId, m]));
+    const isolatedCandidates = [];
+    const uncachedIsolated = [];
     for (const op of id.crystal.operators) {
       const lang = String(op.siliconLanguage || op.sourceLanguage || '').toLowerCase();
       if (op.port || (lang !== 'c11' && lang !== 'c')) continue;
@@ -458,14 +617,26 @@ async function runGrow() {
       try { src = JSON.parse(modById.get(op.id)?.irJson || '{}').sealedSource || ''; } catch { src = ''; }
       if (src.length < 32 || src.includes('[sealed-prefix]')) continue;
       const digest = sha256(src);
-      let verdict = isolatedVerdict.get(op.id);
-      if (!verdict || verdict.sha !== digest) {
+      isolatedCandidates.push({ op, src, digest });
+      const cached = isolatedVerdict.get(op.id);
+      if (!cached || cached.sha !== digest) {
         const fused = fMod.fuseCKernels([{ id: op.id, domain: op.domain, source: src }]);
-        const run = verifyCapsuleOnSilicon({ language: 'c11', kernelCode: fused.code, harnessCode: fused.harness, timeoutMs: 15000 });
-        verdict = { sha: digest, ok: Boolean(run.execVerified && /CRYSTAL_SETTLED/.test(run.stdout)) };
-        isolatedVerdict.set(op.id, verdict);
+        uncachedIsolated.push({ id: op.id, digest, opts: { language: 'c11', kernelCode: fused.code, harnessCode: fused.harness, timeoutMs: 15000 } });
       }
-      if (verdict.ok) isolated.push(op.id);
+    }
+    const uncachedRuns = await runVerifyTasksBounded(
+      uncachedIsolated,
+      jobs,
+      (item) => ({ kind: 'silicon', opts: item.opts }),
+      (item) => verifyCapsuleOnSilicon(item.opts),
+    );
+    for (let k = 0; k < uncachedIsolated.length; k++) {
+      const item = uncachedIsolated[k];
+      const run = uncachedRuns[k];
+      isolatedVerdict.set(item.id, { sha: item.digest, ok: Boolean(run.execVerified && /CRYSTAL_SETTLED/.test(run.stdout)) });
+    }
+    for (const { op } of isolatedCandidates) {
+      if (isolatedVerdict.get(op.id)?.ok) isolated.push(op.id);
     }
     id = cMod.recordIsolatedKernels(id, isolated);
 
@@ -497,7 +668,7 @@ async function runGrow() {
     if (!mMod.unpackIdentityCrystal(distilledMcry)) throw new Error(`cycle ${cycleNum}: the distilled founding crystal does not read back`);
 
     writeFileSync(sovereignMcry, fullMcry);
-    writeFileSync(sovereignJson, `${JSON.stringify(id, null, 2)}\n`, 'utf8');
+    writeFileSync(sovereignJson, `${formatJson(id)}\n`, 'utf8');
     if (outDir) writeFileSync(join(base, 'founding-crystal.mcry'), distilledMcry);
     else if (publishFounding && cycleNum === cycles[cycles.length - 1]) {
       if (existsSync(dirname(WEBSITE_FOUNDING_MCRY))) writeFileSync(WEBSITE_FOUNDING_MCRY, distilledMcry);
@@ -593,9 +764,9 @@ async function runGrow() {
     cycleRecords,
   };
   if (receipt.intact.operators.byteEqual !== receipt.intact.operators.before) throw new Error(`${receipt.intact.operators.changedCount} operator records of cycle ${before.cycle} changed: ${receipt.intact.operators.changed.join(', ')}`);
-  writeFileSync(join(outDir ?? GROWTH_DIR, 'GROWTH-RECEIPT.json'), `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+  writeFileSync(join(outDir ?? GROWTH_DIR, 'GROWTH-RECEIPT.json'), `${formatJson(receipt)}\n`, 'utf8');
   console.error(`\n=== CRYSTALLINE GROWTH SEALED · cycles ${before.cycle} -> ${state.cycle} · operators ${before.counts.operators} -> ${receipt.after.operators} · exec-verified ${before.counts.execVerified} -> ${receipt.after.execVerified} · planes ${before.counts.planes} -> ${receipt.after.planes} · balance ${nu.equalBranchBalance} ===`);
-  console.log(JSON.stringify({ ...receipt, capsules: receipts.length, cycleRecords: cycleRecords.length }, null, 2));
+  console.log(formatJson({ ...receipt, capsules: receipts.length, cycleRecords: cycleRecords.length }));
 }
 
 function runStatus() {
@@ -604,15 +775,17 @@ function runStatus() {
   const cycle = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')).cycle : null;
   const byCycle = {};
   for (const c of all) (byCycle[c.contract.cycle] ??= []).push(c.id);
-  console.log(JSON.stringify({ crystalCycle: cycle, capsules: all.length, byCycle, growthDir: basename(GROWTH_DIR) }, null, 2));
+  console.log(formatJson({ crystalCycle: cycle, capsules: all.length, byCycle, growthDir: basename(GROWTH_DIR) }));
 }
 
-const mode = hasFlag('--verify') ? runVerify : hasFlag('--grow') ? runGrow : hasFlag('--status') ? runStatus : null;
-if (!mode) {
-  console.error('usage: crystalline-growth.mjs --verify [--only id,id] [--cc CC] | --grow [--to-cycle N] [--out-dir DIR] [--publish-founding] | --status');
-  process.exit(2);
+if (isMainThread) {
+  const mode = hasFlag('--verify') ? runVerify : hasFlag('--grow') ? runGrow : hasFlag('--status') ? runStatus : null;
+  if (!mode) {
+    console.error('usage: crystalline-growth.mjs --verify [--only id,id] [--cc CC] [--jobs N] [--compact-json] | --grow [--to-cycle N] [--out-dir DIR] [--publish-founding] [--jobs N] [--compact-json] | --status');
+    process.exit(2);
+  }
+  Promise.resolve(mode()).catch((err) => {
+    console.error('[growth] stopped:', err.message);
+    process.exit(1);
+  });
 }
-Promise.resolve(mode()).catch((err) => {
-  console.error('[growth] stopped:', err.message);
-  process.exit(1);
-});

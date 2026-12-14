@@ -24,7 +24,7 @@
 // (crystalCore.ts). No node import: the worker, the browser and the local computer run this file.
 
 import { SoftspaceSealVault, type SealPatch } from './softspaceIncrementalSeal.js';
-import { FrozenSolver, addPrompt, mulPrompt, splitmix64Hash, type CheckerVerdict } from './frozenSolver.js';
+import { FrozenSolver, addPrompt, mulPrompt, type CheckerVerdict } from './frozenSolver.js';
 
 export type SettlingAction = 'stop' | 'retry' | 'deepen' | 'split';
 export const SETTLING_ACTIONS: readonly SettlingAction[] = ['stop', 'retry', 'deepen', 'split'];
@@ -257,16 +257,40 @@ export interface PocketHandle {
   index: number;
   /** Journal height when the pocket was opened: unwinding returns the journal to it. */
   mark: number;
-  /** Every word of the slab and its header as they were when the pocket was opened. */
+  /** Sealed 16-word vault header as it was when the pocket/mark was opened (O(1)). */
   before: Uint32Array;
   attempts: number;
+  /** Allocation log height when opened/marked: unwinding reclaims pockets down to it. */
+  readonly allocMark: number;
+  /** Vault epoch at open/mark. */
+  readonly beforeEpoch: number;
+  /** Vault 128-bit additive digest sum at open/mark. */
+  readonly beforeSumLo: bigint;
+  readonly beforeSumHi: bigint;
+  /** True for mark() checkpoints without a pocket allocation, false for open(). */
+  readonly isMark: boolean;
+}
+
+export interface SlabFinalCheck {
+  ok: boolean;
+  leakedBits: number;
+  weightsUntouched: boolean;
+  leakedSlots: number;
+  freeListFragments: number;
+  vaultVerified: boolean;
 }
 
 const popcount32 = (x: number): number => {
   let v = x >>> 0;
-  let n = 0;
-  while (v) { v &= v - 1; n++; }
-  return n;
+  v = v - ((v >>> 1) & 0x55555555);
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+};
+
+const popcount64Diff = (a: bigint, b: bigint): number => {
+  const x = (a ^ b) & 0xffffffffffffffffn;
+  if (x === 0n) return 0;
+  return popcount32(Number(x & 0xffffffffn)) + popcount32(Number((x >> 32n) & 0xffffffffn));
 };
 
 const fnv1a32 = (s: string): number => {
@@ -276,9 +300,178 @@ const fnv1a32 = (s: string): number => {
 };
 
 /**
+ * Exact 64-bit unsigned multiply modulo 2^64 in pure 32-bit integer arithmetic (zero BigInt).
+ * Writes [lo, hi] into `out` at offsets 0 and 1.
+ */
+function mul64HalvesInto(aLo: number, aHi: number, bLo: number, bHi: number, out: Uint32Array): void {
+  const a0 = aLo & 0xffff;
+  const a1 = aLo >>> 16;
+  const b0 = bLo & 0xffff;
+  const b1 = bLo >>> 16;
+  const p00 = a0 * b0;
+  const p01 = a0 * b1;
+  const p10 = a1 * b0;
+  const p11 = a1 * b1;
+  const mid = (p00 >>> 16) + (p01 & 0xffff) + (p10 & 0xffff);
+  const lo = ((p00 & 0xffff) | ((mid & 0xffff) << 16)) >>> 0;
+  const carry = (mid >>> 16) + (p01 >>> 16) + (p10 >>> 16) + p11;
+  const hi = (carry + Math.imul(aLo, bHi) + Math.imul(aHi, bLo)) >>> 0;
+  out[0] = lo;
+  out[1] = hi;
+}
+
+/**
+ * Bit-exact split-u32 splitmix64 finalizer (zero BigInt allocations in hot loops).
+ * Writes [lo, hi] into `out` at indices 0 and 1.
+ */
+export function splitmix64HalvesInto(xLo: number, xHi: number, out: Uint32Array): void {
+  const zLo0 = ((xLo >>> 0) + 0x7f4a7c15) >>> 0;
+  let zHi = ((xHi >>> 0) + 0x9e3779b9 + (zLo0 < (xLo >>> 0) ? 1 : 0)) >>> 0;
+  let zLo = zLo0;
+
+  zLo = (zLo ^ ((zLo >>> 30) | (zHi << 2))) >>> 0;
+  zHi = (zHi ^ (zHi >>> 30)) >>> 0;
+  mul64HalvesInto(zLo, zHi, 0x1ce4e5b9, 0xbf58476d, out);
+  zLo = out[0];
+  zHi = out[1];
+
+  zLo = (zLo ^ ((zLo >>> 27) | (zHi << 5))) >>> 0;
+  zHi = (zHi ^ (zHi >>> 27)) >>> 0;
+  mul64HalvesInto(zLo, zHi, 0x133111eb, 0x94d049bb, out);
+  zLo = out[0];
+  zHi = out[1];
+
+  out[0] = (zLo ^ ((zLo >>> 31) | (zHi << 1))) >>> 0;
+  out[1] = (zHi ^ (zHi >>> 31)) >>> 0;
+}
+
+/** Bit-exact split-u32 splitmix64 returning [lo, hi] uint32 halves. */
+export function splitmix64Halves(xLo: number, xHi: number): [number, number] {
+  const out = new Uint32Array(2);
+  splitmix64HalvesInto(xLo, xHi, out);
+  return [out[0], out[1]];
+}
+
+/**
+ * IMP-5 coalescing pocket free-list (matching `SsFreeList` discipline in the C11 substrate).
+ * Maintains sorted disjoint free intervals [start, start + len) with fail-closed overlap/double-free
+ * checks and zero heap allocations during alloc/free/reset.
+ */
+export class PocketFreeList {
+  readonly totalSlots: number;
+  private readonly starts: Uint32Array;
+  private readonly lens: Uint32Array;
+  private count: number;
+  private allocated: number;
+
+  constructor(totalSlots: number) {
+    if (!Number.isInteger(totalSlots) || totalSlots <= 0) throw new RangeError('free list requires positive totalSlots');
+    this.totalSlots = totalSlots;
+    const cap = Math.max(16, totalSlots);
+    this.starts = new Uint32Array(cap);
+    this.lens = new Uint32Array(cap);
+    this.count = 1;
+    this.starts[0] = 0;
+    this.lens[0] = totalSlots;
+    this.allocated = 0;
+  }
+
+  get allocatedSlots(): number {
+    return this.allocated;
+  }
+
+  get leakedSlots(): number {
+    return this.allocated;
+  }
+
+  get fragments(): number {
+    return this.count;
+  }
+
+  /** First-fit allocation of `count` contiguous slots; returns start index or -1 when full. */
+  alloc(count = 1): number {
+    if (!Number.isInteger(count) || count <= 0) return -1;
+    const starts = this.starts;
+    const lens = this.lens;
+    const n = this.count;
+    for (let i = 0; i < n; i++) {
+      if (lens[i] >= count) {
+        const s = starts[i];
+        starts[i] = s + count;
+        lens[i] -= count;
+        if (lens[i] === 0) {
+          for (let j = i; j + 1 < n; j++) {
+            starts[j] = starts[j + 1];
+            lens[j] = lens[j + 1];
+          }
+          this.count = n - 1;
+        }
+        this.allocated += count;
+        return s;
+      }
+    }
+    return -1;
+  }
+
+  /** Returns [start, start + count) to the free list with immediate left/right coalescing. Fail-closed. */
+  free(start: number, count = 1): boolean {
+    if (!Number.isInteger(start) || !Number.isInteger(count) || count <= 0) return false;
+    if (start < 0 || start > this.totalSlots || count > this.totalSlots - start) return false;
+    if (count > this.allocated) return false;
+    const starts = this.starts;
+    const lens = this.lens;
+    const n = this.count;
+    let pos = 0;
+    while (pos < n && starts[pos] < start) pos++;
+    // Fail-closed overlap / double-free check
+    if (pos > 0 && starts[pos - 1] + lens[pos - 1] > start) return false;
+    if (pos < n && start + count > starts[pos]) return false;
+
+    const mergeLeft = pos > 0 && starts[pos - 1] + lens[pos - 1] === start;
+    const mergeRight = pos < n && start + count === starts[pos];
+    if (mergeLeft && mergeRight) {
+      lens[pos - 1] += count + lens[pos];
+      for (let j = pos; j + 1 < n; j++) {
+        starts[j] = starts[j + 1];
+        lens[j] = lens[j + 1];
+      }
+      this.count = n - 1;
+    } else if (mergeLeft) {
+      lens[pos - 1] += count;
+    } else if (mergeRight) {
+      starts[pos] = start;
+      lens[pos] += count;
+    } else {
+      if (n >= starts.length) return false;
+      for (let j = n; j > pos; j--) {
+        starts[j] = starts[j - 1];
+        lens[j] = lens[j - 1];
+      }
+      starts[pos] = start;
+      lens[pos] = count;
+      this.count = n + 1;
+    }
+    this.allocated -= count;
+    return true;
+  }
+
+  forEachFreeInterval(fn: (start: number, len: number) => void): void {
+    for (let i = 0; i < this.count; i++) fn(this.starts[i], this.lens[i]);
+  }
+
+  reset(): void {
+    this.count = 1;
+    this.starts[0] = 0;
+    this.lens[0] = this.totalSlots;
+    this.allocated = 0;
+  }
+}
+
+/**
  * One sealed slab. Its head holds the policy weights (N2: read in place by every node); behind
- * the head lie the pockets (N5: one per node). Every commit is a sparse involutory patch on a
- * journal, so any suffix of the work can be taken back exactly.
+ * the head lie the pockets (N5: one per node, managed by an IMP-5 coalescing free-list). Every
+ * commit is a sparse involutory patch on a journal with O(k) pre-mutation carrier baselines, so any
+ * suffix of the work can be taken back bit-for-bit with zero full-slab heap copies.
  */
 export class SettlingSlab {
   readonly vault: SoftspaceSealVault;
@@ -286,12 +479,26 @@ export class SettlingSlab {
   readonly pockets: number;
   readonly features: number;
   readonly hidden: number;
-  readonly audit = { opened: 0, settled: 0, unwound: 0, commits: 0, carriersWritten: 0, leakedBits: 0, weightReads: 0 };
+  readonly audit = { opened: 0, settled: 0, unwound: 0, reclaimed: 0, commits: 0, carriersWritten: 0, leakedBits: 0, weightReads: 0 };
   private journal: SealPatch[] = [];
-  private nextPocket = 0;
+  private readonly freeList: PocketFreeList;
+  private readonly allocLog: number[] = [];
   private weightCache: Int16Array | null = null;
-  private readonly headDigest: string;
-  private readonly sealed: Uint32Array;
+  private readonly headCarriers: number;
+  private readonly headWordsCount: number;
+  private readonly sealedHeadWords: Uint32Array;
+  private readonly sealedHeader: Uint32Array;
+  private readonly sealedParticles: Uint32Array;
+  private readonly sealedEpoch: number;
+  private readonly sealedSumLo: bigint;
+  private readonly sealedSumHi: bigint;
+  /** Growable flat stack of exact O(k) pre-commit carrier words (4 uint32s per touched carrier). */
+  private preWordStack: Uint32Array;
+  private preWordTop = 0;
+  /** Reusable commit scratch buffers (zero heap allocation on begin/record/settle). */
+  private readonly scratch6 = new Uint8Array(6);
+  private readonly scratch8 = new Uint8Array(8);
+  private readonly scratch10 = new Uint8Array(10);
 
   constructor(policy: SettlingPolicy, key: Uint8Array, pockets = 48) {
     const w = policyToInt16(policy);
@@ -304,20 +511,34 @@ export class SettlingSlab {
     const dv = new DataView(plain.buffer);
     for (let i = 0; i < w.length; i++) dv.setInt16(2 * i, w[i], true);
     this.vault = new SoftspaceSealVault(plain, SETTLING_SLAB_DOMAIN, 0, key);
-    this.headDigest = this.headWords();
-    this.sealed = this.snapshot();
+    this.headCarriers = Math.ceil(this.weightBytes / 7);
+    this.headWordsCount = this.headCarriers * 4;
+    this.sealedHeadWords = this.vault.particles.slice(0, this.headWordsCount);
+    this.sealedHeader = this.vault.header.slice();
+    this.sealedParticles = this.vault.particles.slice();
+    this.sealedEpoch = this.vault.epoch;
+    this.sealedSumLo = this.vault.sum.lo;
+    this.sealedSumHi = this.vault.sum.hi;
+    this.freeList = new PocketFreeList(pockets);
+    this.preWordStack = new Uint32Array(Math.max(256, pockets * 32));
   }
 
-  private headWords(): string {
-    const carriers = Math.ceil(this.weightBytes / 7);
-    let s = '';
-    for (let i = 0; i < carriers; i++) s += this.vault.carrierWords(i).join(',') + ';';
-    return s;
+  /** Number of currently allocated (unreclaimed) pocket slots. */
+  get leakedSlots(): number {
+    return this.freeList.allocatedSlots;
+  }
+
+  /** Number of disjoint free intervals in the IMP-5 pocket free-list (1 when fully coalesced). */
+  get freeListFragments(): number {
+    return this.freeList.fragments;
   }
 
   /** The weights, read in place from the head of the slab (every touched carrier's MAC is checked). */
   weights(): Int16Array {
-    if (this.weightCache) return this.weightCache;
+    if (this.weightCache) {
+      if (!this.weightsUntouched()) throw new Error('the shared weights do not verify');
+      return this.weightCache;
+    }
     const bytes = this.vault.readRange(this.vault.epoch, 0, this.weightBytes);
     if (!bytes) throw new Error('the shared weights do not verify');
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -328,36 +549,88 @@ export class SettlingSlab {
     return out;
   }
 
-  /** Whether the head of the slab is, word for word, what it was when the slab was sealed. */
+  /** Whether the head of the slab is, word for word, what it was when the slab was sealed (zero allocations). */
   weightsUntouched(): boolean {
-    return this.headWords() === this.headDigest;
-  }
-
-  private snapshot(): Uint32Array {
-    const out = new Uint32Array(this.vault.particles.length + 16);
-    out.set(this.vault.particles, 0);
-    out.set(this.vault.header, this.vault.particles.length);
-    return out;
+    const particles = this.vault.particles;
+    const expected = this.sealedHeadWords;
+    let diff = 0;
+    for (let i = 0; i < expected.length; i++) {
+      diff |= particles[i] ^ expected[i];
+    }
+    return diff === 0;
   }
 
   open(): PocketHandle {
-    if (this.nextPocket >= this.pockets) throw new Error('the slab has no free pocket');
+    const idx = this.freeList.alloc(1);
+    if (idx < 0) throw new Error('the slab has no free pocket');
+    const allocMark = this.allocLog.length;
+    this.allocLog.push(idx);
     this.audit.opened++;
-    return { index: this.nextPocket++, mark: this.journal.length, before: this.snapshot(), attempts: 0 };
+    return {
+      index: idx,
+      mark: this.journal.length,
+      before: this.vault.header.slice(),
+      attempts: 0,
+      allocMark,
+      beforeEpoch: this.vault.epoch,
+      beforeSumLo: this.vault.sum.lo,
+      beforeSumHi: this.vault.sum.hi,
+      isMark: false,
+    };
   }
 
   /** A point to unwind to, without a pocket of its own (the start of a split). */
   mark(): PocketHandle {
-    return { index: this.nextPocket, mark: this.journal.length, before: this.snapshot(), attempts: 0 };
+    return {
+      index: this.freeList.allocatedSlots,
+      mark: this.journal.length,
+      before: this.vault.header.slice(),
+      attempts: 0,
+      allocMark: this.allocLog.length,
+      beforeEpoch: this.vault.epoch,
+      beforeSumLo: this.vault.sum.lo,
+      beforeSumHi: this.vault.sum.hi,
+      isMark: true,
+    };
+  }
+
+  private ensurePreWordCapacity(needed: number): void {
+    if (needed <= this.preWordStack.length) return;
+    let nextLen = this.preWordStack.length;
+    while (nextLen < needed) nextLen *= 2;
+    const grown = new Uint32Array(nextLen);
+    grown.set(this.preWordStack.subarray(0, this.preWordTop), 0);
+    this.preWordStack = grown;
   }
 
   private commit(h: PocketHandle, offset: number, data: Uint8Array): void {
+    if (!this.weightsUntouched()) throw new Error('a pocket commit was refused: the shared weights do not verify');
     const at = this.weightBytes + h.index * POCKET_BYTES + offset;
     const patch = this.vault.commitRange(this.vault.epoch, (this.vault.epoch + 1) >>> 0, at, data);
     if (!patch) throw new Error('a pocket commit was refused: the slab does not verify');
+    const entries = patch.entries;
+    const words = entries.length * 4;
+    if (words > 0) {
+      this.ensurePreWordCapacity(this.preWordTop + words);
+      const particles = this.vault.particles;
+      const stack = this.preWordStack;
+      let dst = this.preWordTop;
+      for (let j = 0; j < entries.length; j++) {
+        const e = entries[j];
+        const o = e.index << 2;
+        const x = e.x;
+        // Exact pre-commit carrier words recovered via involution: old = new ^ (old ^ new)
+        stack[dst] = (particles[o] ^ x[0]) >>> 0;
+        stack[dst + 1] = (particles[o + 1] ^ x[1]) >>> 0;
+        stack[dst + 2] = (particles[o + 2] ^ x[2]) >>> 0;
+        stack[dst + 3] = (particles[o + 3] ^ x[3]) >>> 0;
+        dst += 4;
+      }
+      this.preWordTop = dst;
+    }
     this.journal.push(patch);
     this.audit.commits++;
-    this.audit.carriersWritten += patch.entries.length;
+    this.audit.carriersWritten += entries.length;
   }
 
   // pocket layout: [0] kind + 1, [1] depth, [2..5] label hash, [6] 1 settled / 2 returned unsettled,
@@ -365,37 +638,50 @@ export class SettlingSlab {
 
   /** The node's identity, at the start of its pocket. */
   begin(h: PocketHandle, kind: number, depth: number, label: string): void {
-    const b = new Uint8Array(6);
+    const b = this.scratch6;
     b[0] = kind + 1;
     b[1] = depth;
-    new DataView(b.buffer).setUint32(2, fnv1a32(label), true);
+    const lh = fnv1a32(label);
+    b[2] = lh & 0xff;
+    b[3] = (lh >>> 8) & 0xff;
+    b[4] = (lh >>> 16) & 0xff;
+    b[5] = (lh >>> 24) & 0xff;
     this.commit(h, 0, b);
   }
 
   /** One candidate, appended to the pocket (the last slot is rewritten when the pocket is full). */
   record(h: PocketHandle, c: Candidate): void {
     const slot = Math.min(h.attempts, POCKET_ATTEMPTS - 1);
-    const b = new Uint8Array(8);
-    const dv = new DataView(b.buffer);
+    const b = this.scratch8;
     b[0] = c.gate;
     b[1] = c.via === 'first' ? 1 : c.via === 'retry' ? 2 : c.via === 'deepen' ? 3 : 4;
     b[2] = Math.min(255, Math.round(Math.min(7.9, Math.max(0, -c.logp)) * 32));
     b[3] = Math.min(255, c.calls);
-    dv.setUint16(4, Math.min(65535, c.work), true);
-    dv.setUint16(6, fnv1a32(c.key) & 0xffff, true);
+    const work = Math.min(65535, c.work) >>> 0;
+    b[4] = work & 0xff;
+    b[5] = (work >>> 8) & 0xff;
+    const kh = fnv1a32(c.key) & 0xffff;
+    b[6] = kh & 0xff;
+    b[7] = (kh >>> 8) & 0xff;
     this.commit(h, 16 + slot * 8, b);
     h.attempts++;
   }
 
   /** The node's outcome, then the pocket stays as written. */
   settle(h: PocketHandle, s: Pick<Settlement, 'key' | 'settled' | 'work' | 'calls'>): void {
-    const b = new Uint8Array(10);
-    const dv = new DataView(b.buffer);
+    const b = this.scratch10;
     b[0] = s.settled ? 1 : 2;
     b[1] = Math.min(255, h.attempts);
-    dv.setUint32(2, s.work >>> 0, true);
-    const numeric = s.key !== null && /^\d{1,9}$/.test(s.key) ? Number(s.key) : 0xffffffff;
-    dv.setUint32(6, numeric >>> 0, true);
+    const work = s.work >>> 0;
+    b[2] = work & 0xff;
+    b[3] = (work >>> 8) & 0xff;
+    b[4] = (work >>> 16) & 0xff;
+    b[5] = (work >>> 24) & 0xff;
+    const numeric = (s.key !== null && /^\d{1,9}$/.test(s.key) ? Number(s.key) : 0xffffffff) >>> 0;
+    b[6] = numeric & 0xff;
+    b[7] = (numeric >>> 8) & 0xff;
+    b[8] = (numeric >>> 16) & 0xff;
+    b[9] = (numeric >>> 24) & 0xff;
     this.commit(h, 6, b);
     this.audit.settled++;
   }
@@ -405,42 +691,153 @@ export class SettlingSlab {
     const at = this.weightBytes + index * POCKET_BYTES + 12;
     const bytes = this.vault.readRange(this.vault.epoch, at, 4);
     if (!bytes) throw new Error('the pocket does not verify');
-    return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
+    return (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
+  }
+
+  private pocketDiffBits(pocketIndex: number): number {
+    const particles = this.vault.particles;
+    const sealed = this.sealedParticles;
+    const base = (this.headCarriers + pocketIndex * 8) << 2;
+    let leaked = 0;
+    for (let w = 0; w < 32; w++) {
+      const d = (particles[base + w] ^ sealed[base + w]) >>> 0;
+      if (d !== 0) leaked += popcount32(d);
+    }
+    return leaked;
   }
 
   /**
-   * Takes back everything committed since the pocket was opened, newest first, and compares every
-   * word of the slab with what it was. Returns the number of differing bits (0 when the unwind is exact).
+   * Takes back everything committed since the pocket was opened, newest first, reclaims unwound
+   * pockets into the IMP-5 coalescing free-list, and verifies header + O(k) touched carriers +
+   * reclaimed pocket carriers bit-for-bit with zero heap allocations.
    */
   unwind(h: PocketHandle): number {
+    const particles = this.vault.particles;
+    const stack = this.preWordStack;
+    let leaked = 0;
     while (this.journal.length > h.mark) {
       const patch = this.journal.pop() as SealPatch;
+      const entries = patch.entries;
+      const base = this.preWordTop - entries.length * 4;
       if (!this.vault.togglePatch(patch)) throw new Error('a patch could not be taken back: the slab does not verify');
+      for (let j = 0; j < entries.length; j++) {
+        const o = entries[j].index << 2;
+        const s = base + (j << 2);
+        const d0 = (particles[o] ^ stack[s]) >>> 0;
+        const d1 = (particles[o + 1] ^ stack[s + 1]) >>> 0;
+        const d2 = (particles[o + 2] ^ stack[s + 2]) >>> 0;
+        const d3 = (particles[o + 3] ^ stack[s + 3]) >>> 0;
+        if ((d0 | d1 | d2 | d3) !== 0) {
+          leaked += popcount32(d0) + popcount32(d1) + popcount32(d2) + popcount32(d3);
+        }
+      }
+      this.preWordTop = base;
     }
-    this.nextPocket = h.index;
-    const now = this.snapshot();
-    let leaked = 0;
-    for (let i = 0; i < now.length; i++) leaked += popcount32(now[i] ^ h.before[i]);
+    while (this.allocLog.length > h.allocMark) {
+      const idx = this.allocLog.pop() as number;
+      if (!this.freeList.free(idx, 1)) throw new Error('pocket free-list invariant violation: double free or out of bounds');
+      this.audit.reclaimed++;
+      leaked += this.pocketDiffBits(idx);
+    }
+    const header = this.vault.header;
+    for (let i = 0; i < 16; i++) {
+      const d = (header[i] ^ h.before[i]) >>> 0;
+      if (d !== 0) leaked += popcount32(d);
+    }
+    if (this.vault.epoch !== h.beforeEpoch) leaked += popcount32(this.vault.epoch ^ h.beforeEpoch);
+    if (this.vault.sum.lo !== h.beforeSumLo) leaked += popcount64Diff(this.vault.sum.lo, h.beforeSumLo);
+    if (this.vault.sum.hi !== h.beforeSumHi) leaked += popcount64Diff(this.vault.sum.hi, h.beforeSumHi);
     this.audit.unwound++;
     this.audit.leakedBits += leaked;
     return leaked;
   }
 
   /**
-   * Takes back every commit on the journal (between problems). Returns the number of bits in which
-   * the slab then differs from the slab as it was sealed: 0 when every pocket unfolded exactly.
+   * Takes back every commit on the journal (between problems), reclaims all pockets so the IMP-5
+   * free-list coalesces to 1 contiguous block, and checks every word of the slab with zero heap allocations.
    */
   reset(): number {
+    const particles = this.vault.particles;
+    const stack = this.preWordStack;
+    let leaked = 0;
     while (this.journal.length > 0) {
       const patch = this.journal.pop() as SealPatch;
+      const entries = patch.entries;
+      const base = this.preWordTop - entries.length * 4;
       if (!this.vault.togglePatch(patch)) throw new Error('a patch could not be taken back: the slab does not verify');
+      for (let j = 0; j < entries.length; j++) {
+        const o = entries[j].index << 2;
+        const s = base + (j << 2);
+        const d0 = (particles[o] ^ stack[s]) >>> 0;
+        const d1 = (particles[o + 1] ^ stack[s + 1]) >>> 0;
+        const d2 = (particles[o + 2] ^ stack[s + 2]) >>> 0;
+        const d3 = (particles[o + 3] ^ stack[s + 3]) >>> 0;
+        if ((d0 | d1 | d2 | d3) !== 0) {
+          leaked += popcount32(d0) + popcount32(d1) + popcount32(d2) + popcount32(d3);
+        }
+      }
+      this.preWordTop = base;
     }
-    this.nextPocket = 0;
-    const now = this.snapshot();
-    let leaked = 0;
-    for (let i = 0; i < now.length; i++) leaked += popcount32(now[i] ^ this.sealed[i]);
+    while (this.allocLog.length > 0) {
+      const idx = this.allocLog.pop() as number;
+      if (!this.freeList.free(idx, 1)) throw new Error('pocket free-list invariant violation during reset');
+      this.audit.reclaimed++;
+    }
+    const sealed = this.sealedParticles;
+    for (let i = 0; i < particles.length; i++) {
+      const d = (particles[i] ^ sealed[i]) >>> 0;
+      if (d !== 0) leaked += popcount32(d);
+    }
+    const header = this.vault.header;
+    const sealedHdr = this.sealedHeader;
+    for (let i = 0; i < 16; i++) {
+      const d = (header[i] ^ sealedHdr[i]) >>> 0;
+      if (d !== 0) leaked += popcount32(d);
+    }
+    if (this.vault.epoch !== this.sealedEpoch) leaked += popcount32(this.vault.epoch ^ this.sealedEpoch);
+    if (this.vault.sum.lo !== this.sealedSumLo) leaked += popcount64Diff(this.vault.sum.lo, this.sealedSumLo);
+    if (this.vault.sum.hi !== this.sealedSumHi) leaked += popcount64Diff(this.vault.sum.hi, this.sealedSumHi);
     this.audit.leakedBits += leaked;
     return leaked;
+  }
+
+  /**
+   * Full end-of-run slab audit without heap churn: checks vault MACs & incremental digest sum,
+   * head-weight immutability, free-list integrity, and bit-exact zero leakage across free/unwound carriers.
+   */
+  finalCheck(): SlabFinalCheck {
+    const weightsUntouched = this.weightsUntouched();
+    const vaultVerified = this.vault.verify(this.vault.epoch);
+    const leakedSlots = this.freeList.allocatedSlots;
+    const freeListFragments = this.freeList.fragments;
+    const particles = this.vault.particles;
+    const sealed = this.sealedParticles;
+    let leakedBits = this.audit.leakedBits;
+    if (this.journal.length === 0) {
+      for (let i = 0; i < particles.length; i++) {
+        const d = (particles[i] ^ sealed[i]) >>> 0;
+        if (d !== 0) leakedBits += popcount32(d);
+      }
+      const header = this.vault.header;
+      const sealedHdr = this.sealedHeader;
+      for (let i = 0; i < 16; i++) {
+        const d = (header[i] ^ sealedHdr[i]) >>> 0;
+        if (d !== 0) leakedBits += popcount32(d);
+      }
+    } else {
+      for (let i = 0; i < this.headWordsCount; i++) {
+        const d = (particles[i] ^ sealed[i]) >>> 0;
+        if (d !== 0) leakedBits += popcount32(d);
+      }
+      this.freeList.forEachFreeInterval((start, len) => {
+        for (let p = start; p < start + len; p++) {
+          leakedBits += this.pocketDiffBits(p);
+        }
+      });
+    }
+    const cleanFreeList = this.journal.length > 0 || (leakedSlots === 0 && freeListFragments === 1);
+    const ok = vaultVerified && weightsUntouched && leakedBits === 0 && cleanFreeList;
+    return { ok, leakedBits, weightsUntouched, leakedSlots, freeListFragments, vaultVerified };
   }
 }
 
@@ -623,20 +1020,30 @@ export interface ArithmeticOptions {
 
 /** Products and sums as settling problems over one frozen solver. */
 export class ArithmeticSettling {
-  constructor(private readonly solver: FrozenSolver, private readonly opts: ArithmeticOptions) {}
+  private readonly saltLo: number;
+  private readonly saltHi: number;
+  private readonly seedScratch = new Uint32Array(2);
 
-  private think(prompt: string, ticks: number, temp: number, seed: bigint): { answer: string; gate: CheckerVerdict; logp: number; work: number } {
-    const key = `${prompt}|${ticks}|${temp}|${seed}`;
+  constructor(private readonly solver: FrozenSolver, private readonly opts: ArithmeticOptions) {
+    this.saltLo = Number(opts.salt & 0xffffffffn) >>> 0;
+    this.saltHi = Number((opts.salt >> 32n) & 0xffffffffn) >>> 0;
+  }
+
+  private think(prompt: string, ticks: number, temp: number, label: string, i: number): { answer: string; gate: CheckerVerdict; logp: number; work: number } {
+    const h = fnv1a32(label);
+    const xLo = (this.saltLo ^ ((h << 20) >>> 0) ^ ((i + 1) >>> 0)) >>> 0;
+    const xHi = (this.saltHi ^ (h >>> 12)) >>> 0;
+    splitmix64HalvesInto(xLo, xHi, this.seedScratch);
+    const lo = this.seedScratch[0];
+    const hi = this.seedScratch[1];
+    const key = `${prompt}|${ticks}|${temp}|${hi}:${lo}`;
     const held = this.opts.memo?.get(key);
     if (held) return held;
+    const seed = (BigInt(hi) << 32n) | BigInt(lo);
     const t = this.solver.think(prompt, { seed, ticks, temp });
     const got = { answer: t.answer, gate: t.gate, logp: t.logp, work: t.work };
     this.opts.memo?.set(key, got);
     return got;
-  }
-
-  private seed(label: string, i: number): bigint {
-    return splitmix64Hash(this.opts.salt ^ (BigInt(fnv1a32(label)) << 20n) ^ BigInt(i + 1));
   }
 
   /** a * b as the solver's own product format poses it (3 <= a, b <= 39). */
@@ -645,7 +1052,7 @@ export class ArithmeticSettling {
     const label = `${a}*${b}`;
     const fitted = this.solver.fittedTicks;
     const cand = (ticks: number, temp: number, i: number): Candidate => {
-      const t = this.think(prompt, ticks, temp, this.seed(label, i));
+      const t = this.think(prompt, ticks, temp, label, i);
       return { key: numericKey(t.answer), gate: t.gate, logp: t.logp, work: t.work, calls: 1, via: 'first' };
     };
     // the factor whose digits make the shorter chain is the one taken apart
@@ -715,7 +1122,7 @@ export class ArithmeticSettling {
       if (x === 0) return structural(y);
       if (y === 0) return structural(x);
       const [p, q] = swapped ? [y * scale, x * scale] : [x * scale, y * scale];
-      const t = this.think(addPrompt(p, q), ticks, temp, this.seed(`${label}${swapped ? '~' : ''}`, i));
+      const t = this.think(addPrompt(p, q), ticks, temp, swapped ? `${label}~` : label, i);
       const n = /^\d{1,7}$/.test(t.answer) ? Number(t.answer) : NaN;
       const whole = Number.isFinite(n) && n % scale === 0;
       return { key: whole ? String(n / scale) : '?', gate: whole ? t.gate : (Math.min(t.gate, 1) as CheckerVerdict), logp: t.logp, work: t.work, calls: 1, via: 'first' };
@@ -784,9 +1191,15 @@ export interface MethodOutcome {
   calls: number;
 }
 
+const FLAT16_SEED_SCRATCH = new Uint32Array(2);
+
 /** The standing method on a product: sixteen candidates, the checker's vote. */
 export function flatSixteen(solver: FrozenSolver, a: number, b: number, salt: bigint): MethodOutcome {
-  const r = solver.flat16(mulPrompt(a, b), splitmix64Hash(salt ^ (BigInt(a) << 32n) ^ BigInt(b)));
+  const xLo = (Number(salt & 0xffffffffn) ^ (b >>> 0)) >>> 0;
+  const xHi = (Number((salt >> 32n) & 0xffffffffn) ^ (a >>> 0)) >>> 0;
+  splitmix64HalvesInto(xLo, xHi, FLAT16_SEED_SCRATCH);
+  const seed = (BigInt(FLAT16_SEED_SCRATCH[1]) << 32n) | BigInt(FLAT16_SEED_SCRATCH[0]);
+  const r = solver.flat16(mulPrompt(a, b), seed);
   return { answer: numericKey(r.answer) === '?' ? null : numericKey(r.answer), settled: r.gate === 2, work: r.work, calls: 16 };
 }
 
