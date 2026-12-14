@@ -212,8 +212,14 @@ typedef struct {
     uint64_t cached_seed;
     SsVault frontier;
     int frontier_ready;
+    uint64_t n5_xor_rollbacks;
+    uint64_t freelist_waves;
+    uint32_t freelist_fragments;
+    uint32_t freelist_leaked_slots;
 } SsIprWorkspace;
 
+/* Initializes a caller-owned SsIprWorkspace (uninitialized stack or heap storage is valid;
+ * callers must pair each successful init with ss_ipr_workspace_free before re-initializing). */
 int ss_ipr_workspace_init(SsIprWorkspace *ws, unsigned max_wave);
 void ss_ipr_workspace_free(SsIprWorkspace *ws);
 int ss_ipr_search_ws(SsIprWorkspace *ws, SsPolicy64 *winner, SsIprStats *stats,
