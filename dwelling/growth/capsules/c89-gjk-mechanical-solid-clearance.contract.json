@@ -1,0 +1,37 @@
+{
+  "id": "c89-gjk-mechanical-solid-clearance",
+  "prefix": "gmc",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 89,
+  "stratum": 8,
+  "domain": "bridge-gjk-epa-mechanical-solid-clearance",
+  "title": "GJK/EPA Signed Clearance and Interference Audit for Machined Assemblies",
+  "lawLine": "Every machined part clears its neighbors.",
+  "opticalLaw": "Rigidly posed solid prisms map into convex point sets whose pairwise GJK/EPA signed distance equals exact mechanical clearance or interference depth. Global SO(3) motions leave every clearance figure invariant.",
+  "ioSignature": "int gmc_pair_clearance(const gmc_solid *a, const gmc_solid *b, double *signed_mm, gjw_result *witness) ; int gmc_audit_assembly(const gmc_solid *parts, int nparts, double min_gap_mm, gmc_audit *out)",
+  "invariants": [
+    "across 200 separated and overlapping prism pairs, gjw_query signed clearance matches the closed-form box formula within 1e-10",
+    "applying arbitrary global SO(3) rotations and translations leaves pairwise signed clearance invariant within 1e-9",
+    "a 6-part flexure assembly certifies its exact 0.5 mm clearance envelope across all 15 unordered part pairs",
+    "colliding interferences, sub-threshold clearances, and non-orthonormal or improper rotation matrices are caught and refused"
+  ],
+  "selfcheck": "gmc_selfcheck",
+  "port": "gmc_port",
+  "portMeaning": "the excitation poses a 4-part rotated prism assembly and audits all 6 pairs against a 0.25 mm clearance floor; y = { nparts, pairs, colliding, pass, q_min_clearance, q_max_interference, worst_i, worst_j }",
+  "organ": null,
+  "dependsOn": [
+    "c83-gjk-epa-signed-distance-witness"
+  ],
+  "bridges": [
+    {
+      "facet": "op_c83_gjk_epa_signed_distance_witness",
+      "sharedInvariant": "Euclidean signed distance between convex polyhedra is invariant under rigid motions and certifies separating planes or minimum penetration vectors.",
+      "transferLaw": "gmc_pair_clearance calls gjw_query directly on posed solid vertices to enforce mechanical clearance tolerances."
+    },
+    {
+      "facet": "op_c57_sdf_csg_lipschitz_sphere_trace",
+      "sharedInvariant": "Exact signed distance bounds separate solid interiors from exterior free space with unit Lipschitz gradient.",
+      "transferLaw": "Convex polyhedral clearance complements implicit CSG signed distance fields on machined housings and flexure stages."
+    }
+  ]
+}

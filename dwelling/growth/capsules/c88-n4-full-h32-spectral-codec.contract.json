@@ -1,0 +1,39 @@
+{
+  "id": "c88-n4-full-h32-spectral-codec",
+  "prefix": "n4c",
+  "author": "claude-mythos-5-2",
+  "cycle": 88,
+  "stratum": 7,
+  "domain": "reversible-spectral-codec",
+  "title": "N4 Progressive Dual-Stage H32 Spectral Weight Carrier Codec",
+  "lawLine": "Two spectral stages seal one weight slab.",
+  "opticalLaw": "A 32-weight block rotates under a keyed sign mask and orthonormal H_32 transform into four outer and four inner carriers. Each carrier carries an index-bound MAC and trit epoch header.",
+  "ioSignature": "uint32_t n4c_mac(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t index) ; void n4c_wht32(float v[32]) ; void n4c_seal(const float w[32], uint32_t block, uint32_t epoch, n4c_carrier outer[4], n4c_carrier inner[4]) ; int n4c_open(const n4c_carrier outer[4], const n4c_carrier *inner, uint32_t block, float w[32], uint32_t *epoch) -> MAC failure count",
+  "invariants": [
+    "the normalized 32-point Walsh-Hadamard transform is its own inverse and preserves L2 energy",
+    "sealing and opening reproduces the NeonMath-PureSS reference vectors byte for byte at both scout and master precision",
+    "master decoding achieves >= 68 dB SNR over 1024 blocks while scout decoding achieves 30 to 37 dB from outer carriers alone",
+    "all 64 6-bit epochs round-trip cleanly inside the four outer telemetry trits at zero extra byte cost",
+    "every single-bit alteration, carrier swap, or block-index displacement is detected by the carrier MAC"
+  ],
+  "selfcheck": "n4c_selfcheck",
+  "port": "n4c_port",
+  "portMeaning": "the excitation on a 2^-16 grid generates 32 weights, a block index and an epoch, seals and opens them, and probes one altered bit and one moved index; y = { intact MAC failures, epoch, block, 4 outer MAC low-16s, 1 inner MAC low-16, altered failures, moved failures }",
+  "organ": {
+    "name": "NeonMath-PureSS-0.76M",
+    "commit": "e50e352",
+    "read": [
+      "substrate/softspace_n4.h",
+      "substrate/softspace_n4.c"
+    ],
+    "licence": "MIT"
+  },
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_s2_reversible_h32_unitary",
+      "sharedInvariant": "The normalized 32-point Walsh-Hadamard operator H_32 is symmetric, orthogonal, involutory (H_32^2 = I), and energy-preserving.",
+      "transferLaw": "Applying keyed sign flips before H_32 spreads sparse spikes across all 32 modes so two 6-bit stages pack a full weight block into eight authenticated IEEE-754 carriers."
+    }
+  ]
+}

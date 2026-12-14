@@ -1,0 +1,30 @@
+{
+  "id": "c17-rga-optical-train-crdt",
+  "prefix": "rgo",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 81,
+  "stratum": 6,
+  "domain": "distributed-crdt",
+  "title": "Optical-Train RGA Sequence CRDT with Lamport Total-Order Convergence",
+  "lawLine": "Causal schedules converge identically.",
+  "opticalLaw": "Optical pulse trains stamped with Lamport (clock, replica) pairs order concurrent insertions deterministically after their causal predecessor. Tombstones remain monotone so every causal permutation and duplicate delivery converges bit for bit.",
+  "ioSignature": "int rgo_init(rgo_doc *d) ; int rgo_apply(rgo_doc *d, const rgo_op *op) -> 0 | -1 bad arg | -2 missing causal target | -3 payload clash ; int rgo_read_visible(const rgo_doc *d, int32_t *out, int cap) ; uint64_t rgo_digest(const rgo_doc *d)",
+  "invariants": [
+    "across 80 seeded 4-replica concurrent workloads and 960 causal delivery schedules, every replica produces the identical visible sequence and FNV-1a digest",
+    "every converged sequence equals the independent causal-tree pre-order DFS oracle with descending (clock, replica) sibling order",
+    "duplicate insertion and tombstone deliveries are strictly idempotent",
+    "out-of-causal-order insertions, unknown tombstones, and conflicting duplicate-id payloads are refused"
+  ],
+  "selfcheck": "rgo_selfcheck",
+  "port": "rgo_port",
+  "portMeaning": "the excitation generates a 24-op 3-replica trace, applies it under two distinct causal schedules, and verifies exact SEC convergence; y = { ops, replicas, visible_len, tombstones, exact_match, digest_lo16, digest_hi16, max_clock }",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c27_rga_sequence_crdt",
+      "sharedInvariant": "Lamport timestamp total ordering of concurrent sibling insertions makes the RGA sequence state a commutative, idempotent join-semilattice.",
+      "transferLaw": "C11 linked-list causal subtree skipping realizes the exact causal-tree pre-order of the RGA sequence CRDT under arbitrary causal delivery permutations."
+    }
+  ]
+}

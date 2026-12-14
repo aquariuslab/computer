@@ -169,9 +169,9 @@ describe('operator genesis: the word law and its reference vectors', () => {
     assert.deepEqual(Array.from(k), [1, 2, 3, 4, 5, 6, 7, 8]);
   });
 
-  it('the specifications are not in the 350-operator catalog', { skip: !canonical && 'no canonical crystal in this checkout' }, () => {
+  it('the specifications are not in the canonical catalog', { skip: !canonical && 'no canonical crystal in this checkout' }, () => {
     const ops = canonical!.crystal!.operators;
-    assert.equal(ops.length, 350);
+    assert.ok(ops.length >= 350, `expected >= 350 canonical operators, got ${ops.length}`);
     const text = ops.map((o) => `${o.id} ${o.name} ${o.lawSummary} ${o.ioSignature ?? ''}`.toLowerCase());
     for (const spec of SPECS) {
       const hits = text.filter((t) => ABSENT[spec.id].test(t));
@@ -383,11 +383,12 @@ describe('operator genesis: specification to grafted operator, five specificatio
     assert.equal(receipts.length, SPECS.length);
     assert.equal(receipts.filter((r) => !r.accepted).length, 0);
     assert.deepEqual(receipts.map((r) => r.synthesis.ledger.counts.split > 0), [true, false, true, true, false]);
+    const baseCount = canonical!.crystal!.operators.length;
     const composed = composeSovereignIdentity(canonical!, vault.readOverlay());
-    assert.equal(composed.identity.crystal!.operators.length, 350 + SPECS.length);
+    assert.equal(composed.identity.crystal!.operators.length, baseCount + SPECS.length);
     assert.equal(composed.withheld, 0);
     const index = buildCrystalGraphIndex(composed.identity);
-    assert.equal(index.nodes.length, 350 + SPECS.length);
+    assert.equal(index.nodes.length, baseCount + SPECS.length);
     for (const r of receipts) {
       const node = index.byId.get(r.operator!.id)!;
       assert.ok(node, `${r.operator!.id} is in the index`);
@@ -398,7 +399,7 @@ describe('operator genesis: specification to grafted operator, five specificatio
       assert.equal(top[0].node.op.id, r.operator!.id, `${spec.title} resolves to the new operator first`);
     }
     // the canonical catalog is untouched by the grafts
-    assert.deepEqual(composed.identity.crystal!.operators.slice(0, 350).map((o) => o.id), canonical!.crystal!.operators.map((o) => o.id));
+    assert.deepEqual(composed.identity.crystal!.operators.slice(0, baseCount).map((o) => o.id), canonical!.crystal!.operators.map((o) => o.id));
   });
 
   it('negative_control: an operator that fails its dso check is not grafted, and a vault restored from its image holds exactly the accepted ones', async () => {

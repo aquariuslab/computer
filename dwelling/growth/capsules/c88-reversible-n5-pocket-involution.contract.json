@@ -1,0 +1,38 @@
+{
+  "id": "c88-reversible-n5-pocket-involution",
+  "prefix": "n5p",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 88,
+  "stratum": 7,
+  "domain": "reversible-memory-vault",
+  "title": "Sparse XOR Involutory N5 Pocket Vault with O(changed) Authenticated Seal",
+  "lawLine": "Unsettled pockets unwind with zero leaks.",
+  "opticalLaw": "Authenticated 7-byte carriers pack slab data into IEEE-754 mantissas bound by keyed per-carrier MACs and an XOR-homomorphic epoch tag. Range commits touch only O(changed) carriers and emit self-inverse XOR patches that unwind failed branches bit for bit.",
+  "ioSignature": "int n5p_seal_init(n5p_slab *s, const uint8_t *plain, uint32_t nbytes, uint32_t domain, uint32_t epoch, const uint32_t key[4]) ; int n5p_verify_slab(const n5p_slab *s) ; int n5p_read_range(const n5p_slab *s, uint32_t offset, uint32_t len, uint8_t *out) ; int n5p_commit_range(n5p_slab *s, uint32_t new_epoch, uint32_t offset, const uint8_t *data, uint32_t len, n5p_patch *patch) ; int n5p_toggle_patch(n5p_slab *s, const n5p_patch *p)",
+  "invariants": [
+    "across 40 nested speculative sessions, every O(changed) range commit touches at most ceil(len/7) + 1 carriers while keeping N2 head carriers bit identical",
+    "unwinding any stack of patches in reverse order via n5p_toggle_patch restores every bit of the slab and epoch header with 0 leaked bits",
+    "every one of 1024 single-bit alterations across 8 carriers is detected by n5p_verify_slab",
+    "aggregate tag flips, carrier swaps, and mismatched-epoch patch toggles are refused"
+  ],
+  "selfcheck": "n5p_selfcheck",
+  "port": "n5p_port",
+  "portMeaning": "the excitation seals a 112-byte slab, commits 4 nested N5 pocket patches, unwinds all 4 to 0 leaked bits, and verifies tamper detection; y = { nbytes, carriers, patches, touched_carriers, leaked_bits, head_untouched, tamper_caught, agg_lo16 }",
+  "organ": {
+    "name": "NeonMath-PureSS-0.76M",
+    "commit": "e50e352",
+    "read": [
+      "substrate/softspace_n4.h",
+      "substrate/softspace_n4.c"
+    ],
+    "licence": "MIT"
+  },
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_s3_passh_sealed_state_stream",
+      "sharedInvariant": "Keyed per-carrier authentication and XOR-homomorphic epoch chaining make every slab mutation verifiable in O(changed) work.",
+      "transferLaw": "Sparse XOR patches lift Pass-H stream integrity directly into reversible N5 speculative settling pockets."
+    }
+  ]
+}

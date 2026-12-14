@@ -1,0 +1,38 @@
+{
+  "id": "c84-gf2-xor-gaussian-refutation",
+  "prefix": "xgr",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 84,
+  "stratum": 7,
+  "domain": "combinatorial-constraint",
+  "title": "GF(2) XOR Gaussian Elimination with Linear-Combination Refutation",
+  "lawLine": "Parity contradiction sums to zero = one.",
+  "opticalLaw": "Linear parity equations over F_2 reduce by row XORs while carrying an exact bitmask of source equations. Whenever elimination reaches 0 = 1, that bitmask certifies unsatisfiability directly without search.",
+  "ioSignature": "int xgr_init(xgr_system *sys, int nvars) ; int xgr_add_eq(xgr_system *sys, uint64_t coeff, int rhs) ; int xgr_solve(const xgr_system *sys, xgr_result *out) -> 10 SAT | 20 UNSAT | -1 ; int xgr_verify(const xgr_system *sys, const xgr_result *res) ; int xgr_extract_parity(int k, int nclauses, const uint8_t *forbidden)",
+  "invariants": [
+    "across 400 seeded systems of 6 to 11 variables, xgr_solve agrees verbatim with exhaustive 2^n assignment search",
+    "every UNSAT result yields a non-empty subset of input equations whose exact XOR is 0 = 1",
+    "every SAT result yields a 64-bit model satisfying every input equation and rank + nullity == nvars",
+    "exact CNF-to-XOR clause recognition detects parity constraints of widths 1 to 6 with zero false positives",
+    "altered models and altered or out-of-range UNSAT provenance certificates are refused by xgr_verify"
+  ],
+  "selfcheck": "xgr_selfcheck",
+  "port": "xgr_port",
+  "portMeaning": "the excitation generates a 16 to 32 variable GF(2) parity system, solves it, and independently verifies the model or UNSAT certificate; y = { verdict 10|20, nvars, neqs, rank, nullity, witness_popcount, verified, sig16 }",
+  "organ": {
+    "name": "dense-solver",
+    "commit": "4946f39",
+    "read": [
+      "src/reason_xor.c"
+    ],
+    "licence": "MIT"
+  },
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c83_cdcl_unit_propagation_1uip",
+      "sharedInvariant": "Linear parity constraints over F_2 decide exponentially hard Tseitin CNF families in cubic time with an exact linear refutation witness.",
+      "transferLaw": "Exact CNF-to-XOR extraction hands parity blocks from clause databases directly to GF(2) Gaussian elimination before CDCL branching."
+    }
+  ]
+}

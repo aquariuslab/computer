@@ -1,0 +1,38 @@
+{
+  "id": "c85-counting-cardinality-clause-reasoner",
+  "prefix": "ccr",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 85,
+  "stratum": 7,
+  "domain": "combinatorial-constraint",
+  "title": "Pseudo-Boolean Cardinality Propagation and Cutting-Plane Proof Verifier",
+  "lawLine": "Rounding cuts refute counting bounds.",
+  "opticalLaw": "Linear pseudo-Boolean inequalities track aggregate resource slack across Boolean literals. Adding, dividing with ceiling rounding, and saturating yields polynomial cutting-plane refutations of pigeonhole and clique bounds.",
+  "ioSignature": "int ccr_init_pb(ccr_pb *c, int nvars, int64_t rhs) ; int ccr_add_term(ccr_pb *c, int lit, int64_t w) ; void ccr_normalize(ccr_pb *c) ; int64_t ccr_slack(const ccr_pb *c, const signed char *val) ; int ccr_satisfied(const ccr_pb *c, uint64_t assign) ; int ccr_propagate(int ncons, const ccr_pb *cons, signed char *val) ; int ccr_verify_proof(int nbase, const ccr_pb *base, int nsteps, const ccr_step *steps)",
+  "invariants": [
+    "canonicalization cancels complementary literal pairs x + ~x = 1 while adjusting rhs identically",
+    "cutting-plane addition refutes PHP(h+1, h) for h = 2..7 in linear steps while never refuting satisfiable PHP(h, h)",
+    "Chvatal-Gomory integer division and ceiling rounding refutes odd-cycle systems C_3..C_9 while preserving every satisfying model on weakened bounds",
+    "across 150 seeded PB systems, every propagated literal agrees with all models of the exhaustive 2^7 truth table",
+    "negative multipliers, zero divisors, and unknown derivation kinds are refused with -1"
+  ],
+  "selfcheck": "ccr_selfcheck",
+  "port": "ccr_port",
+  "portMeaning": "the excitation selects pigeonhole dimensions (h in 3..7, p in h..h+2), encodes PB constraints, and checks a linear cutting-plane proof; y = { holes, pigeons, nvars, nbase, proof_steps, verdict 20|0, propagated_ok, deficit }",
+  "organ": {
+    "name": "dense-solver",
+    "commit": "4946f39",
+    "read": [
+      "src/reason_count.c"
+    ],
+    "licence": "MIT"
+  },
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c84_sat_certificate_replay_verifier",
+      "sharedInvariant": "Machine-checkable proof replay certifies unsatisfiability from input constraints alone without trusting the solver search.",
+      "transferLaw": "Cutting-plane linear combination and ceiling division strictly generalize clausal RUP replay to weighted cardinality constraints."
+    }
+  ]
+}

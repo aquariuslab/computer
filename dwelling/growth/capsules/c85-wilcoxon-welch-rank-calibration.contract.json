@@ -1,0 +1,38 @@
+{
+  "id": "c85-wilcoxon-welch-rank-calibration",
+  "prefix": "wwr",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 85,
+  "stratum": 7,
+  "domain": "statistical-calibration",
+  "title": "Exact Wilcoxon Signed-Rank, Welch-Satterthwaite t, and Holm FWER Gate",
+  "lawLine": "Rank and variance tests guard every claim.",
+  "opticalLaw": "Paired signed-rank dynamic programming, Welch-Satterthwaite unequal-variance t tails, and Holm-Bonferroni step-down bounds calibrate experimental speedup ratios cleanly. False promotions under global null remain bounded without assuming homoscedasticity.",
+  "ioSignature": "int wwr_welch(const double *a, int na, const double *b, int nb, wwr_welch_res *out) ; int wwr_wilcoxon(const double *a, const double *b, int n, wwr_wilcoxon_res *out) ; int wwr_holm(int m, const double *p_in, double *p_adj)",
+  "invariants": [
+    "exact Wilcoxon subset-sum DP matches exhaustive 2^m enumeration across 100 seeded trials to 1e-12",
+    "Welch-Satterthwaite degrees of freedom lie between min(na, nb) - 1 and na + nb - 2 and p-values match Simpson t-density quadrature to 1e-7",
+    "Holm-Bonferroni adjusted p-values preserve order, stay in [p_i, 1], and hold empirical global-null FWER near alpha = 0.05 over 500 12-test families",
+    "identical A/A samples produce p = 1.0 and NaN or out-of-range inputs are refused with -1"
+  ],
+  "selfcheck": "wwr_selfcheck",
+  "port": "wwr_port",
+  "portMeaning": "the excitation constructs two 12-sample timing series and a 4-test family, evaluating Welch t/p, exact Wilcoxon W+/p, and Holm rejection count; y = { n, q_t, q_df, q_welch_p, 2*w_plus, q_wilcoxon_p, holm_rejects, exact_used }",
+  "organ": {
+    "name": "dense-superoptimizer",
+    "commit": "9852320",
+    "read": [
+      "src/engine/dso_verdict.c",
+      "src/engine/dso_eval.c"
+    ],
+    "licence": "MIT"
+  },
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c85_bootstrap_speedup_verdict_gate",
+      "sharedInvariant": "Distribution-free rank tests and unequal-variance t intervals control false promotions under A/A null benchmarks.",
+      "transferLaw": "Pairing Wilcoxon signed-rank and Holm-Bonferroni FWER adjustment with paired bootstrap verdicts prevents multiple-candidate selection bias across superoptimizer trials."
+    }
+  ]
+}

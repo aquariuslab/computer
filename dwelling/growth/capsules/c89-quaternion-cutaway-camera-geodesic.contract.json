@@ -1,0 +1,37 @@
+{
+  "id": "c89-quaternion-cutaway-camera-geodesic",
+  "prefix": "qcg",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 89,
+  "stratum": 8,
+  "domain": "bridge-quaternion-squad-camera-cutaway-geodesic",
+  "title": "SO(3) Quaternion SQUAD Camera and Homologation Cutaway Geodesic",
+  "lawLine": "Cutaway cameras glide on SO(3) geodesics.",
+  "opticalLaw": "Unit quaternion SLERP and SQUAD splines transport an orthonormal camera frame and homologation cutaway section plane smoothly across SO(3). Angular velocity stays continuous across knots while signed half-space clipping remains exact.",
+  "ioSignature": "int qcg_sample_frame(qss_quat q0, qss_quat q1, qss_quat q2, qss_quat q3, double t, double orbit_radius, const double ref_normal[3], double d1, double d2, qcg_frame *out) ; int qcg_slerp_arc(qss_quat q1, qss_quat q2, double t, double orbit_radius, qcg_frame *out, double *arc_rad) ; double qcg_cutaway_signed(const qcg_frame *f, const double p[3]) ; int qcg_verify_frame(const qcg_frame *f, double orbit_radius, double tol)",
+  "invariants": [
+    "across 80 SLERP camera arcs, every sampled basis satisfies R^T R = I, det(R) = +1, and constant angular speed within 1e-11",
+    "across 40 multi-segment SQUAD cutaway sweeps, interior knot angular-velocity jump stays below 1e-3",
+    "signed cutaway half-space evaluation separates clipped and retained points to 1e-12",
+    "sheared camera frames, zero reference normals, out-of-range parameters, and non-positive orbit radii are refused"
+  ],
+  "selfcheck": "qcg_selfcheck",
+  "port": "qcg_port",
+  "portMeaning": "the excitation generates 4 SO(3) keyframes and audits a 17-point SQUAD cutaway trajectory; y = { samples, orthonormal_ok, q_arc_mrad, q_eye_x, q_eye_y, q_eye_z, q_normal_x, q_plane_d }",
+  "organ": null,
+  "dependsOn": [
+    "e10-quaternion-slerp-squad-so3"
+  ],
+  "bridges": [
+    {
+      "facet": "op_e10_quaternion_slerp_squad_so3",
+      "sharedInvariant": "Spherical quadrature on S^3 produces C^1 shortest-path orientation splines free of gimbal lock.",
+      "transferLaw": "qcg_sample_frame invokes qss_squad and qss_to_matrix directly to orient the optical viewport and cutaway normal."
+    },
+    {
+      "facet": "op_c69_sdf_csg_lipschitz_sphere_tracer",
+      "sharedInvariant": "Intersecting an implicit solid with a unit-normal half-space preserves the 1-Lipschitz signed distance bound.",
+      "transferLaw": "Sweeping the homologation cutaway normal along an SO(3) geodesic exposes interior cross sections without distorting raymarch bounds."
+    }
+  ]
+}

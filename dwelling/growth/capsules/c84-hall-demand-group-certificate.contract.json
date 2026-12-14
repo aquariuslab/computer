@@ -1,0 +1,39 @@
+{
+  "id": "c84-hall-demand-group-certificate",
+  "prefix": "hdc",
+  "author": "claude-mythos-5-2",
+  "cycle": 84,
+  "stratum": 7,
+  "domain": "combinatorial-constraint",
+  "title": "Hall Demand-Group Counting Refutation with Violator Certificate",
+  "lawLine": "Fewer groups than demands leaves no model.",
+  "opticalLaw": "Disjoint positive clauses act as independent optical demands competing for at-most-one conflict cliques. When matching leaves a demand unmatched, the alternating tree isolates a Hall deficit.",
+  "ioSignature": "int hdc_group_of(int lit) ; int hdc_refute(int nvars, int nclauses, const int *off, const int *lits, hdc_report *out) -> 20 refuted | 0 unknown | -1 bad argument",
+  "invariants": [
+    "when hdc_refute returns 20, the reported demand clauses pairwise share no literal and every conflict group is a binary-clause clique",
+    "the reported Hall violator S satisfies |N(S)| < |S|, proving unsatisfiability independently of clause ordering or variable renaming",
+    "pigeonhole formulas PHP(n+1, n) and mutilated chessboards are refuted with exact demand-to-group deficits",
+    "satisfiable formulas (including intact boards and equal pigeon-hole counts) are never refuted (returns 0)",
+    "invalid clause offsets, out-of-range literals, or null report pointers are refused with -1"
+  ],
+  "selfcheck": "hdc_selfcheck",
+  "port": "hdc_port",
+  "portMeaning": "the excitation on a 2^-16 grid draws 2 to 6 pigeons, 2 to 6 holes and allowed-hole masks and checks hdc_refute against exact bitmask DP seating; y = { verdict 20|0, pigeons, holes, demands, groups, matched, |S|, |N(S)| }",
+  "organ": {
+    "name": "dense-solver",
+    "commit": "4946f39",
+    "read": [
+      "src/reason_hall.c",
+      "src/reason_count.c"
+    ],
+    "licence": "MIT"
+  },
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c83_hall_konig_bipartite_matching",
+      "sharedInvariant": "A bipartite demand-to-group graph admits a demand-saturating matching if and only if every demand subset S satisfies |N(S)| >= |S|.",
+      "transferLaw": "Clique partitioning of binary conflict edges lifts CNF formulas directly into a Hall bipartite instance whose alternating-tree violator certifies UNSAT."
+    }
+  ]
+}

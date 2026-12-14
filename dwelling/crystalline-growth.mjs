@@ -36,7 +36,8 @@ const LAYER0_MCRY = join(__dir, 'neon-base-crystal.mcry');
 const WEBSITE_FOUNDING_MCRY = join(__dir, '..', '..', 'aquarius-website', 'computer', 'public', 'dwelling', 'founding-crystal.mcry');
 const APP_WEB_FOUNDING_MCRY = join(__dir, '..', 'app', 'web', 'dwelling', 'founding-crystal.mcry');
 const FIRST_GROWTH_CYCLE = 81;
-const AUTHOR = 'claude-mythos-5-2';
+const DEFAULT_AUTHOR = 'claude-mythos-5-2';
+const authorOf = (cap) => (typeof cap?.contract?.author === 'string' && cap.contract.author.trim() ? cap.contract.author.trim() : DEFAULT_AUTHOR);
 
 const argVal = (flag, fallback = null) => {
   const i = process.argv.indexOf(flag);
@@ -353,9 +354,10 @@ async function runGrow() {
       copyFileSync(cap.kernelPath, kPath);
       copyFileSync(cap.harnessPath, hPath);
 
+      const capAuthor = authorOf(cap);
       const turned = cMod.crystallizeWorkshopTurn(id, {
         taskId: cap.id,
-        visitorModel: AUTHOR,
+        visitorModel: capAuthor,
         domain: c.domain,
         title: c.title,
         responseText,
@@ -392,6 +394,7 @@ async function runGrow() {
       receipts.push({
         id: cap.id,
         cycle: cycleNum,
+        author: capAuthor,
         operator: turned.operator.id,
         domain: c.domain,
         organ: c.organ ? `${c.organ.name}@${c.organ.commit}` : null,
@@ -549,9 +552,13 @@ async function runGrow() {
   const nu = ccMod.evaluateTetrahedralMeasure(index, 5);
   const finalMcry = readFileSync(sovereignMcry);
   const foundingBytes = outDir ? readFileSync(join(base, 'founding-crystal.mcry')) : mMod.packIdentityCrystal(cMod.distillFoundingCrystal(id, layer0PathwayIds, layer0ModuleIds, 96));
+  const byAuthor = {};
+  for (const r of receipts) byAuthor[r.author] = (byAuthor[r.author] ?? 0) + 1;
+  const authorList = Object.keys(byAuthor).sort();
   const receipt = {
     schema: 'plato.crystalline-growth.receipt.v1',
-    author: AUTHOR,
+    author: authorList.join('+') || DEFAULT_AUTHOR,
+    authors: byAuthor,
     remoteModelCalls: 0,
     cycles: { from: before.cycle, to: state.cycle },
     before: before.counts,

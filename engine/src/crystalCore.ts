@@ -29,6 +29,7 @@ import {
   type MonadIdentity,
   type SavedIrModule,
 } from './monadPathways.js';
+import { fuseCKernels, type FusedProgram, type FusionPart } from './crystalFusion.js';
 function fnv1a32(str: string): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < str.length; i++) {
@@ -688,6 +689,24 @@ export function synthesizeExecutableProgram(
   let harnessCode = '';
 
   if (actualLang === 'c11') {
+    // Expand any declared C11 `dependsOn` prerequisites so bridge capsules always compile standalone
+    const c11ById = new Map<string, IndexedCrystalNode>();
+    for (const nd of index.nodes) if (nd.lang === 'c11' && nd.sealedSource.length > 0) c11ById.set(nd.op.id, nd);
+    const expanded: IndexedCrystalNode[] = [];
+    const seenIds = new Set<string>();
+    const addWithDeps = (nd: IndexedCrystalNode) => {
+      if (seenIds.has(nd.op.id)) return;
+      for (const dep of nd.op.dependsOn ?? []) {
+        const depNode = c11ById.get(dep) ?? c11ById.get(`op_${dep}`);
+        if (depNode && !seenIds.has(depNode.op.id)) addWithDeps(depNode);
+      }
+      seenIds.add(nd.op.id);
+      expanded.push(nd);
+    };
+    for (const nd of picked) addWithDeps(nd);
+    picked.length = 0;
+    for (const nd of expanded) picked.push(nd);
+
     if (picked.length === 1) {
       code = picked[0].sealedSource;
       harnessCode = [
@@ -699,54 +718,20 @@ export function synthesizeExecutableProgram(
         '}',
       ].join('\n');
     } else {
-      // Safe C11 multi-operator fusion: hoist ALL #includes from both operators BEFORE assembling
-      // and check symbol/typedef/define overlap before merging cleanly.
-      const includes = new Set<string>(['#include <stdint.h>', '#include <stddef.h>', '#include <stdbool.h>', '#include <stdio.h>', '#include <string.h>', '#include <math.h>']);
-      const splitInc = (src: string) => {
-        const body: string[] = [];
-        for (const ln of src.split('\n')) {
-          const t = ln.trim();
-          if (/^#include\s*<[^>]+>/.test(t)) includes.add(t);
-          else if (/^#include\s*"[^"]+"/.test(t)) continue;
-          else body.push(ln);
-        }
-        return body.join('\n').trim();
-      };
-      const syms0 = new Set(extractCallableSymbols(picked[0].sealedSource, 'c11'));
-      const syms1 = extractCallableSymbols(picked[1].sealedSource, 'c11');
-      const typedefs0 = new Set(Array.from(picked[0].sealedSource.matchAll(/\}\s*([A-Za-z_][A-Za-z0-9_]*)\s*;/g), (m) => m[1]));
-      const typedefs1 = Array.from(picked[1].sealedSource.matchAll(/\}\s*([A-Za-z_][A-Za-z0-9_]*)\s*;/g), (m) => m[1]);
-      const defines0 = new Set(Array.from(picked[0].sealedSource.matchAll(/^#define\s+([A-Za-z_][A-Za-z0-9_]*)/gm), (m) => m[1]));
-      const defines1 = Array.from(picked[1].sealedSource.matchAll(/^#define\s+([A-Za-z_][A-Za-z0-9_]*)/gm), (m) => m[1]);
-      const hasCollision =
-        syms1.some((x) => syms0.has(x)) ||
-        typedefs1.some((x) => typedefs0.has(x)) ||
-        defines1.some((x) => defines0.has(x));
-
-      if (!hasCollision) {
-        const body0 = splitInc(picked[0].sealedSource);
-        const body1 = splitInc(picked[1].sealedSource);
-        code = [
-          Array.from(includes).join('\n'),
-          '',
-          `/* === Sealed Crystal Operator 1: ${picked[0].op.id} (${picked[0].op.domain}) === */`,
-          body0,
-          '',
-          `/* === Sealed Crystal Operator 2: ${picked[1].op.id} (${picked[1].op.domain}) === */`,
-          body1,
-        ].join('\n');
-      } else {
-        picked.length = 1;
-        code = picked[0].sealedSource;
-      }
-      harnessCode = [
-        '/* Sovereign Crystal Offline Multi-Operator Verification Harness (C11) */',
-        '#include <stdio.h>',
-        'int main(void) {',
-        `    printf("CRYSTAL_EXEC_PASS ops=%s count=%d\\n", "${picked.map((p) => p.op.id).join('+')}", ${picked.length});`,
-        '    return 0;',
-        '}',
-      ].join('\n');
+      // Lossless multi-operator C11 fusion via crystalFusion.ts: tokenizes file scope,
+      // isolates any colliding symbols deterministically, and wires selfcheck + port chaining.
+      const parts: FusionPart[] = picked.map((nd) => ({
+        id: nd.op.id,
+        domain: nd.op.domain,
+        source: nd.sealedSource,
+        prefix: nd.op.port?.prefix,
+        selfcheck: nd.op.port?.selfcheck,
+        port: nd.op.port?.port,
+      }));
+      const excitation = computeConceptSpectrum(query).slice(0, 8);
+      const fused = fuseCKernels(parts, excitation);
+      code = fused.code;
+      harnessCode = fused.harness;
     }
   } else if (actualLang === 'typescript') {
     if (picked.length === 1) {
@@ -3171,4 +3156,174 @@ function resolveUndividedMechanical(
     .filter(Boolean)
     .join('\n');
   return { manufacturable: artifact, field, program, replyText };
+}
+
+export interface CrystalGeodesicHop {
+  operatorId: string;
+  domain: string;
+  name: string;
+  lawLine?: string;
+  bridgeLabel?: string;
+}
+
+export interface CrystalGeodesicChain {
+  query: string;
+  hops: CrystalGeodesicHop[];
+  fusedProgram: FusedProgram;
+  field: CrystalFieldDescriptor;
+  invariants: string[];
+  summary: string;
+}
+
+/**
+ * Multi-hop lossless settling geodesic across the crystal's whitened H_32 neighborhood and
+ * cross-domain twinningPlanes. Given an open utterance spanning domains or sitting between
+ * single operators, walks 2..maxHops hops across C11 operators (preferring growth capsules
+ * with composition ports and explicit twinning bridges), fuses every kernel along the geodesic
+ * into one collision-free C11 translation unit via `fuseCKernels`, and projects the coupled
+ * 96-float WASM-SIMD128 optical field simultaneously.
+ */
+export function composeGeodesicChain(
+  identity: MonadIdentity,
+  query: string,
+  precomputedIndex?: CrystalGraphIndex,
+  maxHops = 4
+): CrystalGeodesicChain | null {
+  const index = precomputedIndex ?? buildCrystalGraphIndex(identity);
+  const c11Nodes = index.nodes.filter((nd) => nd.lang === 'c11' && nd.sealedSource.length > 0);
+  if (c11Nodes.length === 0) return null;
+
+  const byId = new Map<string, IndexedCrystalNode>();
+  for (const nd of c11Nodes) byId.set(nd.op.id, nd);
+
+  // Build undirected adjacency over explicit twinningPlanes between C11 operators
+  const adj = new Map<string, Array<{ to: string; label: string; score: number }>>();
+  for (const tw of identity.crystal?.twinningPlanes ?? []) {
+    if (!byId.has(tw.facetA) || !byId.has(tw.facetB) || tw.facetA === tw.facetB) continue;
+    const label = `${tw.domainA} <-> ${tw.domainB}`;
+    const sc = Number.isFinite(tw.resonanceCosine) ? tw.resonanceCosine : 0.5;
+    if (!adj.has(tw.facetA)) adj.set(tw.facetA, []);
+    if (!adj.has(tw.facetB)) adj.set(tw.facetB, []);
+    adj.get(tw.facetA)!.push({ to: tw.facetB, label, score: sc });
+    adj.get(tw.facetB)!.push({ to: tw.facetA, label, score: sc });
+  }
+
+  const ranked = rankCrystalOperators(index, query, 'c11', 12).filter((r) => byId.has(r.node.op.id));
+  if (ranked.length === 0) return null;
+
+  // Prefer a ported growth capsule when close to the top, otherwise take the highest-ranked C11 node
+  const lead =
+    ranked.slice(0, 4).find((r) => r.node.op.port)?.node ?? ranked[0].node;
+
+  const targetCap = Math.max(2, Math.min(maxHops, 4));
+  const chain: Array<{ node: IndexedCrystalNode; bridgeLabel?: string }> = [{ node: lead }];
+  const used = new Set<string>([lead.op.id]);
+  const usedDomains = new Set<string>([lead.op.domain]);
+
+  // First try shortest BFS geodesic across twinningPlanes to the best complementary-domain target
+  const complementary = ranked.find((r) => !used.has(r.node.op.id) && r.node.op.domain !== lead.op.domain)?.node;
+  if (complementary) {
+    const prev = new Map<string, { from: string; label: string }>();
+    const q: string[] = [lead.op.id];
+    const seen = new Set<string>([lead.op.id]);
+    let found = false;
+    while (q.length > 0 && !found) {
+      const cur = q.shift()!;
+      for (const edge of adj.get(cur) ?? []) {
+        if (seen.has(edge.to)) continue;
+        seen.add(edge.to);
+        prev.set(edge.to, { from: cur, label: edge.label });
+        if (edge.to === complementary.op.id) {
+          found = true;
+          break;
+        }
+        q.push(edge.to);
+      }
+    }
+    if (found) {
+      const path: Array<{ id: string; label: string }> = [];
+      let cur = complementary.op.id;
+      while (cur !== lead.op.id) {
+        const p = prev.get(cur);
+        if (!p) break;
+        path.push({ id: cur, label: p.label });
+        cur = p.from;
+      }
+      path.reverse();
+      for (const step of path) {
+        if (chain.length >= targetCap) break;
+        const nd = byId.get(step.id);
+        if (!nd || used.has(nd.op.id)) continue;
+        chain.push({ node: nd, bridgeLabel: step.label });
+        used.add(nd.op.id);
+        usedDomains.add(nd.op.domain);
+      }
+    }
+  }
+
+  // Expand remaining hops along highest-resonance twinning edges or ranked H_32 neighbors
+  while (chain.length < targetCap) {
+    const tail = chain[chain.length - 1].node;
+    const edges = (adj.get(tail.op.id) ?? [])
+      .filter((e) => !used.has(e.to))
+      .sort((a, b) => {
+        const na = byId.get(a.to)!;
+        const nb = byId.get(b.to)!;
+        const bonusA = (usedDomains.has(na.op.domain) ? 0 : 0.4) + (na.op.port ? 0.25 : 0);
+        const bonusB = (usedDomains.has(nb.op.domain) ? 0 : 0.4) + (nb.op.port ? 0.25 : 0);
+        return b.score + bonusB - (a.score + bonusA);
+      });
+    if (edges.length > 0) {
+      const pick = byId.get(edges[0].to)!;
+      chain.push({ node: pick, bridgeLabel: edges[0].label });
+      used.add(pick.op.id);
+      usedDomains.add(pick.op.domain);
+      continue;
+    }
+    const nextRanked = ranked.find((r) => !used.has(r.node.op.id) && !usedDomains.has(r.node.op.domain))
+      ?? ranked.find((r) => !used.has(r.node.op.id));
+    if (!nextRanked) break;
+    chain.push({ node: nextRanked.node, bridgeLabel: `${tail.op.domain} -> ${nextRanked.node.op.domain}` });
+    used.add(nextRanked.node.op.id);
+    usedDomains.add(nextRanked.node.op.domain);
+  }
+
+  // Ensure any declared C11 `dependsOn` prerequisites sit ahead of dependents in fusion order
+  const ordered: Array<{ node: IndexedCrystalNode; bridgeLabel?: string }> = [];
+  const emitted = new Set<string>();
+  const emitWithDeps = (item: { node: IndexedCrystalNode; bridgeLabel?: string }) => {
+    if (emitted.has(item.node.op.id)) return;
+    for (const dep of item.node.op.dependsOn ?? []) {
+      const depNode = byId.get(dep) ?? byId.get(`op_${dep}`);
+      if (depNode && !emitted.has(depNode.op.id)) {
+        emitWithDeps({ node: depNode, bridgeLabel: `dep:${depNode.op.domain}` });
+      }
+    }
+    emitted.add(item.node.op.id);
+    ordered.push(item);
+  };
+  for (const item of chain) emitWithDeps(item);
+
+  const parts: FusionPart[] = ordered.map((item) => ({
+    id: item.node.op.id,
+    domain: item.node.op.domain,
+    source: item.node.sealedSource,
+    prefix: item.node.op.port?.prefix,
+    selfcheck: item.node.op.port?.selfcheck,
+    port: item.node.op.port?.port,
+  }));
+  const excitation = computeConceptSpectrum(query).slice(0, 8);
+  const fusedProgram = fuseCKernels(parts, excitation);
+  const field = compileCrystalFieldProgram(identity, query);
+  const hops: CrystalGeodesicHop[] = ordered.map((item) => ({
+    operatorId: item.node.op.id,
+    domain: item.node.op.domain,
+    name: item.node.op.name,
+    lawLine: item.node.op.lawLine,
+    bridgeLabel: item.bridgeLabel,
+  }));
+  const invariants = ordered.flatMap((item) => item.node.op.invariants ?? []).slice(0, 8);
+  const summary = `Geodesic settled across ${hops.length} operators (${hops.map((h) => h.domain).join(' -> ')}) · ${fusedProgram.ported.length} active ports · ${fusedProgram.namespaces.length} isolated kernels.`;
+
+  return { query, hops, fusedProgram, field, invariants, summary };
 }

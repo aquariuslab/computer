@@ -1,0 +1,45 @@
+{
+  "id": "c89-murmuration-particle-optics-caustic",
+  "prefix": "mpo",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 89,
+  "stratum": 8,
+  "domain": "bridge-murmuration-field-particle-optics",
+  "title": "Topological Murmuration Flock to H32 Particle Optics Radiance Bridge",
+  "lawLine": "Flock headings scatter as H32 modes.",
+  "opticalLaw": "Topological flock velocity fields bin into a 32-cell permutation-invariant flux density whose orthonormal H_32 transform drives caustic optics. Parseval energy stays exact while Schlick Fresnel and Beer-Lambert keep passive radiance strictly bounded.",
+  "ioSignature": "int mpo_project_flock(const mtf_flock *f, double ior, double path_len, const double ext_rgb[3], mpo_optical_field *out)",
+  "invariants": [
+    "across 25 seeded flocks of 32 to 96 birds, H_32 spectral energy equals spatial bin energy to 1e-12 (Parseval identity)",
+    "bird-index Fisher-Yates permutations leave all 32 H_32 caustic modes identical to 1e-13",
+    "direct matrix inversion of H_32 recovers the spatial flux bins within 1e-12",
+    "Schlick Fresnel reflectance and Beer-Lambert transmittance satisfy 0 <= R + T <= 1 and R = 0 at IOR = 1.0",
+    "sub-unity IOR, negative path lengths, and negative extinction coefficients are refused with -1"
+  ],
+  "selfcheck": "mpo_selfcheck",
+  "port": "mpo_port",
+  "portMeaning": "the excitation evolves a 32-bird flock for 24 steps and projects its flux into H_32 caustic modes and passive Fresnel radiance; y = { birds, steps, q_polar, q_bin_e, q_spec_e, q_fresnel, q_trans_g, parseval_ok }",
+  "organ": {
+    "name": "libdense",
+    "commit": "cd0d49e",
+    "read": [
+      "README.md"
+    ],
+    "licence": "Apache-2.0"
+  },
+  "dependsOn": [
+    "c87-murmuration-topological-flock-field"
+  ],
+  "bridges": [
+    {
+      "facet": "op_c87_murmuration_topological_flock_field",
+      "sharedInvariant": "Integer-grid flock dynamics and polarization are strictly invariant under particle relabelling.",
+      "transferLaw": "mpo_project_flock accumulates integer bird flux per spatial octant before applying H_32 so caustic spectra inherit full permutation invariance."
+    },
+    {
+      "facet": "op_s1_chladni_nodal_harmonics",
+      "sharedInvariant": "Orthonormal 32-mode Walsh-Hadamard spectra preserve total field energy identically between spatial and modal bases.",
+      "transferLaw": "Murmuration caustic amplitudes feed directly into the 32-mode optical harmonic cavity of the WASM-SIMD128 field observer."
+    }
+  ]
+}

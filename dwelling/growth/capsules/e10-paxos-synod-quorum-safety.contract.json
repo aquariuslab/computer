@@ -1,0 +1,31 @@
+{
+  "id": "e10-paxos-synod-quorum-safety",
+  "prefix": "pxs",
+  "author": "claude-mythos-5-2",
+  "cycle": 82,
+  "stratum": 6,
+  "domain": "distributed-consensus",
+  "title": "Single-Decree Paxos Synod Quorum Intersection and Safety",
+  "lawLine": "Intersecting majorities keep one decree.",
+  "opticalLaw": "Quorum intersection is an invariant conservation law across asynchronous delivery schedules. Any chosen value propagates across higher ballots as phase coherence propagates across coupled cavities.",
+  "ioSignature": "int pxs_quorum(int acceptors, int rule) ; int pxs_run(uint64_t seed, int acceptors, int proposers, int steps, int rule, pxs_outcome *out) -> 0 | -1",
+  "invariants": [
+    "every pair of majority quorums of 3 to 7 acceptors shares at least one acceptor",
+    "across 2000 adversarial schedules with drops, duplicates, reorderings and proposer crashes, at most one value is ever chosen and every live learner agrees",
+    "every chosen value originates from a proposer (validity)",
+    "removing any of the three synod clauses (promise check, majority quorum, or value inheritance) produces split-brain violations caught by both learners and the log oracle",
+    "an altered accept log that assigns two values to one ballot is refused by the oracle"
+  ],
+  "selfcheck": "pxs_selfcheck",
+  "port": "pxs_port",
+  "portMeaning": "the excitation on a 2^-16 grid seeds an adversarial schedule of 3 to 7 acceptors and 2 to 4 proposers; y = { acceptors, proposers, steps, learners decided, value, highest ballot, deliveries, accepts }",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c53_raft_core_deterministic_safety_sim",
+      "sharedInvariant": "Every pair of majority quorums in a cluster of n acceptors shares at least one voter, guaranteeing at most one committed value per ballot or term.",
+      "transferLaw": "Paxos promise-and-inherit across higher ballots is the single-decree core that Raft's log-matching and election restriction enforce across replicated indices."
+    }
+  ]
+}

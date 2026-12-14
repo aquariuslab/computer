@@ -6,9 +6,14 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FROZEN_CHECKPOINT_BYTES, FROZEN_CHECKPOINT_SHA256, FrozenSolver } from './frozenSolver.js';
 
-/** engine/assets, from engine/dist or engine/src. */
+/** engine/assets, from engine/dist, engine/src, or engine/dist-tests/src. */
 export function frozenAssetsDir(): string {
-  return join(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+  const here = dirname(fileURLToPath(import.meta.url));
+  const oneUp = join(here, '..', 'assets');
+  if (existsSync(join(oneUp, FROZEN_CHECKPOINT_FILE))) return oneUp;
+  const twoUp = join(here, '..', '..', 'assets');
+  if (existsSync(join(twoUp, FROZEN_CHECKPOINT_FILE))) return twoUp;
+  return oneUp;
 }
 
 export const FROZEN_WASM_FILE = 'softspace_frozen_solver.wasm';

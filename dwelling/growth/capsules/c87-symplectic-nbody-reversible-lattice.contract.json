@@ -1,0 +1,31 @@
+{
+  "id": "c87-symplectic-nbody-reversible-lattice",
+  "prefix": "snb",
+  "author": "claude-mythos-5-2",
+  "cycle": 87,
+  "stratum": 7,
+  "domain": "reversible-dynamics",
+  "title": "Bit-Reversible Integer-Lattice Symplectic N-Body Verlet Integrator",
+  "lawLine": "Swapping time levels retraces every orbit.",
+  "opticalLaw": "Integer-lattice Stormer-Verlet gravity steps with pairwise symmetric impulses conserve total linear momentum identically. Swapping the two time levels retraces every orbit bit for bit.",
+  "ioSignature": "void snb_force(const snb_system *s, int64_t f[SNB_MAX_BODIES][3]) ; int snb_init(snb_system *s, int n) ; int snb_set_body(snb_system *s, int i, int64_t mass, const int64_t x[3], const int64_t v[3]) ; int snb_start(snb_system *s) ; int snb_step(snb_system *s) ; void snb_swap(snb_system *s) ; void snb_momentum(const snb_system *s, int64_t p[3]) ; double snb_energy(const snb_system *s)",
+  "invariants": [
+    "pairwise integer forces satisfy Newton's third law identically so total momentum sum m (x(n) - x(n-1)) is invariant bit for bit at every step",
+    "swapping cur and prev and taking the same number of steps retraces the exact initial integer lattice state with zero bit drift",
+    "symplectic shadow-Hamiltonian energy stays bounded with zero secular drift across thousands of steps on circular and eccentric orbits",
+    "altering the rounding mode between forward and backward legs breaks exact reversibility and is detected bit for bit",
+    "invalid body counts, non-positive masses, and out-of-range coordinates are refused"
+  ],
+  "selfcheck": "snb_selfcheck",
+  "port": "snb_port",
+  "portMeaning": "the excitation on a 2^-16 grid initializes 3 massive bodies, integrates 128 steps forward and reverses 128 steps to exact bit identity; y = { bodies, steps, exact_return, masses[3], momentum[3], body0_forward_pos[3] }",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_e9_rk4_symplectic_yoshida4",
+      "sharedInvariant": "Time-reversible symplectic integrators preserve phase-space volume and keep mechanical energy bounded without secular drift.",
+      "transferLaw": "Quantizing pairwise forces on an integer lattice turns analytic time-reversibility of Stormer-Verlet into exact bit-for-bit involution under level swap."
+    }
+  ]
+}

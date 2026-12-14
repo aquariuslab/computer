@@ -1,0 +1,36 @@
+{
+  "id": "c88-exact-rational-interval-envelope",
+  "prefix": "rie",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 88,
+  "stratum": 7,
+  "domain": "exact-algebra-intervals",
+  "title": "Exact Reduced 64-Bit Rationals and Outward-Rounded Interval Envelopes",
+  "lawLine": "Outward bounds never drop a true value.",
+  "opticalLaw": "Reduced 128-bit rationals preserve algebraic identities with zero rounding error while outward-widened intervals enclose polynomials rigorously. Together they isolate roots and certify zero-free exclusion regions.",
+  "ioSignature": "int rie_rat_init(rie_rat *out, int64_t num, int64_t den) ; int rie_rat_add(rie_rat a, rie_rat b, rie_rat *out) ; int rie_rat_sub(rie_rat a, rie_rat b, rie_rat *out) ; int rie_rat_mul(rie_rat a, rie_rat b, rie_rat *out) ; int rie_rat_div(rie_rat a, rie_rat b, rie_rat *out) ; int rie_rat_approx(double x, int64_t max_den, rie_rat *out) ; int rie_iv_add(rie_iv a, rie_iv b, rie_iv *out) ; int rie_iv_mul(rie_iv a, rie_iv b, rie_iv *out) ; int rie_iv_div(rie_iv a, rie_iv b, rie_iv *out) ; int rie_iv_horner(const double *coeff, int deg, rie_iv x, rie_iv *out)",
+  "invariants": [
+    "500 seeded rational triples satisfy exact distributivity, inverse division, reduced gcd = 1, and positive denominator",
+    "continued-fraction approximants match brute-force best rational approximation over bounded denominators Q = 50..199",
+    "outward-rounded Horner interval evaluation encloses all 10000 sampled evaluations across 200 degree-5 polynomials",
+    "interval bisection isolates cbrt(2) inside an enclosing bracket narrower than 1e-11",
+    "zero denominators, inverted intervals, zero-spanning divisors, and negative square-root bounds are refused"
+  ],
+  "selfcheck": "rie_selfcheck",
+  "port": "rie_port",
+  "portMeaning": "the excitation generates two rationals and a cubic interval enclosure, verifying exact field inverse and interval inclusion; y = { a.num, a.den, sum.num, sum.den, approx.num, approx.den, contained, q_width }",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_s2_exact_interval_bnb",
+      "sharedInvariant": "Outward-rounded interval arithmetic satisfies the inclusion isotony property f(X) subset F(X) for every x in X.",
+      "transferLaw": "Portable nextafter outward widening provides compiler-independent interval enclosures that plug directly into branch-and-bound pruning."
+    },
+    {
+      "facet": "op_s2_exact_rational_gauss",
+      "sharedInvariant": "Exact reduced rationals eliminate catastrophic cancellation and floating-point drift in algebraic elimination.",
+      "transferLaw": "Continued-fraction rational envelopes bridge exact symbolic arithmetic with certified floating-point geometry."
+    }
+  ]
+}

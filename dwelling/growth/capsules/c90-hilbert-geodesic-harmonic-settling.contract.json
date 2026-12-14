@@ -1,0 +1,37 @@
+{
+  "id": "c90-hilbert-geodesic-harmonic-settling",
+  "prefix": "hgs",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 90,
+  "stratum": 8,
+  "domain": "bridge-hilbert-geodesic-settling",
+  "title": "Whitened H32 Hilbert Equal-Branch Balancing and Multi-Hop Geodesic Settling",
+  "lawLine": "Geodesics settle along H32 twin planes.",
+  "opticalLaw": "Whitening 32-mode Walsh-Hadamard spectra onto equal-mass Hilbert branches minimizes tetrahedral hierarchical energy to ln 3. Exact Dijkstra settling walks cross-domain twinning planes to link excited operators in minimum resonance cost.",
+  "ioSignature": "uint32_t hgs_hilbert16(uint32_t x, uint32_t y) ; uint32_t hgs_whitened_key(const float spec[32], const float center[32]) ; double hgs_tetrahedral_balance(const uint32_t *keys, int n, int depth) ; int hgs_graph_init(hgs_graph *g, int n) ; int hgs_add_plane(hgs_graph *g, int u, int v, double cost) ; int hgs_settle_geodesic(const hgs_graph *g, int src, int dst, hgs_geodesic *out)",
+  "invariants": [
+    "equal-mass 32-bit Hilbert addresses attain tetrahedral equal-branch balance 1.0000 at depth 5 while skewed distributions drop below 0.40",
+    "64 grid coordinates map injectively under hgs_hilbert16",
+    "across 30 random twinning-plane graphs and 600 source-target queries, hgs_settle_geodesic matches the Floyd-Warshall all-pairs oracle to 1e-11",
+    "disconnected components report reachable = 0 while non-positive weights, self-loops, and invalid depths are refused"
+  ],
+  "selfcheck": "hgs_selfcheck",
+  "port": "hgs_port",
+  "portMeaning": "the excitation generates 16 operator spectra, computes whitened H_32 Hilbert keys and tetrahedral balance, and settles a multi-hop geodesic from node 0 to 15; y = { nodes, reachable, hops, q_cost, q_raw_bal, q_eq_bal, path1, key0_hi16 }",
+  "organ": null,
+  "dependsOn": [
+    "c88-n4-full-h32-spectral-codec"
+  ],
+  "bridges": [
+    {
+      "facet": "op_c88_n4_full_h32_spectral_codec",
+      "sharedInvariant": "Orthonormal H_32 mixing spreads spectral energy evenly across all 32 coordinates before quantization or Hilbert indexing.",
+      "transferLaw": "hgs_whitened_key invokes n4c_wht32 directly to align operator spectra with equal-branch tetrahedral Hilbert addresses."
+    },
+    {
+      "facet": "op_s2_skilling_hilbert_3d",
+      "sharedInvariant": "Locality-preserving Hilbert space-filling curves preserve neighborhood proximity while balancing prefix mass.",
+      "transferLaw": "Multi-hop geodesic settling walks both Hilbert-adjacent operators and explicit cross-domain twinning planes."
+    }
+  ]
+}

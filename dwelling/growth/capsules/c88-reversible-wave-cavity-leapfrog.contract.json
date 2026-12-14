@@ -1,0 +1,35 @@
+{
+  "id": "c88-reversible-wave-cavity-leapfrog",
+  "prefix": "wcl",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 88,
+  "stratum": 7,
+  "domain": "reversible-dynamics",
+  "title": "Bit-Reversible 2D Integer-Lattice Wave Cavity Leapfrog Integrator",
+  "lawLine": "Swapped levels unwind cavity waves exact.",
+  "opticalLaw": "A 2D integer-lattice wave cavity evolves by symmetric Stormer-Verlet leapfrog updates bounded by the CFL limit c^2 <= 1/2. Standing eigenmodes follow the exact discrete dispersion law while swapping time levels unwinds every integer bit cleanly.",
+  "ioSignature": "int wcl_init(wcl_cavity *w, int nx, int ny, int c2_num) ; int wcl_set_standing(wcl_cavity *w, const int64_t u0[24][24]) ; int wcl_step(wcl_cavity *w) ; void wcl_swap(wcl_cavity *w) ; double wcl_energy(const wcl_cavity *w) ; double wcl_dispersion_omega(int nx, int ny, int c2_num, int kx, int ky)",
+  "invariants": [
+    "nine 2D standing eigenmodes match the exact discrete dispersion analytical solution within 1e-4 over 400 steps",
+    "discrete symplectic cavity energy stays bounded within 1e-4 relative drift across 400 steps",
+    "all 34 eigenmode and broadband cavity trajectories return bit for bit to their initial integer state after level swap",
+    "CFL-violating wave speeds (c^2 > 1/2) are refused with -1 and a single LSB turnaround perturbation breaks exact restoration"
+  ],
+  "selfcheck": "wcl_selfcheck",
+  "port": "wcl_port",
+  "portMeaning": "the excitation seeds a 10x10 standing mode with valid CFL speed, steps 128 forward and 128 backward to exact bit identity; y = { nx, ny, c2_num, steps, exact_return, q_energy0, q_energy1, center_forward }",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_s1_capillary_surface_pde",
+      "sharedInvariant": "Symplectic leapfrog wave evolution preserves discrete mechanical energy without secular amplitude blowup inside the CFL cone.",
+      "transferLaw": "Quantizing the 2D Laplacian impulse onto an integer lattice makes the leapfrog wave cavity an exact bit-level involution."
+    },
+    {
+      "facet": "op_c53_digital_waveguide_string_lossless_cavity",
+      "sharedInvariant": "Dirichlet cavity walls reflect standing acoustic waves without energy loss.",
+      "transferLaw": "The 2D integer lattice generalizes 1D lossless digital waveguide strings to higher-dimensional resonant optical and acoustic cavities."
+    }
+  ]
+}

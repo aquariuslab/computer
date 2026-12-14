@@ -1,0 +1,31 @@
+{
+  "id": "c9-coxeter-kaleidoscope-exact-orbits",
+  "prefix": "cko",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 81,
+  "stratum": 6,
+  "domain": "coxeter-reflection-geometry",
+  "title": "Exact Finite Coxeter Kaleidoscope Reflection Orbits and Weyl Folding",
+  "lawLine": "Every orbit folds into one Weyl chamber.",
+  "opticalLaw": "Finite reflection groups act as exact Euclidean optical kaleidoscopes whose mirrors meet at rational submultiples pi / m_ij. Folding any ray iteratively across negative simple roots yields its unique dominant chamber image and minimal reflection word.",
+  "ioSignature": "int cko_init(cko_group *g, int family, int param) ; int cko_init_from_matrix(cko_group *g, int dim, const int m[4][4]) ; int cko_reflect(const cko_group *g, int s, const double *in, double *out) ; int cko_verify_relations(const cko_group *g, double tol) ; int cko_fold(const cko_group *g, const double *v_in, double *v_dom, int *word, int max_word) ; int cko_orbit(const cko_group *g, const double *seed, double tol, double out[][4], int cap)",
+  "invariants": [
+    "dihedral I_2(3..16), A_3 (24), B_3 (48), H_3 (120), and B_4 (384) attain their exact finite group orders and longest-element Bruhat lengths",
+    "every Coxeter relation (s_i s_j)^{m_ij} = I and s_i^2 = I holds to within 1e-11",
+    "every point of a full orbit folds to the identical dominant Weyl chamber representative and replays back via its reversed reflection word",
+    "a ray on two H_3 mirrors generates the exact 20-vertex dodecahedral stabilizer orbit",
+    "perturbed roots fail cko_verify_relations and infinite affine Coxeter matrices are refused"
+  ],
+  "selfcheck": "cko_selfcheck",
+  "port": "cko_port",
+  "portMeaning": "the excitation on a 2^-16 grid selects a finite Coxeter family and generic point, enumerates its exact orbit, and folds it into the dominant chamber; y = { family, dim, expected_order, orbit_size, fold_steps, q_norm, q_dom0, q_dom1 }",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_s1_spline_calligraphy",
+      "sharedInvariant": "Euclidean reflections preserve arc length, curvature magnitude, and dihedral symmetry across stroke contours.",
+      "transferLaw": "Folding architectural letter strokes through I_2(8) and B_2 Weyl chambers maps a single fundamental glyph arc onto all symmetrical octagonal facets."
+    }
+  ]
+}

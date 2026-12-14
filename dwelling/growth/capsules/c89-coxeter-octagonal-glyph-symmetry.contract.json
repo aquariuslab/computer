@@ -1,0 +1,37 @@
+{
+  "id": "c89-coxeter-octagonal-glyph-symmetry",
+  "prefix": "cgs",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 89,
+  "stratum": 8,
+  "domain": "bridge-coxeter-orbits-octagonal-typography",
+  "title": "Dihedral Coxeter I_2(8) and B_2 Symmetry Bridge for Octagonal Typography",
+  "lawLine": "Octagonal strokes share one dihedral fold.",
+  "opticalLaw": "Single-stroke chamfered octagonal lettering arises as a finite dihedral Coxeter orbit of one fundamental corner ray. Folding contour vertices into the Weyl chamber detects any stroke asymmetry to machine precision.",
+  "ioSignature": "int cgs_octagonal_ring(double radius, double chamfer, cgs_glyph_ring *out) ; double cgs_contour_defect(int m_order, const double pts[][2], int n) ; int cgs_rosette_orbit(double seed_x, double seed_y, double out[][2], int cap)",
+  "invariants": [
+    "across 120 chamfered octagons, Shoelace area and perimeter match exact closed forms within 1e-10 and B_2 Weyl symmetry defect stays below 1e-11",
+    "the regular chamfer ratio c = 1 - 1/sqrt(2) attains zero I_2(8) defect while non-regular chamfers produce strictly positive I_2(8) defect",
+    "30 seeded I_2(8) rosette orbits have exact cardinality 16 and zero Weyl chamber spread",
+    "perturbed glyph vertices and degenerate radii or chamfer ratios are detected and refused"
+  ],
+  "selfcheck": "cgs_selfcheck",
+  "port": "cgs_port",
+  "portMeaning": "the excitation selects radius and chamfer fraction, generates an octagonal glyph contour and its 16-point I_2(8) rosette orbit, and checks Weyl symmetry; y = { q_radius, q_chamfer, q_perim, q_area, b2_ok, rosette_pts, q_i28_defect, q_isoperimetric }",
+  "organ": null,
+  "dependsOn": [
+    "c9-coxeter-kaleidoscope-exact-orbits"
+  ],
+  "bridges": [
+    {
+      "facet": "op_c9_coxeter_kaleidoscope_exact_orbits",
+      "sharedInvariant": "Every vertex of a dihedral-symmetric contour folds under cko_fold into the identical dominant Weyl chamber point.",
+      "transferLaw": "cgs_octagonal_ring and cgs_rosette_orbit call cko_fold and cko_orbit directly to generate and certify octagonal letterform symmetries."
+    },
+    {
+      "facet": "op_s1_spline_calligraphy",
+      "sharedInvariant": "Uniform chamfer geometry and mirror-balanced stroke proportions preserve legibility across optical apertures.",
+      "transferLaw": "Dihedral Coxeter orbits constrain single-stroke octagonal spline control polygons without lookup tables."
+    }
+  ]
+}

@@ -1,15 +1,6 @@
-/* c84-hall-demand-group-certificate: a formula refuted by counting, with the set that proves it.
- *
- * Demands are clauses that pairwise share no literal: each needs a true literal of its own. Two
- * literals conflict when a binary clause forbids both; a clique of conflicting literals is a
- * group that admits at most one true literal. A model would match every demand to a group of its
- * own, so when a largest matching leaves a demand out, the alternating search from it collects
- * demands S that touch fewer than |S| groups, and no model exists (Hall).
- * Demands are chosen three ways (input order, longest first, the larger side of each two-colourable
- * family of clauses linked by shared literals) and grouped two ways (one literal per demand in a
- * group, or freely). Conflicts are read from binary clauses only; the verdict is 20 or unknown.
- * Scratch is file scope: the entry points are not reentrant. */
-
+/* c84-hall-demand-group-certificate: Hall demand-group counting refutation with violator witness.
+ * Disjoint positive demand clauses are matched against binary-conflict cliques; an unmatched
+ * demand yields an alternating-tree violator S with |N(S)| < |S| proving UNSAT (20). */
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
@@ -20,10 +11,10 @@
 #define HDC_PORT_K 8
 
 typedef struct {
-    int demands, groups, matched;           /* of the attempt that fired, else of the last one */
-    int violator_demands, violator_groups;  /* |S| and |N(S)| */
-    int attempt;                            /* 1..6: 2 * selection + grouping + 1; 0 when unknown */
-    int violator[HDC_MAX_CLAUSES];          /* clause indices of the demands in S */
+    int demands, groups, matched;
+    int violator_demands, violator_groups;
+    int attempt;
+    int violator[HDC_MAX_CLAUSES];
 } hdc_report;
 
 static const int *hdc_off, *hdc_lits;
@@ -35,7 +26,6 @@ static int hdc_sel[HDC_MAX_CLAUSES], hdc_nsel, hdc_mark[HDC_MAX_CLAUSES], hdc_qu
 static int hdc_code(int lit) { return lit > 0 ? 2 * lit : 1 - 2 * lit; }
 static int hdc_value(int code) { int v = hdc_val[code >> 1]; return (code & 1) ? -v : v; }
 
-/* Open literals of clause i (distinct neighbours counted once), -1 when it holds a true literal. */
 static int hdc_open(int i, int *first, int *last)
 {
     int open = 0;
@@ -47,7 +37,6 @@ static int hdc_open(int i, int *first, int *last)
     return open;
 }
 
-/* Greedy step: clause i becomes a demand when none of its open literals belongs to another. */
 static void hdc_take(int i)
 {
     int a = 0, b = 0;
@@ -59,7 +48,6 @@ static void hdc_take(int i)
     hdc_sel[hdc_nsel++] = i;
 }
 
-/* 1 when clauses i and j share an open literal (the open literals of i are stamped in hdc_seen). */
 static int hdc_shares(int j)
 {
     for (int k = hdc_off[j]; k < hdc_off[j + 1]; k++)
@@ -74,19 +62,17 @@ static void hdc_select(int policy, int nclauses)
     hdc_nsel = 0;
     if (policy == 0) for (int i = 0; i < nclauses; i++) hdc_take(i);
     if (policy == 1)
-        for (int size = HDC_CODES; size >= 1; size--)
-            for (int i = 0; i < nclauses; i++) if (hdc_open(i, &a, &b) == size) hdc_take(i);
+        for (int sz = HDC_CODES; sz >= 1; sz--)
+            for (int i = 0; i < nclauses; i++) if (hdc_open(i, &a, &b) == sz) hdc_take(i);
     if (policy != 2) return;
     memset(hdc_mark, 0, sizeof(hdc_mark));
     for (int root = 0; root < nclauses; root++) {
         int head = 0, tail = 0, side[3] = { 0, 0, 0 }, proper = 1;
         if (hdc_mark[root] || hdc_open(root, &a, &b) < 1) continue;
-        hdc_mark[root] = 1;
-        hdc_queue[tail++] = root;
+        hdc_mark[root] = 1; hdc_queue[tail++] = root;
         while (head < tail) {
             int c = hdc_queue[head++];
-            side[hdc_mark[c]]++;
-            hdc_stamp++;
+            side[hdc_mark[c]]++; hdc_stamp++;
             for (int k = hdc_off[c]; k < hdc_off[c + 1]; k++) hdc_seen[hdc_code(hdc_lits[k])] = hdc_stamp;
             for (int j = 0; j < nclauses; j++) {
                 if (j == c || hdc_open(j, &a, &b) < 1 || !hdc_shares(j)) continue;
@@ -103,13 +89,11 @@ static void hdc_select(int policy, int nclauses)
     for (int i = 0; i < nclauses; i++) if (hdc_mark[i] == 3) hdc_take(i);
 }
 
-/* Drops every demand with a literal that conflicts with no literal of another demand: its own
- * group would always seat it, so it belongs to no violator. Repeats until nothing changes. */
 static void hdc_prune(void)
 {
     int kept = 0;
-    for (int changed = 1; changed; ) {
-        changed = 0;
+    for (int ch = 1; ch; ) {
+        ch = 0;
         for (int d = 0; d < hdc_nsel; d++) {
             int lonely = 0;
             if (hdc_sel[d] < 0) continue;
@@ -120,15 +104,13 @@ static void hdc_prune(void)
             }
             if (!lonely) continue;
             for (int k = hdc_off[hdc_sel[d]]; k < hdc_off[hdc_sel[d] + 1]; k++) hdc_owner[hdc_code(hdc_lits[k])] = 0;
-            hdc_sel[d] = -1;
-            changed = 1;
+            hdc_sel[d] = -1; ch = 1;
         }
     }
     for (int d = 0; d < hdc_nsel; d++) if (hdc_sel[d] >= 0) hdc_sel[kept++] = hdc_sel[d];
     hdc_nsel = kept;
 }
 
-/* Greedy clique partition of the demand literals, in demand order. Returns the number of groups. */
 static int hdc_partition(int transversal)
 {
     int groups = 0;
@@ -138,18 +120,14 @@ static int hdc_partition(int transversal)
         for (int k = hdc_off[hdc_sel[d]]; k < hdc_off[hdc_sel[d] + 1]; k++) {
             int seed = hdc_code(hdc_lits[k]), size = 1;
             if (hdc_value(seed) != 0 || hdc_group[seed]) continue;
-            hdc_group[seed] = ++groups;
-            hdc_member[0] = seed;
-            hdc_mark[d] = groups;
+            hdc_group[seed] = ++groups; hdc_member[0] = seed; hdc_mark[d] = groups;
             for (int e = d; e < hdc_nsel; e++)
                 for (int j = hdc_off[hdc_sel[e]]; j < hdc_off[hdc_sel[e] + 1]; j++) {
                     int x = hdc_code(hdc_lits[j]), fits = 1;
                     if (hdc_value(x) != 0 || hdc_group[x] || (transversal && hdc_mark[e] == groups)) continue;
                     for (int m = 0; m < size && fits; m++) fits = hdc_adj[hdc_member[m]][x];
                     if (!fits) continue;
-                    hdc_group[x] = groups;
-                    hdc_member[size++] = x;
-                    hdc_mark[e] = groups;
+                    hdc_group[x] = groups; hdc_member[size++] = x; hdc_mark[e] = groups;
                 }
         }
     return groups;
@@ -166,15 +144,11 @@ static int hdc_augment(int d)
     return 0;
 }
 
-/* The group (1 ..) of a literal in the attempt that fired, 0 when it is in none. */
 int hdc_group_of(int lit)
 {
     return (lit != 0 && lit <= HDC_MAX_VARS && lit >= -HDC_MAX_VARS) ? hdc_group[hdc_code(lit)] : 0;
 }
 
-/* clause i = lits[off[i] .. off[i+1]-1], literals +v / -v, 1 <= v <= nvars. Returns 20 when a Hall
- * violator refutes the formula (out says which demands), 0 when this argument finds nothing (it
- * never claims a model), -1 on a bad argument. */
 int hdc_refute(int nvars, int nclauses, const int *off, const int *lits, hdc_report *out)
 {
     int a = 0, b = 0;
@@ -188,28 +162,26 @@ int hdc_refute(int nvars, int nclauses, const int *off, const int *lits, hdc_rep
     memset(hdc_val, 0, sizeof(hdc_val));
     memset(hdc_adj, 0, sizeof(hdc_adj));
     hdc_off = off; hdc_lits = lits;
-    for (int changed = 1; changed; ) {
-        changed = 0;
+    for (int ch = 1; ch; ) {
+        ch = 0;
         for (int i = 0; i < nclauses; i++) {
             int open = hdc_open(i, &a, &b);
             if (open == 0) return 0;
-            if (open == 1) { hdc_val[a >> 1] = (signed char)((a & 1) ? -1 : 1); changed = 1; }
+            if (open == 1) { hdc_val[a >> 1] = (signed char)((a & 1) ? -1 : 1); ch = 1; }
         }
     }
     for (int i = 0; i < nclauses; i++)
         if (hdc_open(i, &a, &b) == 2) hdc_adj[a ^ 1][b ^ 1] = hdc_adj[b ^ 1][a ^ 1] = 1;
-    for (int attempt = 0; attempt < 6; attempt++) {
+    for (int att = 0; att < 6; att++) {
         int matched = 0, head = 0, tail = 0;
-        if (attempt % 2 == 0) { hdc_select(attempt / 2, nclauses); hdc_prune(); }
+        if (att % 2 == 0) { hdc_select(att / 2, nclauses); hdc_prune(); }
         out->demands = hdc_nsel;
-        out->groups = hdc_partition(attempt % 2 == 0);
+        out->groups = hdc_partition(att % 2 == 0);
         for (int g = 0; g <= out->groups; g++) hdc_gmate[g] = -1;
         for (int d = 0; d < hdc_nsel; d++) { hdc_stamp++; hdc_mate[d] = 0; matched += hdc_augment(d); }
         out->matched = matched;
         if (matched == hdc_nsel) continue;
-        /* alternating search from the demands left out */
-        hdc_stamp++;
-        memset(hdc_mark, 0, sizeof(hdc_mark));
+        hdc_stamp++; memset(hdc_mark, 0, sizeof(hdc_mark));
         for (int d = 0; d < hdc_nsel; d++) if (!hdc_mate[d]) { hdc_mark[d] = 1; hdc_queue[tail++] = d; }
         while (head < tail) {
             int d = hdc_queue[head++];
@@ -217,18 +189,16 @@ int hdc_refute(int nvars, int nclauses, const int *off, const int *lits, hdc_rep
             for (int k = off[hdc_sel[d]]; k < off[hdc_sel[d] + 1]; k++) {
                 int g = hdc_group[hdc_code(lits[k])];
                 if (g == 0 || hdc_seen[g] == hdc_stamp) continue;
-                hdc_seen[g] = hdc_stamp;
-                out->violator_groups++;
+                hdc_seen[g] = hdc_stamp; out->violator_groups++;
                 if (!hdc_mark[hdc_gmate[g]]) { hdc_mark[hdc_gmate[g]] = 1; hdc_queue[tail++] = hdc_gmate[g]; }
             }
         }
-        out->attempt = attempt + 1;
+        out->attempt = att + 1;
         return 20;
     }
     return 0;
 }
 
-/* p pigeons, h holes, pigeon i allowed in hole j when bit j of allow[i] is set (variable h*i + j + 1). */
 static int hdc_pigeons(int p, int h, const int *allow, int *off, int *lits)
 {
     int n = 0, e = 0;
@@ -243,7 +213,7 @@ static int hdc_pigeons(int p, int h, const int *allow, int *off, int *lits)
 
 int hdc_selfcheck(void)
 {
-    static const int all[4] = { 7, 7, 7, 7 }, unit_off[3] = { 0, 1, 2 }, unit_lits[2] = { 1, -1 };
+    static const int all[4] = { 7, 7, 7, 7 }, uo[3] = { 0, 1, 2 }, ul[2] = { 1, -1 };
     int off[32], lits[64], n;
     static hdc_report r;
     n = hdc_pigeons(4, 3, all, off, lits);
@@ -252,14 +222,11 @@ int hdc_selfcheck(void)
     if (hdc_group_of(1) == 0 || hdc_group_of(1) != hdc_group_of(4) || hdc_group_of(1) == hdc_group_of(2)) return 3;
     n = hdc_pigeons(3, 3, all, off, lits);
     if (hdc_refute(9, n, off, lits, &r) != 0 || r.attempt != 0 || r.matched != r.demands) return 4;
-    if (hdc_refute(1, 2, unit_off, unit_lits, &r) != 0) return 5;
+    if (hdc_refute(1, 2, uo, ul, &r) != 0) return 5;
     if (hdc_refute(8, n, off, lits, &r) != -1) return 6;
     return 0;
 }
 
-/* Port: the excitation on a 2^-16 grid draws 2 to 6 pigeons, 2 to 6 holes and the holes each
- * pigeon may use (at least two). The verdict is compared with a search over all seatings.
- * y = { verdict 20 | 0, pigeons, holes, demands, groups, matched, |S|, |N(S)| }. */
 int hdc_port(const double *x, int n, double *y, int m)
 {
     int allow[6], off[128], lits[256], p, h, nc, verdict;
@@ -281,9 +248,7 @@ int hdc_port(const double *x, int n, double *y, int m)
     nc = hdc_pigeons(p, h, allow, off, lits);
     verdict = hdc_refute(p * h, nc, off, lits, &r);
     if (verdict < 0) return -2;
-    /* seat[mask] = 1 when the first pigeons can take exactly the holes of mask */
-    memset(seat, 0, sizeof(seat));
-    seat[0] = 1;
+    memset(seat, 0, sizeof(seat)); seat[0] = 1;
     for (int i = 0; i < p; i++)
         for (int mask = (1 << h) - 1; mask >= 0; mask--) {
             int ok = 0;

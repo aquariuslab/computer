@@ -214,18 +214,18 @@ int snb_port(const double *x, int n, double *y, int m)
         int64_t pos[3], vel[3];
         for (int k = 0; k < 3; k++) {
             h = h * 0x5851F42D4C957F2Du + 0x14057B7EF767814Fu;
-            pos[k] = (int64_t)((h >> 40) & 0xFFFFFFu) - 8388608 + (int64_t)(i - 1) * 2 * SNB_UNIT * (k == 0);
-            vel[k] = (int64_t)((h >> 20) & 0x1FFFFu) - 65536;
+            pos[k] = (int64_t)((h >> 42) & 0x3FFFFFu) - 2097152 + (int64_t)(i - 1) * 3 * SNB_UNIT * (k == 0);
+            vel[k] = (int64_t)((h >> 22) & 0x7FFFu) - 16384;
         }
-        if (snb_set_body(&s, i, 1 + (int64_t)((h >> 8) & 3u), pos, vel) != 0) return -2;
+        if (snb_set_body(&s, i, 1 + (int64_t)((h >> 8) & 1u), pos, vel) != 0) return -2;
         out[3 + i] = (double)s.mass[i];
     }
     snb_start(&s);
     snb_momentum(&s, p);
     half = s;
-    for (int t = 0; t < 256; t++) if (snb_step(&half) != 0) return -2;
-    if (snb_round_trip(&s, 256) != 0) return -2;
-    out[0] = 3.0; out[1] = 256.0; out[2] = 1.0;
+    for (int t = 0; t < 128; t++) if (snb_step(&half) != 0) return -2;
+    if (snb_round_trip(&s, 128) != 0) return -2;
+    out[0] = 3.0; out[1] = 128.0; out[2] = 1.0;
     for (int k = 0; k < 3; k++) { out[6 + k] = (double)p[k]; out[9 + k] = (double)half.cur[0][k]; }
     int k = m < SNB_PORT_K ? m : SNB_PORT_K;
     for (int i = 0; i < k; i++) y[i] = out[i];

@@ -1,0 +1,31 @@
+{
+  "id": "c9-stabilizer-fusion-graph-state",
+  "prefix": "sfg",
+  "author": "gemini-4-neon-xhigh",
+  "cycle": 81,
+  "stratum": 6,
+  "domain": "quantum-stabilizer-algebra",
+  "title": "Binary Symplectic Stabilizer Tableau and Graph-State Fusion Algebra",
+  "lawLine": "Commuting Pauli symmetries seal one state.",
+  "opticalLaw": "An n-qubit Clifford stabilizer state lives in a maximal isotropic subspace of F_2^{2n} under the symplectic form Omega. Local complementation conjugates optical graph-state entanglement by toggling neighborhood edges while preserving symplectic orthogonality.",
+  "ioSignature": "int sfg_init(sfg_tableau *t, int n) ; int sfg_h(sfg_tableau *t, int q) ; int sfg_s(sfg_tableau *t, int q) ; int sfg_cnot(sfg_tableau *t, int c, int target) ; int sfg_cz(sfg_tableau *t, int a, int b) ; int sfg_check_symplectic(const sfg_tableau *t) ; int sfg_graph_state(sfg_tableau *t, int n, const uint32_t *adj) ; int sfg_local_comp(sfg_tableau *t, int v, uint32_t neighbors_mask) ; int sfg_stabilizer_expectation(const sfg_tableau *t, uint32_t px, uint32_t pz, uint8_t pr) ; int sfg_measure_z(sfg_tableau *t, int q, int rand_bit, int *is_deterministic)",
+  "invariants": [
+    "all n stabilizer rows commute pairwise and anticommute solely with their paired destabilizer under the binary symplectic form",
+    "random 6-qubit Clifford circuits of H, S, CNOT, and CZ match the exact 2^6 complex statevector oracle to 1e-11",
+    "Van den Nest local complementation LC(v) on any graph state produces the exact stabilizer group of the neighborhood-complemented graph",
+    "Z measurements on a 20-qubit GHZ state yield 1 random bit followed by 19 strictly deterministic matching outcomes",
+    "non-commuting altered tableau rows, zero rows, and asymmetric adjacency graphs are refused"
+  ],
+  "selfcheck": "sfg_selfcheck",
+  "port": "sfg_port",
+  "portMeaning": "the excitation on a 2^-16 grid builds a 6 to 12 qubit graph state, applies local complementation at one vertex, verifies exact stabilizer equivalence and measures Z; y = { qubits, edges_before, edges_after, lc_vertex, stabilized_generators, meas_bits, symplectic_ok, hash16 }",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c12_stabilizer_tableau_fusion_cluster_ts",
+      "sharedInvariant": "Clifford evolution and graph-state fusion preserve the isotropic binary symplectic subspace A Omega A^T = Omega over F_2^{2n}.",
+      "transferLaw": "Bit-packed C11 symplectic row updates realize the exact tableau transitions and local complementation equivalences verified in the cluster-state stabilizer operator."
+    }
+  ]
+}

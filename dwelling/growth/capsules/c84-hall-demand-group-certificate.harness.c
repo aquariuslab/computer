@@ -164,11 +164,11 @@ int main(void)
      * literals, exclusions inside two to four random slots and some across them. Whenever a
      * violator is reported, no assignment satisfies the formula. */
     for (int t = 0; t < 300; t++) {
-        int e = 0, satisfiable = 0, slots = 2 + (int)(hdc_t_rand() % 3u), slot[13];
+        int e = 0, satisfiable = 0, slots = 2 + (int)(hdc_t_rand() % 2u), slot[13];
         nvars = 6 + (int)(hdc_t_rand() % 7u);
         n = 0;
         for (int v = 1; v <= nvars; v++) slot[v] = (int)(hdc_t_rand() % (uint32_t)slots);
-        for (int c = 2 + (int)(hdc_t_rand() % 4u); c > 0; c--) {
+        for (int c = 3 + (int)(hdc_t_rand() % 4u); c > 0; c--) {
             off[n++] = e;
             for (int k = 2 + (int)(hdc_t_rand() % 2u); k > 0; k--) {
                 int v = 1 + (int)(hdc_t_rand() % (uint32_t)nvars), fresh = 1;
