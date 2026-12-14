@@ -506,16 +506,21 @@ static void roofline_and_merlin_correctness(void) {
         free(xyz); free(dec); free(enc1); free(enc2); free(hws);
     }
 
-    /* 3. Reusable SsIprWorkspace parity with ss_ipr_search */
+    /* 3. Reusable SsIprWorkspace (including uninitialized stack storage + live N5/IMP-5 counters) */
     {
-        SsIprWorkspace ws = {0};
-        CHECK(ss_ipr_workspace_init(&ws, 1024u), "ipr workspace init");
+        SsIprWorkspace ws;
+        /* Fill stack struct with non-zero sentinel bytes to verify uninitialized-stack safety */
+        memset(&ws, 0xa5, sizeof(ws));
+        CHECK(ss_ipr_workspace_init(&ws, 1024u), "ipr workspace init on uninitialized stack storage");
         SsPolicy64 p1 = {{0}}, p2 = {{0}};
         SsIprStats s1 = {0}, s2 = {0};
         CHECK(ss_ipr_search(&p1, &s1, 64u, 1024u, 42u), "ipr search default");
         CHECK(ss_ipr_search_ws(&ws, &p2, &s2, 64u, 1024u, 42u), "ipr search ws");
         CHECK(memcmp(&p1, &p2, sizeof(p1)) == 0 && s1.proposals_digest == s2.proposals_digest
               && s2.rollback_failures == 0u, "ipr workspace bit-exact parity");
+        CHECK(ws.n5_xor_rollbacks > 0u && ws.freelist_waves == 16u
+              && ws.freelist_fragments == 1u && ws.freelist_leaked_slots == 0u,
+              "live SsXorFrame rollbacks & IMP-5 freelist fragments==1/leaks==0 in ss_ipr_search_ws");
         SsWaveRoofReport roof = {0};
         CHECK(ss_calibrate_wave_ws(&ws, &roof, 42u) && roof.selected_wave > 0u, "calibrate wave ws");
         ss_ipr_workspace_free(&ws);
@@ -596,7 +601,7 @@ static void roofline_and_merlin_correctness(void) {
         }
         CHECK(err_master < err_scout * 0.05 && err_master < 1e-4,
               "N4 2.00x inner master sharply refines 1.00x outer scout");
-        /* Negative control: single-bit tamper in outer or inner slab rejected */
+        /* negative_control: single-bit altered outer or inner carrier rejected */
         outer4[1].w[0] ^= 1u;
         CHECK(!ss_n4_decode_block32(outer4, inner4, 3u, key, 0, exp_step, out_scout, NULL),
               "negative_control: N4 outer bit flip caught");

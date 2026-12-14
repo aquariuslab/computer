@@ -1079,22 +1079,38 @@ static int ss_scout_wave(SsSearchState *s, const SsIprLutTile *lt, SsScoutSlot *
 }
 
 static int ss_nested_trial(SsSearchState *s, const SsIprTrainTile *train_tile, uint64_t parent_word,
-                           uint64_t child_word, uint32_t id, double *loss) {
+                           uint64_t child_word, uint32_t id, double *loss, uint64_t *n5_xor_rollbacks) {
     SsBranch parent, child;
     SsBranchRoot nested;
     uint64_t proposal;
     if (!ss_branch_open(&s->root, parent_word ^ s->base, id, &parent)
         || !ss_branch_mount(&s->root, &parent, &nested)
-        || !ss_branch_open(&nested, child_word ^ parent_word, id, &child)
-        || !ss_branch_value(&nested, &child, &proposal)) {
+        || !ss_branch_open(&nested, child_word ^ parent_word, id, &child)) {
+        return 0;
+    }
+    /* Live fixed-slab N5 SsXorFrame speculative apply + bit-exact unfold over nested.p[2] (0 hot malloc). */
+    SsCarrier16 nested_before[2] = { nested.p[0], nested.p[1] };
+    uint32_t xf_idx[2];
+    SsCarrier16 xf_delta[2];
+    SsXorFrame xf;
+    if (!ss_xor_frame_init_fixed(&xf, xf_idx, xf_delta, 2u, s->stats.evaluations)
+        || !ss_xor_frame_apply(&xf, nested.p, 0u, ss_xor_carrier(nested.p[0], child.overlay[0]))
+        || !ss_xor_frame_apply(&xf, nested.p, 1u, ss_xor_carrier(nested.p[1], child.overlay[1]))
+        || !ss_branch_read_root(&nested, &proposal)) {
+        ss_xor_frame_unfold(&xf, nested.p);
+        ss_xor_frame_destroy(&xf);
         return 0;
     }
     *loss = ss_direct_loss_tile(train_tile, proposal);
     ++s->stats.evaluations;
-    if (!ss_branch_close(&nested, &child) || !ss_branch_close(&s->root, &parent)) {
+    ss_xor_frame_unfold(&xf, nested.p);
+    int unfold_exact = (memcmp(nested.p, nested_before, sizeof(nested_before)) == 0);
+    ss_xor_frame_destroy(&xf);
+    if (!unfold_exact || !ss_branch_close(&nested, &child) || !ss_branch_close(&s->root, &parent)) {
         ++s->stats.rollback_failures;
         return 0;
     }
+    if (n5_xor_rollbacks) ++(*n5_xor_rollbacks);
     ++s->stats.rollbacks;
     ++s->stats.nested_unfolds;
     return isfinite(*loss);
@@ -1113,7 +1129,7 @@ static void ss_vault_reinit_inplace(SsVault *v, const void *data, size_t n,
 }
 
 int ss_ipr_workspace_init(SsIprWorkspace *ws, unsigned max_wave) {
-    if (!ws || max_wave == 0 || max_wave > 4096 || ws->dataset || ws->slots) return 0;
+    if (!ws || max_wave == 0 || max_wave > 4096) return 0;
     memset(ws, 0, sizeof(*ws));
     ws->dataset = malloc(sizeof(SsDataset));
     ws->slots = calloc(max_wave, sizeof(SsScoutSlot));
@@ -1134,6 +1150,8 @@ int ss_ipr_workspace_init(SsIprWorkspace *ws, unsigned max_wave) {
     }
     ws->max_wave = max_wave;
     ws->frontier_ready = 1;
+    ws->freelist_fragments = 1u;
+    ws->freelist_leaked_slots = 0u;
     return 1;
 }
 
@@ -1172,7 +1190,12 @@ int ss_ipr_search_ws(SsIprWorkspace *ws, SsPolicy64 *winner, SsIprStats *stats,
     SsScoutSlot *slots = (SsScoutSlot *)ws->slots;
     memset(slots, 0, (size_t)wave * sizeof(*slots));
 
-    /* Seal elite/niche frontier into the pre-allocated Pass-H vault between waves (0 hot malloc) */
+    /* Seal elite/niche frontier into the pre-allocated Pass-H vault between waves (0 hot malloc).
+     * Live IMP-5 coalescing SsFreeList manages active scout slot intervals per wave. */
+    SsFreeInterval fl_buf[64];
+    SsFreeList fl;
+    if (!ss_freelist_init_fixed(&fl, fl_buf, 64u, ws->max_wave)) return 0;
+
     size_t fsize = offsetof(SsSearchState, root);
     uint32_t epoch = 0;
     ss_vault_reinit_inplace(&ws->frontier, &s, fsize, 0x49505246u, 0, s.root.key);
@@ -1180,13 +1203,27 @@ int ss_ipr_search_ws(SsIprWorkspace *ws, SsPolicy64 *winner, SsIprStats *stats,
     const SsIprLutTile *lut_tile = &ds->lut_tile;
     for (unsigned first = 0; first < total_scouts && ok;) {
         unsigned n = (total_scouts - first < wave) ? (total_scouts - first) : wave;
-        if (!ss_vault_read(&ws->frontier, epoch, &s, fsize)) { ok = 0; break; }
-        ok = ss_scout_wave(&s, lut_tile, slots, first, n, seed);
+        uint32_t slot_base = 0u;
+        if (!ss_freelist_alloc(&fl, n, &slot_base)) { ok = 0; break; }
+        if (!ss_vault_read(&ws->frontier, epoch, &s, fsize)) {
+            (void)ss_freelist_free(&fl, slot_base, n);
+            ok = 0;
+            break;
+        }
+        ok = ss_scout_wave(&s, lut_tile, slots + slot_base, first, n, seed);
+        if (!ss_freelist_free(&fl, slot_base, n) || ss_freelist_fragments(&fl) != 1u || fl.allocated_slots != 0u) {
+            ok = 0;
+            break;
+        }
+        ++ws->freelist_waves;
         if (ok) ok = ss_vault_commit(&ws->frontier, epoch, epoch + 1u, &s, fsize);
         memset(&s, 0, fsize);
         ++epoch;
         first += n; /* n <= total_scouts - first, so the cursor cannot wrap */
     }
+    ws->freelist_fragments = (uint32_t)ss_freelist_fragments(&fl);
+    ws->freelist_leaked_slots = fl.allocated_slots;
+    ss_freelist_destroy(&fl);
     if (ok) ok = ss_vault_read(&ws->frontier, epoch, &s, fsize);
     s.stats.frontier_commits = epoch;
     if (!ok) return 0;
@@ -1209,7 +1246,7 @@ int ss_ipr_search_ws(SsIprWorkspace *ws, SsPolicy64 *winner, SsIprStats *stats,
     double best_loss = ss_direct_loss_tile(train_tile, best);
     for (unsigned i = 0; i < fn; ++i) {
         double loss;
-        if (!ss_nested_trial(&s, train_tile, best, list[i].word, ticket++, &loss)) return 0;
+        if (!ss_nested_trial(&s, train_tile, best, list[i].word, ticket++, &loss, &ws->n5_xor_rollbacks)) return 0;
         if (loss < best_loss) { best = list[i].word; best_loss = loss; }
     }
     for (unsigned i = 0; i < fn; ++i) {
@@ -1217,7 +1254,7 @@ int ss_ipr_search_ws(SsIprWorkspace *ws, SsPolicy64 *winner, SsIprStats *stats,
             uint64_t mask = UINT64_C(0xffff) << (16u * ctx);
             uint64_t child = (best & ~mask) | (list[i].word & mask);
             double loss;
-            if (!ss_nested_trial(&s, train_tile, best, child, ticket++, &loss)) return 0;
+            if (!ss_nested_trial(&s, train_tile, best, child, ticket++, &loss, &ws->n5_xor_rollbacks)) return 0;
             if (loss < best_loss) { best = child; best_loss = loss; }
         }
     }
@@ -1230,7 +1267,7 @@ int ss_ipr_search_ws(SsIprWorkspace *ws, SsPolicy64 *winner, SsIprStats *stats,
                 if (v < 0 || v > 255) continue;
                 uint64_t child = orig ^ ((uint64_t)(pv ^ v) << (8u * j));
                 double loss;
-                if (!ss_nested_trial(&s, train_tile, orig, child, ticket++, &loss)) return 0;
+                if (!ss_nested_trial(&s, train_tile, orig, child, ticket++, &loss, &ws->n5_xor_rollbacks)) return 0;
                 if (loss < best_loss) { best = child; best_loss = loss; }
             }
         }
@@ -3360,12 +3397,23 @@ int ss_xor_frame_apply(SsXorFrame *f, SsCarrier16 *slab, uint32_t idx, SsCarrier
     if (!f || !slab || !f->indices || !f->xor_deltas) return 0;
     if (f->count == f->cap) {
         if (f->fixed_backing) return 0;
+        if (f->cap > SIZE_MAX / (2u * sizeof(SsCarrier16))) return 0;
         size_t ncap = f->cap * 2u;
-        uint32_t *ni = (uint32_t *)realloc(f->indices, ncap * sizeof(uint32_t));
-        if (!ni) return 0;
+        uint32_t *ni = (uint32_t *)malloc(ncap * sizeof(uint32_t));
+        SsCarrier16 *nd = (SsCarrier16 *)malloc(ncap * sizeof(SsCarrier16));
+        if (!ni || !nd) {
+            free(ni);
+            free(nd);
+            return 0;
+        }
+        if (f->count > 0u) {
+            memcpy(ni, f->indices, f->count * sizeof(uint32_t));
+            memcpy(nd, f->xor_deltas, f->count * sizeof(SsCarrier16));
+        }
+        ss_secure_zero_impl(f->xor_deltas, f->cap * sizeof(SsCarrier16));
+        free(f->indices);
+        free(f->xor_deltas);
         f->indices = ni;
-        SsCarrier16 *nd = (SsCarrier16 *)realloc(f->xor_deltas, ncap * sizeof(SsCarrier16));
-        if (!nd) return 0;
         f->xor_deltas = nd;
         f->cap = ncap;
     }
