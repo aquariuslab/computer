@@ -220,7 +220,12 @@ describe('plato-core track A: C11 overlay twin parity, split-u32 speedup, and Br
     assert.equal(vA.equivalent, true);
     assert.equal(vB.compiled, true);
     assert.equal(vB.equivalent, true);
-    assert.equal(vA.dsoSha256, vB.dsoSha256);
+    assert.equal(vA.digest, vB.digest);
+    assert.match(vA.dsoSha256, /^[0-9a-f]{64}$/);
+    assert.match(vB.dsoSha256, /^[0-9a-f]{64}$/);
+    if (process.platform !== 'darwin') {
+      assert.equal(vA.dsoSha256, vB.dsoSha256);
+    }
     // Cached dso_verify + stdin vector pipe leaves zero .vectors or dso_verify binaries in workDir
     const filesA = readdirSync(dirA);
     assert.equal(filesA.some((f) => f.endsWith('.vectors') || f === 'dso_verify'), false);

@@ -68,22 +68,30 @@ describe('aq compile: a C program as a pipeline stage', () => {
   });
 
   it('the same result, output and ledger through aq compile, REST and MCP', { skip: !haveClang && 'no riscv32 clang' }, async () => {
-    const req = { count: 5, ops: [programOp], execute: true, backend: 'cpu-reference' };
-    const viaSession: any = await session.compilePipeline(req);
-    const viaRest: any = await dispatchLocalApiRequest(session, { method: 'POST', path: '/v1/compile', body: req });
-    assert.equal(viaRest.status, 200);
-    const mcp: any = await dispatchLocalMcpMessage(session, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'aquarius_compile', arguments: req } });
-    const viaMcp = JSON.parse(mcp.result.content[0].text);
-    for (const r of [viaSession, viaRest.body, viaMcp]) {
-      const ex = r.execution;
-      assert.deepEqual(ex.programOut, [1, 2, 3, 4, 5].map((w, i) => sumsq(w, i)));
-      assert.equal(ex.resolvedBackend, 'softspace-rv32-word-law');
-      const sx = ex.softspaceExecutions[0];
-      assert.deepEqual(sx.outputs, ['w=1', 'w=2', '', '', '']);
-      assert.equal(sx.ledger.rewindExact, true);
-      assert.match(sx.ledger.memory, /ParticleMemory/);
-      assert.ok(sx.ledger.lifts > 0 && sx.ledger.nominalLifts > 0 && sx.ledger.peakHistoryBits > 0, 'the ledger keeps its columns');
-      assert.equal(sx.ledger.elements, 5);
+    // The pipeline request has no law option. This comparison checks the word law's lift counts.
+    const saved = process.env.AQ_LAW;
+    process.env.AQ_LAW = 'word';
+    try {
+      const req = { count: 5, ops: [programOp], execute: true, backend: 'cpu-reference' };
+      const viaSession: any = await session.compilePipeline(req);
+      const viaRest: any = await dispatchLocalApiRequest(session, { method: 'POST', path: '/v1/compile', body: req });
+      assert.equal(viaRest.status, 200);
+      const mcp: any = await dispatchLocalMcpMessage(session, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'aquarius_compile', arguments: req } });
+      const viaMcp = JSON.parse(mcp.result.content[0].text);
+      for (const r of [viaSession, viaRest.body, viaMcp]) {
+        const ex = r.execution;
+        assert.deepEqual(ex.programOut, [1, 2, 3, 4, 5].map((w, i) => sumsq(w, i)));
+        assert.equal(ex.resolvedBackend, 'softspace-rv32-word-law');
+        const sx = ex.softspaceExecutions[0];
+        assert.deepEqual(sx.outputs, ['w=1', 'w=2', '', '', '']);
+        assert.equal(sx.ledger.rewindExact, true);
+        assert.match(sx.ledger.memory, /ParticleMemory/);
+        assert.ok(sx.ledger.lifts > 0 && sx.ledger.nominalLifts > 0 && sx.ledger.peakHistoryBits > 0, 'the ledger keeps its columns');
+        assert.equal(sx.ledger.elements, 5);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.AQ_LAW;
+      else process.env.AQ_LAW = saved;
     }
   });
 
@@ -163,10 +171,18 @@ describe('aq compile: a C program as a pipeline stage', () => {
   });
 
   it('fails closed with a clear reason when no riscv32 clang is available (AQ_CLANG=none)', async () => {
+    const post = () => dispatchLocalApiRequest(session, { method: 'POST', path: '/v1/compile', body: { count: 2, ops: [programOp], execute: true } });
+    const checkSuccess = async () => {
+      const r = await post();
+      assert.equal(r.status, 200);
+      const { execution } = r.body as { execution: { programOut: number[] } };
+      assert.deepEqual(execution.programOut, [sumsq(1, 0), sumsq(2, 1)]);
+    };
+    if (haveClang) await checkSuccess();
     const saved = process.env.AQ_CLANG;
     process.env.AQ_CLANG = 'none';
     try {
-      const r: any = await dispatchLocalApiRequest(session, { method: 'POST', path: '/v1/compile', body: { count: 2, ops: [programOp], execute: true } });
+      const r = await post();
       assert.equal(r.status, 400);
       assert.match(JSON.stringify(r.body), /no clang that targets riscv32/);
       assert.doesNotMatch(JSON.stringify(r.body), /programOut/);
@@ -174,5 +190,6 @@ describe('aq compile: a C program as a pipeline stage', () => {
       if (saved === undefined) delete process.env.AQ_CLANG;
       else process.env.AQ_CLANG = saved;
     }
+    if (haveClang) await checkSuccess();
   });
 });

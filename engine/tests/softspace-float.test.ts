@@ -268,7 +268,7 @@ describe('softspace float: IEEE 754 in integer code', () => {
       const batch = ops.slice(at, at + BATCH);
       const src = join(work, `law${at}.c`);
       writeFileSync(src, harness(batch, false));
-      const run = await runRv32Objects(compileToRv32Objects([src]), { entry: 'main', memory: 'particle' });
+      const run = await runRv32Objects(compileToRv32Objects([src]), { entry: 'main', memory: 'particle', law: 'word' });
       assert.equal(run.end.kind, 'return', JSON.stringify(run.end, (_, v) => (typeof v === 'bigint' ? String(v) : v)));
       check(batch, new TextDecoder().decode(run.output), `word law, batch at ${at}`);
       assert.ok(run.ledger.rewind.exact, `rewind, batch at ${at}`);
