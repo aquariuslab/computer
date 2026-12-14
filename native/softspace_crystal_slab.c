@@ -607,7 +607,7 @@ SS_CSLAB_API uint32_t ss_crystal_slab_verify_wire(const uint8_t *wire, uint32_t 
     uint32_t unpadded = 0u;
     uint32_t expected_total = ss_cslab_expected_total_bytes(
         h.op_count, h.vocab_count, h.posting_count, h.twin_edge_count, &unpadded);
-    if (expected_total == 0u || h.total_bytes != expected_total || wire_len < expected_total) {
+    if (expected_total == 0u || h.total_bytes != expected_total || wire_len != expected_total) {
         return 0u;
     }
     /* Strict zero padding check */
@@ -906,14 +906,22 @@ static void ss_cslab_sort_hits(SsCrystalHit *hits, uint32_t count) {
     }
 }
 
-SS_CSLAB_API uint32_t ss_crystal_slab_query_wire(const SsCrystalSlab *slab,
-                                                 SsCrystalL1dTile *tile,
-                                                 const uint8_t *query_buf,
-                                                 uint32_t query_len,
-                                                 uint32_t top_k,
-                                                 uint32_t flags,
-                                                 uint8_t *out_buf,
-                                                 uint32_t out_cap) {
+static uint32_t ss_crystal_slab_query_wire_checked(const SsCrystalSlab *slab,
+                                                   SsCrystalL1dTile *tile,
+                                                   const uint8_t *query_buf,
+                                                   uint32_t query_len,
+                                                   uint32_t top_k,
+                                                   uint32_t flags,
+                                                   uint8_t *out_buf,
+                                                   uint32_t out_cap,
+                                                   uint32_t *out_kept) {
+    if (out_kept) *out_kept = 0u;
+    if (tile) {
+        tile->stats[0] = 0u;
+        tile->stats[1] = 0u;
+        tile->stats[2] = 0u;
+        tile->stats[3] = 0u;
+    }
     if (!slab || !slab->active || !tile || !query_buf || !out_buf) return 0u;
     if (query_len < SS_CSLAB_QUERY_HDR_BYTES) return 0u;
     if (out_cap < SS_CSLAB_RESULT_HDR_BYTES) return 0u;
@@ -932,7 +940,7 @@ SS_CSLAB_API uint32_t ss_crystal_slab_query_wire(const SsCrystalSlab *slab,
     uint32_t query_flags         = ss_cslab_rd32_le(query_buf + 284) | flags;
 
     if (q_group_count > SS_CSLAB_MAX_QUERY_GROUPS) return 0u;
-    if (SS_CSLAB_QUERY_HDR_BYTES + payload_u16_count * 2u > query_len) return 0u;
+    if ((uint64_t)SS_CSLAB_QUERY_HDR_BYTES + (uint64_t)payload_u16_count * 2ull > (uint64_t)query_len) return 0u;
     if (min_trit == 0u) min_trit = SS_CSLAB_TRIT_SILICON;
 
     if ((query_flags & SS_CSLAB_QFLAG_COMPUTE_HILBERT) != 0u) {
@@ -1236,6 +1244,23 @@ SS_CSLAB_API uint32_t ss_crystal_slab_query_wire(const SsCrystalSlab *slab,
     tile->stats[1] = triaged_in;
     tile->stats[2] = n6_evals;
     tile->stats[3] = n6_reused;
+    if (out_kept) *out_kept = kept;
+    return 1u;
+}
+
+SS_CSLAB_API uint32_t ss_crystal_slab_query_wire(const SsCrystalSlab *slab,
+                                                 SsCrystalL1dTile *tile,
+                                                 const uint8_t *query_buf,
+                                                 uint32_t query_len,
+                                                 uint32_t top_k,
+                                                 uint32_t flags,
+                                                 uint8_t *out_buf,
+                                                 uint32_t out_cap) {
+    uint32_t kept = 0u;
+    if (!ss_crystal_slab_query_wire_checked(slab, tile, query_buf, query_len,
+                                            top_k, flags, out_buf, out_cap, &kept)) {
+        return 0u;
+    }
     return kept;
 }
 
@@ -1271,8 +1296,11 @@ SS_CSLAB_API uint32_t ss_crystal_slab_query_batch_wire(const SsCrystalSlab *slab
         if (q_off < tbl_bytes || q_end < q_off || q_end > batch_len) return 0u;
         uint32_t q_len = q_end - q_off;
         uint8_t *h_out = out_buf + SS_CSLAB_BATCH_HDR_BYTES + h * stride;
-        uint32_t got = ss_crystal_slab_query_wire(slab, tile, batch_buf + q_off, q_len,
-                                                  eff_k, flags, h_out, stride);
+        uint32_t got = 0u;
+        if (!ss_crystal_slab_query_wire_checked(slab, tile, batch_buf + q_off, q_len,
+                                                eff_k, flags, h_out, stride, &got)) {
+            return 0u;
+        }
         total_results   += got;
         total_triaged   += tile->stats[1];
         total_n6_evals  += tile->stats[2];

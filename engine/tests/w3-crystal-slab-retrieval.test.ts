@@ -764,4 +764,48 @@ int main(int argc, char **argv) {
       `expected >= 3.0x per-query heap allocation reduction, got ${allocReductionRatio.toFixed(2)}x`,
     );
   });
+
+  it('negative_control: crystal slab rejects uint32 payload overflow, trailing slab bytes, and malformed batch sub-queries', async () => {
+    const wasmBytes = new Uint8Array(readFileSync(WASM_PATH));
+    const wasmCore = await loadSoftspaceCoreWasm({ wasmBytes });
+    const jsCore = await loadSoftspaceCoreWasm({ forceFallback: true });
+    const unpacked = unpackIdentityCrystal(new Uint8Array(readFileSync(FOUNDING_CRYSTAL_PATH)));
+    assert.ok(unpacked);
+    const graph = buildCrystalGraphIndex(unpacked);
+    const slabIdx = buildCrystalSlabIndex(graph);
+    assert.ok(slabIdx);
+    const wire = slabIdx.wireBytes;
+
+    for (const core of [wasmCore, jsCore]) {
+      // M5: trailing unauthenticated byte on wire must be rejected
+      const trailed = new Uint8Array(wire.length + 1);
+      trailed.set(wire, 0);
+      assert.equal(core.crystalSlabInit(trailed), false, `trailing byte must fail (${core.backend})`);
+      assert.equal(core.crystalSlabInit(wire), true, `valid wire must load (${core.backend})`);
+
+      // MAJOR-1: payload_u16_count = 0x80000000 (uint32 * 2 wraparound) must fail closed
+      const qOverflow = new Uint8Array(SS_CSLAB_QUERY_HDR_BYTES);
+      const qdv = new DataView(qOverflow.buffer);
+      qdv.setUint32(276, 1, true);           // q_group_count = 1
+      qdv.setUint32(280, 0x80000000, true);  // payload_u16_count * 2 wraps uint32 to 0!
+      core.ioView.set(qOverflow, 0);
+      assert.equal(core.crystalSlabQueryInPlace(qOverflow.length, 5, 0), 0, `uint32 overflow query must fail (${core.backend})`);
+
+      // MAJOR-3: batch containing one valid query + one truncated malformed sub-query must fail closed (return 0)
+      const qValid = new Uint8Array(SS_CSLAB_QUERY_HDR_BYTES);
+      new DataView(qValid.buffer).setUint32(264, 0xffffffff, true);
+      new DataView(qValid.buffer).setUint32(268, 0xffffffff, true);
+      const qBad = new Uint8Array(64); // < 288 B header
+      const tblBytes = 12; // 3 * uint32 for 2 hypotheses
+      const batch = new Uint8Array(tblBytes + qValid.length + qBad.length);
+      const bdv = new DataView(batch.buffer);
+      bdv.setUint32(0, tblBytes, true);
+      bdv.setUint32(4, tblBytes + qValid.length, true);
+      bdv.setUint32(8, tblBytes + qValid.length + qBad.length, true);
+      batch.set(qValid, tblBytes);
+      batch.set(qBad, tblBytes + qValid.length);
+      core.ioView.set(batch, 0);
+      assert.equal(core.crystalSlabQueryBatchInPlace(batch.length, 2, 5, 0), 0, `malformed sub-query batch must fail closed (${core.backend})`);
+    }
+  });
 });

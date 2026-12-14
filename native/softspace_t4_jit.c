@@ -888,6 +888,7 @@ int ss_t4_jit_compile(SsT4JitArena *arena, const SsT4Program *prog) {
         if (prog->stages[s].family >= SS_T4_FAM_COUNT) return -1;
     }
 
+    SsT4Program prev_prog = arena->fallback_prog;
     arena->fallback_prog = *prog;
 
     if (arena->backend == SS_T4_BACKEND_INTERP || !arena->code_page) {
@@ -898,7 +899,10 @@ int ss_t4_jit_compile(SsT4JitArena *arena, const SsT4Program *prog) {
 
 #if SS_T4_HAS_MMAP
     if (arena->is_exec) {
-        if (mprotect(arena->code_page, arena->code_cap, PROT_READ | PROT_WRITE) != 0) return -2;
+        if (mprotect(arena->code_page, arena->code_cap, PROT_READ | PROT_WRITE) != 0) {
+            arena->fallback_prog = prev_prog;
+            return -2;
+        }
         arena->is_exec = false;
     }
 #endif
@@ -913,7 +917,10 @@ int ss_t4_jit_compile(SsT4JitArena *arena, const SsT4Program *prog) {
     rc = ss_t4_emit_arm64(&em, prog, &arena->fallback_prog);
     arena->code_len = em.len_insns * 4u;
 #endif
-    if (rc != 0) return rc;
+    if (rc != 0) {
+        arena->fallback_prog = prev_prog;
+        return rc;
+    }
 
 #if SS_T4_HAS_MMAP
     __builtin___clear_cache((char *)arena->code_page, (char *)(arena->code_page + arena->code_len));
@@ -1012,33 +1019,41 @@ int ss_t4_jit_vbad_unfold_test(SsT4JitArena *arena,
 
 #if SS_T4_HAS_MMAP
     uint8_t saved[SS_T4_CODE_CAP];
-    size_t nbytes = arena->code_len;
-    memcpy(saved, arena->code_page, nbytes);
+    uint8_t xor_delta_page[SS_T4_CODE_CAP];
+    size_t saved_len = arena->code_len;
+    if (saved_len > SS_T4_CODE_CAP) return -6;
+    memcpy(saved, arena->code_page, saved_len);
 
-    /* Locate first non-prologue immediate byte to perturb safely (after 4-byte prologue) */
-    size_t mut_idx = 7u;
-    if (mut_idx >= nbytes - 5u) mut_idx = 4u;
-    const uint8_t xor_delta = 0x01u;
-
-    /* Strict W^X: RX -> RW -> mutate -> flush -> RX */
-    if (mprotect(arena->code_page, arena->code_cap, PROT_READ | PROT_WRITE) != 0) return -2;
-    arena->is_exec = false;
-    arena->code_page[mut_idx] ^= xor_delta;
-    __builtin___clear_cache((char *)arena->code_page, (char *)(arena->code_page + nbytes));
-    if (mprotect(arena->code_page, arena->code_cap, PROT_READ | PROT_EXEC) != 0) return -3;
-    arena->is_exec = true;
+    /* Arch-independent V_BAD: compile an explicit altered stage program (safe on x86_64, arm64,
+     * and every stage family — never corrupts prologue opcodes), then unfold the W^X code page
+     * via involutory bytewise XOR delta back to saved[0..saved_len) with memcmp == 0. */
+    SsT4Program altered_prog = *prog;
+    altered_prog.stages[0].params[0] ^= 0x1;
+    if (ss_t4_jit_compile(arena, &altered_prog) != 0) return -2;
+    size_t bad_len = arena->code_len;
+    size_t span = (bad_len > saved_len) ? bad_len : saved_len;
+    if (span > SS_T4_CODE_CAP) return -6;
+    for (size_t i = 0u; i < span; ++i) {
+        uint8_t sb = (i < saved_len) ? saved[i] : 0u;
+        uint8_t bb = (i < bad_len) ? arena->code_page[i] : 0u;
+        xor_delta_page[i] = (uint8_t)(bb ^ sb);
+    }
 
     uint32_t bad_out[8];
     memcpy(bad_out, input, sizeof(bad_out));
     ss_t4_jit_eval(arena, bad_out);
     out->vbad_caught = (memcmp(bad_out, ref_out, sizeof(ref_out)) != 0) ? 1 : 0;
 
-    /* Involutory XOR unfold: RX -> RW -> XOR same delta -> memcmp == 0 -> RX */
+    /* Strict W^X involutory XOR unfold: RX -> RW -> XOR delta -> memcmp == 0 -> RX */
     if (mprotect(arena->code_page, arena->code_cap, PROT_READ | PROT_WRITE) != 0) return -4;
     arena->is_exec = false;
-    arena->code_page[mut_idx] ^= xor_delta;
-    out->unfold_memcmp = memcmp(arena->code_page, saved, nbytes);
-    __builtin___clear_cache((char *)arena->code_page, (char *)(arena->code_page + nbytes));
+    for (size_t i = 0u; i < span; ++i) {
+        arena->code_page[i] ^= xor_delta_page[i];
+    }
+    arena->code_len = saved_len;
+    arena->fallback_prog = *prog;
+    out->unfold_memcmp = memcmp(arena->code_page, saved, saved_len);
+    __builtin___clear_cache((char *)arena->code_page, (char *)(arena->code_page + saved_len));
     if (mprotect(arena->code_page, arena->code_cap, PROT_READ | PROT_EXEC) != 0) return -5;
     arena->is_exec = true;
 

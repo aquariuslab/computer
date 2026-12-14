@@ -756,4 +756,18 @@ describe('Wave 3 Win #1: live softspace_core.wasm acceleration & binary SSMV/N2 
       assert.ok(pHolm[i] < 0.01, `hypothesis ${i} Holm-Bonferroni p=${pHolm[i]} must be < 0.01`);
     }
   });
+
+  it('negative_control: mutated lastWasmPatch object is refused fail-closed by WasmAcceleratedSealVault.togglePatch', async () => {
+    await initOverlayCoreWasm();
+    const key = randomBytes(16);
+    const v = SovereignOverlayVault.create(key, 65536);
+    assert.equal(v.accelBackend, 'wasm');
+    const tx = v.put('operator', 'mut-test', '{"payload":"alpha"}');
+    assert.ok(tx && tx.patches.length > 0);
+    const last = tx.patches[tx.patches.length - 1];
+    // Mutate an entry word in-place on the exact patch object reference cached as lastWasmPatch
+    last.entries[0].x[0] = (last.entries[0].x[0] ^ 1) >>> 0;
+    assert.equal(v.vault.togglePatch(last), false, 'mutated lastWasmPatch must be rejected fail-closed');
+    assert.equal(v.verify(), true, 'vault must remain intact after refusing mutated patch');
+  });
 });

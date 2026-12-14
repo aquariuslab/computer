@@ -30,7 +30,7 @@ export const SS_CSLAB_MAX_VOCAB = 16384;
 export const SS_CSLAB_MAX_POSTINGS = 131072;
 export const SS_CSLAB_MAX_TWINS = 16384;
 export const SS_CSLAB_N_ROOF = 64;
-export const SS_CSLAB_MAX_QUERY_GROUPS = 64;
+export const SS_CSLAB_MAX_QUERY_GROUPS = 63;
 export const SS_CSLAB_QUERY_HDR_BYTES = 288;
 export const SS_CSLAB_RESULT_HDR_BYTES = 32;
 export const SS_CSLAB_BATCH_HDR_BYTES = 32;
@@ -1288,7 +1288,7 @@ function createJsFallbackCore(): SoftspaceCore {
     if (magic !== SS_CSLAB_MAGIC || ver !== SS_CSLAB_VERSION || reserved0 !== 0) return false;
     if (opCount > SS_CSLAB_MAX_OPS || vocabCount > SS_CSLAB_MAX_VOCAB || postingCount > SS_CSLAB_MAX_POSTINGS || twinCount > SS_CSLAB_MAX_TWINS) return false;
     const [unpadded, expectedTotal] = cslabExpectedBytes(opCount, vocabCount, postingCount, twinCount);
-    if (totalBytes !== expectedTotal || len < expectedTotal) return false;
+    if (totalBytes !== expectedTotal || len !== expectedTotal) return false;
     for (let p = unpadded; p < expectedTotal; p++) if (buf[p] !== 0) return false;
     computeCrystalSlabWireChecksum(buf, expectedTotal, carrierKey, cslabTmpTag, 0);
     if (!ctMemEq(cslabTmpTag, 0, buf, 48, 16)) return false;
@@ -1458,7 +1458,7 @@ function createJsFallbackCore(): SoftspaceCore {
     qBuf: Uint8Array, qOff: number, qLen: number, topK: number, extraFlags: number,
     oBuf: Uint8Array, oOff: number, oCap: number,
   ): number => {
-    if (!cslabActive || qLen < SS_CSLAB_QUERY_HDR_BYTES || oCap < SS_CSLAB_RESULT_HDR_BYTES) return 0;
+    if (!cslabActive || qLen < SS_CSLAB_QUERY_HDR_BYTES || oCap < SS_CSLAB_RESULT_HDR_BYTES) return -1;
     const qdv = new DataView(qBuf.buffer, qBuf.byteOffset + qOff, qLen);
     const odv = new DataView(oBuf.buffer, oBuf.byteOffset + oOff, oCap);
     for (let k = 0; k < 32; k++) tileQSpec[k] = qdv.getFloat64(k * 8, true);
@@ -1470,7 +1470,7 @@ function createJsFallbackCore(): SoftspaceCore {
     const qGroupCount = qdv.getUint32(276, true);
     const payU16Count = qdv.getUint32(280, true);
     const qFlags = (qdv.getUint32(284, true) | extraFlags) >>> 0;
-    if (qGroupCount > SS_CSLAB_MAX_QUERY_GROUPS || SS_CSLAB_QUERY_HDR_BYTES + payU16Count * 2 > qLen) return 0;
+    if (qGroupCount > SS_CSLAB_MAX_QUERY_GROUPS || SS_CSLAB_QUERY_HDR_BYTES + payU16Count * 2 > qLen) return -1;
     if ((qFlags & SS_CSLAB_QFLAG_COMPUTE_HILBERT) !== 0) qHilbert = cslabBalancedHilbert(tileQSpec);
 
     let triagedIn = 0;
@@ -1485,12 +1485,12 @@ function createJsFallbackCore(): SoftspaceCore {
 
     let qpos = 0;
     for (let g = 0; g < qGroupCount; g++) {
-      if (qpos + 3 > payU16Count) return 0;
+      if (qpos + 3 > payU16Count) return -1;
       const exactTok = qdv.getUint16(SS_CSLAB_QUERY_HDR_BYTES + (qpos + 0) * 2, true);
       const pCnt = qdv.getUint16(SS_CSLAB_QUERY_HDR_BYTES + (qpos + 1) * 2, true);
       const aCnt = qdv.getUint16(SS_CSLAB_QUERY_HDR_BYTES + (qpos + 2) * 2, true);
       qpos += 3;
-      if (qpos + pCnt + aCnt > payU16Count) return 0;
+      if (qpos + pCnt + aCnt > payU16Count) return -1;
       const sg = (g + 1) & 0x3f;
       if (exactTok !== 0xffff && exactTok < cslabVocabCount) {
         const p0 = cslabVocabOff[exactTok], p1 = cslabVocabOff[exactTok + 1];
@@ -2145,7 +2145,8 @@ function createJsFallbackCore(): SoftspaceCore {
     },
     ss_core_crystal_slab_query(queryLen, topK, flags) {
       if (!cslabActive || queryLen < SS_CSLAB_QUERY_HDR_BYTES || queryLen > SS_CORE_IO_CAP) return 0;
-      return cslabQuery(ioView, 0, queryLen, topK >>> 0, flags >>> 0, auxView, 0, SS_CORE_AUX_CAP);
+      const got = cslabQuery(ioView, 0, queryLen, topK >>> 0, flags >>> 0, auxView, 0, SS_CORE_AUX_CAP);
+      return got < 0 ? 0 : got;
     },
     ss_core_crystal_slab_query_batch(batchLen, hypothesisCount, topK, flags) {
       if (!cslabActive || batchLen <= 0 || batchLen > SS_CORE_IO_CAP) return 0;
@@ -2164,6 +2165,7 @@ function createJsFallbackCore(): SoftspaceCore {
         if (qOff < tblBytes || qEnd < qOff || qEnd > batchLen) return 0;
         const hOutOff = SS_CSLAB_BATCH_HDR_BYTES + h * stride;
         const got = cslabQuery(ioView, qOff, qEnd - qOff, effK, flags >>> 0, auxView, hOutOff, stride);
+        if (got < 0) return 0;
         totalRes += got;
         totalTri += auxDV.getUint32(hOutOff + 8, true);
         totalN6E += auxDV.getUint32(hOutOff + 12, true);

@@ -516,6 +516,15 @@ class WasmAcceleratedSealVault {
   private readonly key: Uint8Array;
   private readonly core: SoftspaceCore;
   private lastWasmPatch: SealPatch | null = null;
+  private lastWasmPatchSnap: {
+    from: number;
+    to: number;
+    before: Uint32Array;
+    after: Uint32Array;
+    deltaLo: bigint;
+    deltaHi: bigint;
+    entries: Uint32Array;
+  } | null = null;
   private localKeys: DerivedSealKeys | null = null;
 
   private constructor(
@@ -740,6 +749,25 @@ class WasmAcceleratedSealVault {
         to: this.epoch,
       };
       this.lastWasmPatch = patch;
+      const snapEntries = new Uint32Array(entries.length * 5);
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        const o = i * 5;
+        snapEntries[o] = e.index >>> 0;
+        snapEntries[o + 1] = e.x[0] >>> 0;
+        snapEntries[o + 2] = e.x[1] >>> 0;
+        snapEntries[o + 3] = e.x[2] >>> 0;
+        snapEntries[o + 4] = e.x[3] >>> 0;
+      }
+      this.lastWasmPatchSnap = {
+        from: patch.from,
+        to: patch.to,
+        before: patch.before.slice(),
+        after: patch.after.slice(),
+        deltaLo: patch.delta.lo,
+        deltaHi: patch.delta.hi,
+        entries: snapEntries,
+      };
       return patch;
     }
 
@@ -797,23 +825,53 @@ class WasmAcceleratedSealVault {
 
   togglePatch(p: SealPatch): boolean {
     if (p.nbytes !== this.nbytes || p.domain !== this.domain) return false;
-    // Fast path: when toggling the exact most recent WASM patch in-place.
-    if (ACTIVE_OWNER_BY_CORE.get(this.core) === this && this.lastWasmPatch === p) {
-      if (!this.core.sealPatchToggle()) return false;
-      const sv = this.core.slabView;
-      for (let j = 0; j < p.entries.length; j++) {
-        const o = p.entries[j].index << 2;
-        this.particles[o] = sv[o];
-        this.particles[o + 1] = sv[o + 1];
-        this.particles[o + 2] = sv[o + 2];
-        this.particles[o + 3] = sv[o + 3];
+    // Fast path: only when toggling the exact, unmutated most recent WASM patch in-place.
+    if (ACTIVE_OWNER_BY_CORE.get(this.core) === this && this.lastWasmPatch === p && this.lastWasmPatchSnap !== null) {
+      const snap = this.lastWasmPatchSnap;
+      let intact =
+        p.from === snap.from &&
+        p.to === snap.to &&
+        p.delta.lo === snap.deltaLo &&
+        p.delta.hi === snap.deltaHi &&
+        ctEqualWords(p.before, snap.before) &&
+        ctEqualWords(p.after, snap.after) &&
+        p.entries.length * 5 === snap.entries.length;
+      if (intact) {
+        for (let j = 0; j < p.entries.length; j++) {
+          const e = p.entries[j];
+          const o = j * 5;
+          if (
+            (e.index >>> 0) !== snap.entries[o] ||
+            (e.x[0] >>> 0) !== snap.entries[o + 1] ||
+            (e.x[1] >>> 0) !== snap.entries[o + 2] ||
+            (e.x[2] >>> 0) !== snap.entries[o + 3] ||
+            (e.x[3] >>> 0) !== snap.entries[o + 4]
+          ) {
+            intact = false;
+            break;
+          }
+        }
       }
-      this.sum = this.core.sealSum();
-      this.epoch = this.core.sealEpoch();
-      this.header = this.core.headerView.slice();
-      this.traffic.carrierRead += (p.entries.length * 2 + 4) * 16;
-      this.traffic.carrierWritten += (p.entries.length + 4) * 16;
-      return true;
+      if (intact) {
+        if (!this.core.sealPatchToggle()) return false;
+        const sv = this.core.slabView;
+        for (let j = 0; j < p.entries.length; j++) {
+          const o = p.entries[j].index << 2;
+          this.particles[o] = sv[o];
+          this.particles[o + 1] = sv[o + 1];
+          this.particles[o + 2] = sv[o + 2];
+          this.particles[o + 3] = sv[o + 3];
+        }
+        this.sum = this.core.sealSum();
+        this.epoch = this.core.sealEpoch();
+        this.header = this.core.headerView.slice();
+        this.traffic.carrierRead += (p.entries.length * 2 + 4) * 16;
+        this.traffic.carrierWritten += (p.entries.length + 4) * 16;
+        return true;
+      }
+      // Patch object was mutated in-place: invalidate fast path and fail closed via full validator.
+      this.lastWasmPatch = null;
+      this.lastWasmPatchSnap = null;
     }
 
     // O(entries) split-u32 involutory patch toggle (supports arbitrary multi-patch undo/redo).

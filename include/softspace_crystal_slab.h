@@ -46,7 +46,7 @@ extern "C" {
 #define SS_CSLAB_MAX_TWINS           16384u
 #define SS_CSLAB_MAX_TOPK_L1D        64u
 #define SS_CSLAB_N_ROOF              64u         /* max N2 parallel hypotheses below roofline */
-#define SS_CSLAB_MAX_QUERY_GROUPS    64u
+#define SS_CSLAB_MAX_QUERY_GROUPS    63u
 #define SS_CSLAB_QUERY_HDR_BYTES     288u
 #define SS_CSLAB_RESULT_HDR_BYTES    32u
 #define SS_CSLAB_BATCH_HDR_BYTES     32u

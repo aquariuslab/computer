@@ -1258,7 +1258,7 @@ export class BranchingController {
     this.note({ action: 'deepen', task, depth, detail: `no composition of ${depth - 1} stage${depth === 2 ? '' : 's'} fits: searching ${depth}` });
     // a short prefix of the search vectors decides most candidates; survivors are checked on all of them
     const quick: VectorSet = { inputs: search.inputs.slice(6, 12), outputs: search.outputs.slice(6, 12) };
-    const tailFamilies = this.order(root, basis === 'basal12' ? STAGE_FAMILIES : STAGE_FAMILIES);
+    const tailFamilies = this.order(root, STAGE_FAMILIES);
     const walk = (prefix: SynthesizedStage[], ins: Slab[], level: number): SynthesizedStage[] | null => {
       if (level === depth) {
         for (const family of tailFamilies) {

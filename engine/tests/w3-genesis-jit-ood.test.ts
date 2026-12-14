@@ -120,10 +120,54 @@ const SPEC_SPECK128: OperatorSpecification = {
   reference: speck128Ref,
 };
 
-// 3. 3D Skilling Hilbert + 3D Morton bit-interleave bijection across 8 voxel words
+// 3. Independent 3D Skilling Hilbert + 3D Morton bit-interleave reference (does not reuse operatorGenesis internals)
+function independentMorton3dEncode(x: number, y: number, z: number): number {
+  let out = 0;
+  for (let b = 0; b < 10; b++) {
+    out |= ((x >>> b) & 1) << (3 * b);
+    out |= ((y >>> b) & 1) << (3 * b + 1);
+    out |= ((z >>> b) & 1) << (3 * b + 2);
+  }
+  return out >>> 0;
+}
+function independentSkilling3dEncode(x0: number, y0: number, z0: number): number {
+  const c = [x0 & 0x3ff, y0 & 0x3ff, z0 & 0x3ff];
+  for (let q = 512; q > 1; q >>>= 1) {
+    const p = q - 1;
+    for (let i = 0; i < 3; i++) {
+      if (c[i] & q) {
+        c[0] ^= p;
+      } else {
+        const t = (c[0] ^ c[i]) & p;
+        c[0] ^= t;
+        c[i] ^= t;
+      }
+    }
+  }
+  c[1] ^= c[0];
+  c[2] ^= c[1];
+  let t = 0;
+  for (let q = 512; q > 1; q >>>= 1) {
+    if (c[2] & q) t ^= q - 1;
+  }
+  c[0] ^= t; c[1] ^= t; c[2] ^= t;
+  let idx = 0;
+  for (let b = 9; b >= 0; b--) {
+    idx = ((idx << 3) | (((c[0] >>> b) & 1) << 2) | (((c[1] >>> b) & 1) << 1) | ((c[2] >>> b) & 1)) >>> 0;
+  }
+  return idx >>> 0;
+}
 const hilbertMortonRef = (k: Slab): Slab => {
-  for (let i = 0; i < 4; i++) k[i] = hilbert3dWord(k[i], 3); // Skilling 3D Hilbert encode
-  for (let i = 4; i < 8; i++) k[i] = hilbert3dWord(k[i], 1); // 3D Morton encode
+  for (let i = 0; i < 4; i++) {
+    const w = k[i] >>> 0;
+    const tag = w & 0xc0000000;
+    k[i] = (tag | independentSkilling3dEncode(w & 0x3ff, (w >>> 10) & 0x3ff, (w >>> 20) & 0x3ff)) >>> 0;
+  }
+  for (let i = 4; i < 8; i++) {
+    const w = k[i] >>> 0;
+    const tag = w & 0xc0000000;
+    k[i] = (tag | independentMorton3dEncode(w & 0x3ff, (w >>> 10) & 0x3ff, (w >>> 20) & 0x3ff)) >>> 0;
+  }
   return k;
 };
 const SPEC_HILBERT3D: OperatorSpecification = {
@@ -488,16 +532,20 @@ describe('Wave 3 Win #2: end-to-end OOD synthesis -> T4 W^X JIT -> strict DSO ->
     const ccTotalMs = performance.now() - t0;
     assert.equal(dso.equivalent, true);
 
+    const t4Wall0 = performance.now();
     const t4 = screenOperatorT4Jit(sp.synthesis.stages, vecs);
+    const t4WallMs = performance.now() - t4Wall0;
     assert.equal(t4.available, true);
     assert.equal(t4.equivalent, true);
     assert.equal(t4.digest, dso.digest);
 
     const t4InProcessMs = (t4.compileUs + t4.evalUs) / 1000;
-    const speedup = ccTotalMs / Math.max(t4InProcessMs, 1e-6);
-    assert.ok(speedup > 100, `expected T4 W^X JIT > 100x faster than cc -O3 DSO, got ${speedup.toFixed(1)}x`);
+    const inProcessSpeedup = ccTotalMs / Math.max(t4InProcessMs, 1e-6);
+    const wallSpeedup = ccTotalMs / Math.max(t4WallMs, 1e-6);
+    assert.ok(inProcessSpeedup > 100, `expected T4 W^X JIT in-process > 100x faster than cc -O3 DSO, got ${inProcessSpeedup.toFixed(1)}x`);
+    assert.ok(wallSpeedup > 1.5, `expected T4 W^X JIT wall > 1.5x faster than cc -O3 DSO, got ${wallSpeedup.toFixed(1)}x`);
     console.log(
-      `[w3-genesis-jit] paired_compound_ood: T4_JIT=${(t4.compileUs + t4.evalUs).toFixed(2)}us (compile=${t4.compileUs.toFixed(2)}us, eval=${t4.evalUs.toFixed(2)}us) vs cc_DSO=${ccTotalMs.toFixed(2)}ms -> ${speedup.toFixed(1)}x speedup`,
+      `[w3-genesis-jit] paired_compound_ood: T4_inproc=${(t4.compileUs + t4.evalUs).toFixed(2)}us (compile=${t4.compileUs.toFixed(2)}us, eval=${t4.evalUs.toFixed(2)}us, ${inProcessSpeedup.toFixed(1)}x) | T4_wall=${t4WallMs.toFixed(2)}ms (${wallSpeedup.toFixed(1)}x) vs cc_DSO=${ccTotalMs.toFixed(2)}ms`,
     );
   });
 });
