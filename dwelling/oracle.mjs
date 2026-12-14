@@ -25,64 +25,82 @@ function sha256Buf(data) {
   return createHash('sha256').update(data).digest();
 }
 
-// ── SipHash-2-4-128 (BigInt exact match to C11 siphash24_128) ────────────────
-
-const MASK64 = 0xffffffffffffffffn;
-
-function rotl64(x, b) {
-  const s = BigInt(b);
-  return (((x << s) & MASK64) | (x >> (64n - s))) & MASK64;
-}
-
-function sipRound(s) {
-  s[0] = (s[0] + s[1]) & MASK64;
-  s[1] = rotl64(s[1], 13) ^ s[0];
-  s[0] = rotl64(s[0], 32);
-  s[2] = (s[2] + s[3]) & MASK64;
-  s[3] = rotl64(s[3], 16) ^ s[2];
-  s[0] = (s[0] + s[3]) & MASK64;
-  s[3] = rotl64(s[3], 21) ^ s[0];
-  s[2] = (s[2] + s[1]) & MASK64;
-  s[1] = rotl64(s[1], 17) ^ s[2];
-  s[2] = rotl64(s[2], 32);
-}
+// ── SipHash-2-4-128 (Split-u32 exact match to C11 siphash24_128 & highwayman.ts) ─
 
 export function siphash24_128(msgBuf, keyBuf = DEFAULT_HOP_KEY) {
-  const k0 = keyBuf.readBigUInt64LE(0);
-  const k1 = keyBuf.readBigUInt64LE(8);
-  const s = [
-    0x736f6d6570736575n ^ k0,
-    0x646f72616e646f6dn ^ k1 ^ 0xeen,
-    0x6c7967656e657261n ^ k0,
-    0x7465646279746573n ^ k1,
-  ];
-  const len = msgBuf.length;
-  const fullBlocks = len - (len % 8);
-  for (let off = 0; off < fullBlocks; off += 8) {
-    const m = msgBuf.readBigUInt64LE(off);
-    s[3] ^= m;
-    sipRound(s);
-    sipRound(s);
-    s[0] ^= m;
+  if (keyBuf.length !== 16) throw new RangeError('a Highwayman key is 16 bytes');
+  const k0l = keyBuf.readUInt32LE(0);
+  const k0h = keyBuf.readUInt32LE(4);
+  const k1l = keyBuf.readUInt32LE(8);
+  const k1h = keyBuf.readUInt32LE(12);
+
+  let v0l = (0x70736575 ^ k0l) >>> 0, v0h = (0x736f6d65 ^ k0h) >>> 0;
+  let v1l = (0x6e646f6d ^ k1l ^ 0xee) >>> 0, v1h = (0x646f7261 ^ k1h) >>> 0;
+  let v2l = (0x6e657261 ^ k0l) >>> 0, v2h = (0x6c796765 ^ k0h) >>> 0;
+  let v3l = (0x79746573 ^ k1l) >>> 0, v3h = (0x74656462 ^ k1h) >>> 0;
+  let t = 0, u = 0;
+
+  const n = msgBuf.length;
+  const whole = n & ~7;
+  const aligned = (msgBuf.byteOffset & 3) === 0;
+  const w32 = aligned ? new Uint32Array(msgBuf.buffer, msgBuf.byteOffset, whole >>> 2) : null;
+
+  let ll = 0, lh = ((n & 0xff) << 24) >>> 0;
+  for (let i = whole; i < n; i++) {
+    const k = i - whole;
+    if (k < 4) ll = (ll | (msgBuf[i] << (8 * k))) >>> 0;
+    else lh = (lh | (msgBuf[i] << (8 * (k - 4)))) >>> 0;
   }
-  let b = BigInt(len & 0xff) << 56n;
-  const rem = len % 8;
-  for (let i = 0; i < rem; i++) {
-    b |= BigInt(msgBuf[fullBlocks + i]) << BigInt(i * 8);
+
+  const blocks = (whole >>> 3) + 1;
+  for (let j = 0; j < blocks; j++) {
+    let ml, mh;
+    if (j === blocks - 1) {
+      ml = ll;
+      mh = lh;
+    } else if (w32 !== null) {
+      ml = w32[2 * j];
+      mh = w32[2 * j + 1];
+    } else {
+      const o = j * 8;
+      ml = (msgBuf[o] | (msgBuf[o + 1] << 8) | (msgBuf[o + 2] << 16) | (msgBuf[o + 3] << 24)) >>> 0;
+      mh = (msgBuf[o + 4] | (msgBuf[o + 5] << 8) | (msgBuf[o + 6] << 16) | (msgBuf[o + 7] << 24)) >>> 0;
+    }
+    v3l = (v3l ^ ml) >>> 0; v3h = (v3h ^ mh) >>> 0;
+    for (let r = 0; r < 2; r++) {
+      t = (v0l + v1l) >>> 0; v0h = (v0h + v1h + (t < v0l ? 1 : 0)) >>> 0; v0l = t;
+      t = ((v1l << 13) | (v1h >>> 19)) >>> 0; u = ((v1h << 13) | (v1l >>> 19)) >>> 0; v1l = (t ^ v0l) >>> 0; v1h = (u ^ v0h) >>> 0;
+      t = v0l; v0l = v0h; v0h = t;
+      t = (v2l + v3l) >>> 0; v2h = (v2h + v3h + (t < v2l ? 1 : 0)) >>> 0; v2l = t;
+      t = ((v3l << 16) | (v3h >>> 16)) >>> 0; u = ((v3h << 16) | (v3l >>> 16)) >>> 0; v3l = (t ^ v2l) >>> 0; v3h = (u ^ v2h) >>> 0;
+      t = (v0l + v3l) >>> 0; v0h = (v0h + v3h + (t < v0l ? 1 : 0)) >>> 0; v0l = t;
+      t = ((v3l << 21) | (v3h >>> 11)) >>> 0; u = ((v3h << 21) | (v3l >>> 11)) >>> 0; v3l = (t ^ v0l) >>> 0; v3h = (u ^ v0h) >>> 0;
+      t = (v2l + v1l) >>> 0; v2h = (v2h + v1h + (t < v2l ? 1 : 0)) >>> 0; v2l = t;
+      t = ((v1l << 17) | (v1h >>> 15)) >>> 0; u = ((v1h << 17) | (v1l >>> 15)) >>> 0; v1l = (t ^ v2l) >>> 0; v1h = (u ^ v2h) >>> 0;
+      t = v2l; v2l = v2h; v2h = t;
+    }
+    v0l = (v0l ^ ml) >>> 0; v0h = (v0h ^ mh) >>> 0;
   }
-  s[3] ^= b;
-  sipRound(s);
-  sipRound(s);
-  s[0] ^= b;
-  s[2] ^= 0xeen;
-  for (let i = 0; i < 4; i++) sipRound(s);
-  const lo = (s[0] ^ s[1] ^ s[2] ^ s[3]) & MASK64;
-  s[1] ^= 0xddn;
-  for (let i = 0; i < 4; i++) sipRound(s);
-  const hi = (s[0] ^ s[1] ^ s[2] ^ s[3]) & MASK64;
-  const out = Buffer.alloc(16);
-  out.writeBigUInt64LE(lo, 0);
-  out.writeBigUInt64LE(hi, 8);
+
+  const out = Buffer.allocUnsafe(16);
+  v2l = (v2l ^ 0xee) >>> 0;
+  for (let half = 0; half < 2; half++) {
+    if (half === 1) v1l = (v1l ^ 0xdd) >>> 0;
+    for (let r = 0; r < 4; r++) {
+      t = (v0l + v1l) >>> 0; v0h = (v0h + v1h + (t < v0l ? 1 : 0)) >>> 0; v0l = t;
+      t = ((v1l << 13) | (v1h >>> 19)) >>> 0; u = ((v1h << 13) | (v1l >>> 19)) >>> 0; v1l = (t ^ v0l) >>> 0; v1h = (u ^ v0h) >>> 0;
+      t = v0l; v0l = v0h; v0h = t;
+      t = (v2l + v3l) >>> 0; v2h = (v2h + v3h + (t < v2l ? 1 : 0)) >>> 0; v2l = t;
+      t = ((v3l << 16) | (v3h >>> 16)) >>> 0; u = ((v3h << 16) | (v3l >>> 16)) >>> 0; v3l = (t ^ v2l) >>> 0; v3h = (u ^ v2h) >>> 0;
+      t = (v0l + v3l) >>> 0; v0h = (v0h + v3h + (t < v0l ? 1 : 0)) >>> 0; v0l = t;
+      t = ((v3l << 21) | (v3h >>> 11)) >>> 0; u = ((v3h << 21) | (v3l >>> 11)) >>> 0; v3l = (t ^ v0l) >>> 0; v3h = (u ^ v0h) >>> 0;
+      t = (v2l + v1l) >>> 0; v2h = (v2h + v1h + (t < v2l ? 1 : 0)) >>> 0; v2l = t;
+      t = ((v1l << 17) | (v1h >>> 15)) >>> 0; u = ((v1h << 17) | (v1l >>> 15)) >>> 0; v1l = (t ^ v2l) >>> 0; v1h = (u ^ v2h) >>> 0;
+      t = v2l; v2l = v2h; v2h = t;
+    }
+    out.writeUInt32LE((v0l ^ v1l ^ v2l ^ v3l) >>> 0, 8 * half);
+    out.writeUInt32LE((v0h ^ v1h ^ v2h ^ v3h) >>> 0, 8 * half + 4);
+  }
   return out;
 }
 
