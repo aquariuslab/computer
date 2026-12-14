@@ -204,6 +204,22 @@ SsReconBasis ss_recon_basis(const SsCellSurface q[4], float u, float v,
                             float dx_m, float dz_m);
 SsReconstruction ss_apply_policy(const SsPolicy64 *p, const SsReconBasis *b);
 
+typedef struct {
+    void *dataset;
+    void *slots;
+    unsigned max_wave;
+    int dataset_ready;
+    uint64_t cached_seed;
+    SsVault frontier;
+    int frontier_ready;
+} SsIprWorkspace;
+
+int ss_ipr_workspace_init(SsIprWorkspace *ws, unsigned max_wave);
+void ss_ipr_workspace_free(SsIprWorkspace *ws);
+int ss_ipr_search_ws(SsIprWorkspace *ws, SsPolicy64 *winner, SsIprStats *stats,
+                     unsigned wave, unsigned total_scouts, uint64_t seed);
+int ss_calibrate_wave_ws(SsIprWorkspace *ws, SsWaveRoofReport *report, uint64_t seed);
+
 int ss_ipr_search(SsPolicy64 *winner, SsIprStats *stats,
                   unsigned wave, unsigned total_scouts, uint64_t seed);
 int ss_calibrate_wave(SsWaveRoofReport *report, uint64_t seed);
@@ -235,7 +251,12 @@ uint64_t ss_hilbert48_encode(uint32_t qx, uint32_t qy, uint32_t qz);
 void ss_hilbert48_decode(uint64_t key48, uint32_t *qx, uint32_t *qy, uint32_t *qz);
 
 /* Sorts ascending 48-bit Hilbert keys from normalized [0..1]^3 float triples (x,y,z)
- * and writes ascending delta-LEB128 varints. Returns encoded byte length or 0 on error. */
+ * and writes ascending delta-LEB128 varints. Returns encoded byte length or 0 on error.
+ * The _ws overload accepts a caller-owned scratch slab of at least 2*count uint64_t words
+ * for zero-malloc radix sorting. */
+size_t ss_cloud_encode_hilbert_ws(const float *xyz_unit, size_t count,
+                                  uint8_t *out, size_t out_cap,
+                                  uint64_t *scratch_u64, size_t scratch_cap_u64);
 size_t ss_cloud_encode_hilbert(const float *xyz_unit, size_t count,
                                uint8_t *out, size_t out_cap);
 int ss_cloud_decode_hilbert(const uint8_t *in, size_t in_len, size_t expected_count,
@@ -259,7 +280,13 @@ double ss_cubic_kernel_weight(double u);
 /* Exact largest-remainder apportionment of real cell densities into integer counts
  * summing identically to target_mass (tolerance 0), followed by 99th-percentile scale
  * quantization with automatic max-scale fallback if saturated excess would breach the
- * mass bound |sum(v*scale) - target_mass| <= cells * scale / 2. */
+ * mass bound |sum(v*scale) - target_mass| <= cells * scale / 2.
+ * Uses L1d-resident 8-bit radix counting (<= 8 KiB stack); the _ws overload accepts a
+ * caller-owned uint16_t[cells] workspace for strictly zero-malloc execution. */
+int ss_field_apportion_quantize_ws(const double *density, size_t cells, uint64_t target_mass,
+                                   uint32_t *counts_out, uint8_t *field_u8_out,
+                                   uint16_t *cell_bin_ws, size_t cell_bin_cap,
+                                   SsQuantizeReport *report);
 int ss_field_apportion_quantize(const double *density, size_t cells, uint64_t target_mass,
                                 uint32_t *counts_out, uint8_t *field_u8_out,
                                 SsQuantizeReport *report);
@@ -393,6 +420,172 @@ int ss_seal_commit(SsSealVault *v, uint32_t from_epoch, uint32_t to_epoch,
 /* Applies the patch at from_epoch or exactly undoes it at to_epoch. Fails closed. */
 int ss_seal_patch_toggle(SsSealVault *v, const SsSealPatch *p);
 void ss_seal_patch_free(SsSealPatch *p);
+
+/* Restores a vault from a resting sealed image (header + particles). Audits every carrier MAC,
+ * the additive digest sum, and the header under the key before returning 1; fails closed (0). */
+int ss_seal_restore(SsSealVault *v, const SsCarrier16 header[4], const SsCarrier16 *particles,
+                    size_t nbytes, uint32_t domain, uint32_t epoch, const uint8_t key[16]);
+
+/* ── 12. Sovereign Overlay Vault (C11 Twin of sovereignOverlayVault.ts) ──── */
+
+#define SS_OVERLAY_DOMAIN           UINT32_C(0x534f564c) /* 'SOVL' */
+#define SS_OVERLAY_MAGIC            UINT32_C(0x4c564f53) /* 'SOVL' LE */
+#define SS_OVERLAY_VERSION          UINT32_C(1)
+#define SS_OVERLAY_HEADER_BYTES     32u
+#define SS_OVERLAY_MIN_CAPACITY     (SS_OVERLAY_HEADER_BYTES + 64u)
+#define SS_OVERLAY_DEFAULT_CAPACITY (1u << 18)
+
+enum {
+    SS_OVERLAY_LIVE    = 1u,
+    SS_OVERLAY_RETIRED = 2u
+};
+
+enum {
+    SS_OVERLAY_KIND_PERSONAL    = 0u,
+    SS_OVERLAY_KIND_PATHWAY     = 1u,
+    SS_OVERLAY_KIND_MODULE      = 2u,
+    SS_OVERLAY_KIND_OPERATOR    = 3u,
+    SS_OVERLAY_KIND_MORPHISM    = 4u,
+    SS_OVERLAY_KIND_TWINNING    = 5u,
+    SS_OVERLAY_KIND_CRITIC      = 6u,
+    SS_OVERLAY_KIND_CRITIC_WORD = 7u,
+    SS_OVERLAY_KIND_COUNT       = 8u
+};
+
+typedef struct {
+    uint32_t offset;
+    uint32_t length;
+    uint32_t val_len;
+    uint16_t id_len;
+    uint8_t  kind;
+    uint8_t  reserved;
+} SsOverlaySlot;
+
+typedef struct {
+    SsSealPatch patches[3]; /* at most: retire (1 B), append record, update 32 B header */
+    uint32_t patch_count;
+    uint32_t from_epoch;
+    uint32_t to_epoch;
+    uint32_t bytes_written;
+    uint32_t has_retired;
+    uint32_t has_added;
+    SsOverlaySlot retired_slot;
+    SsOverlaySlot added_slot;
+    uint8_t header_before[SS_OVERLAY_HEADER_BYTES];
+    uint8_t header_after[SS_OVERLAY_HEADER_BYTES];
+} SsOverlayTx;
+
+typedef struct {
+    SsSealVault vault;
+    uint8_t *plain;
+    size_t capacity;
+    uint32_t used;
+    uint32_t live;
+    uint32_t total;
+    SsOverlaySlot *slots;
+    size_t slot_count;
+    size_t slot_cap;
+} SsOverlayVault;
+
+/* Creates a new empty 'SOVL' overlay slab of `capacity` plain bytes sealed at epoch 1. */
+int ss_overlay_vault_create(SsOverlayVault *ov, const uint8_t key[16], size_t capacity);
+
+/* Fail-closed restore from a resting sealed image: audits the seal, validates the 'SOVL' header,
+ * record framing, UTF-8 text, uniqueness of live keys, counts, and zeroed free tail. */
+int ss_overlay_vault_restore(SsOverlayVault *ov, const SsCarrier16 header[4],
+                             const SsCarrier16 *particles, size_t capacity,
+                             uint32_t epoch, const uint8_t key[16]);
+
+void ss_overlay_vault_free(SsOverlayVault *ov);
+
+/* Looks up a live record by (kind, id). Returns 1 if found, 0 otherwise. */
+int ss_overlay_vault_get(const SsOverlayVault *ov, uint8_t kind,
+                         const char *id, size_t id_len,
+                         const uint8_t **val_out, size_t *val_len_out);
+
+/* Writes or replaces a record in O(record) via ss_seal_commit_range.
+ * Returns 1 on commit (populating tx_out if non-NULL), 2 on unchanged no-op, 0 on error/full. */
+int ss_overlay_vault_put(SsOverlayVault *ov, uint8_t kind,
+                         const char *id, size_t id_len,
+                         const void *val, size_t val_len, SsOverlayTx *tx_out);
+
+/* Retires a live record by flipping 1 byte.
+ * Returns 1 on commit (populating tx_out if non-NULL), 2 if absent (no-op), 0 on error. */
+int ss_overlay_vault_remove(SsOverlayVault *ov, uint8_t kind,
+                            const char *id, size_t id_len, SsOverlayTx *tx_out);
+
+/* Exact sparse involutory undo / redo of the most recent overlay transaction. */
+int ss_overlay_vault_undo(SsOverlayVault *ov, const SsOverlayTx *tx);
+int ss_overlay_vault_redo(SsOverlayVault *ov, const SsOverlayTx *tx);
+void ss_overlay_tx_free(SsOverlayTx *tx);
+
+/* Compacts live records into a fresh vault at epoch + 1 (doubling capacity until 75% headroom). */
+int ss_overlay_vault_compact(const SsOverlayVault *ov, const uint8_t key[16],
+                             size_t need_bytes, SsOverlayVault *out);
+
+/* ── 13. IMP-5 Coalescing Interval Free-List & Fixed-Slab N5 XOR Frame ────── */
+
+typedef struct {
+    uint32_t start;
+    uint32_t len;
+} SsFreeInterval;
+
+typedef struct {
+    SsFreeInterval *intervals;
+    size_t          count;
+    size_t          cap;
+    uint32_t        total_slots;
+    uint32_t        allocated_slots;
+    int             fixed_backing;
+} SsFreeList;
+
+typedef struct {
+    uint32_t    *indices;
+    SsCarrier16 *xor_deltas;
+    size_t       count;
+    size_t       cap;
+    uint64_t     parent_epoch;
+    int          fixed_backing;
+} SsXorFrame;
+
+int    ss_freelist_init(SsFreeList *fl, uint32_t total_slots);
+int    ss_freelist_init_fixed(SsFreeList *fl, SsFreeInterval *buf, size_t cap, uint32_t total_slots);
+void   ss_freelist_destroy(SsFreeList *fl);
+int    ss_freelist_alloc(SsFreeList *fl, uint32_t count, uint32_t *start_out);
+int    ss_freelist_free(SsFreeList *fl, uint32_t start, uint32_t count);
+size_t ss_freelist_fragments(const SsFreeList *fl);
+
+int  ss_xor_frame_init(SsXorFrame *f, uint64_t parent_epoch);
+int  ss_xor_frame_init_fixed(SsXorFrame *f, uint32_t *idx_buf, SsCarrier16 *delta_buf,
+                             size_t cap, uint64_t parent_epoch);
+void ss_xor_frame_destroy(SsXorFrame *f);
+int  ss_xor_frame_apply(SsXorFrame *f, SsCarrier16 *slab, uint32_t idx, SsCarrier16 val);
+void ss_xor_frame_unfold(SsXorFrame *f, SsCarrier16 *slab);
+
+/* ── 14. N4 Full-H32 Dual-Slab (1.00x Scout / 2.00x Master) & N3a 0 B Trits ─ */
+
+enum {
+    SS_N3A_TRIT_BASE     = 0u, /* Immutable / base knowledge carrier */
+    SS_N3A_TRIT_PROPOSED = 1u, /* Peer-proposed speculative carrier */
+    SS_N3A_TRIT_VERIFIED = 2u  /* Quorum-verified & committed carrier */
+};
+
+/* Orthonormal 32-point Walsh-Hadamard transform (in place). */
+void ss_fwht32(float v[32]);
+
+/* Seals a 32-float weight/state block into dual Pass-H slabs:
+ *   outer4[4]: 1.00x frozen scout slab carrying N3a trust_trit (0 B extra metadata)
+ *   inner4[4]: 2.00x spectral residual master slab carrying (trust_trit + 1) % 3 */
+void ss_n4_seal_block32(const float x[32], SsCarrier16 outer4[4], SsCarrier16 inner4[4],
+                        uint32_t blk_id, uint32_t trust_trit, uint32_t key,
+                        float qmax_o, float qmax_i, float exp_step);
+
+/* Fail-closed authenticated decode of a 32-float N4 Full-H32 block.
+ * use_inner == 0 decodes 1.00x outer scout slab only; use_inner != 0 adds 2.00x inner residual
+ * and enforces N3a trit coupling. Returns 1 on authentic decode, 0 on rejection. */
+int ss_n4_decode_block32(const SsCarrier16 outer4[4], const SsCarrier16 inner4[4],
+                         uint32_t blk_id, uint32_t key, int use_inner, float exp_step,
+                         float out32[32], uint32_t *trust_trit_out);
 
 #ifdef __cplusplus
 }
