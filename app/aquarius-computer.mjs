@@ -782,12 +782,21 @@ function createHwm1BinaryBridge(sovereign) {
     framesRejected: 0,
     deltasApplied: 0,
     jsonSerializationCalls: 0,
+    coreBackend: 'js-fallback',
   };
 
   const init = () => {
     if (!statePromise) {
       statePromise = (async () => {
-        const hw = await import(new URL('../engine/dist/highwayman.js', import.meta.url));
+        const [hw, coreWasmMod] = await Promise.all([
+          import(new URL('../engine/dist/highwayman.js', import.meta.url)),
+          import(new URL('../engine/dist/softspaceCoreWasm.js', import.meta.url)).catch(() => null),
+        ]);
+        const core = coreWasmMod
+          ? await coreWasmMod.loadSoftspaceCoreWasm().catch(() => null)
+          : null;
+        const useWasm = Boolean(core && core.backend === 'wasm');
+        metrics.coreBackend = useWasm ? 'wasm' : 'js-fallback';
         const store = sovereign ? await sovereign() : null;
         const vaultKey = store && typeof store.vaultKey === 'function' ? store.vaultKey() : null;
         const seedKey = vaultKey && vaultKey.length === 16 ? vaultKey : new Uint8Array(randomBytes(16));
@@ -810,25 +819,21 @@ function createHwm1BinaryBridge(sovereign) {
           cavitySlab.set(blk.subarray(0, Math.min(32, cavitySlab.length - off)), off);
         }
 
-        const cavityRoot = sha256Bytes32(cavitySlab);
-        const waveEnv = hw.initHwm1Sl2(
-          {
-            signedEpoch: 0,
-            sl2Q: 1234,
-            sl2P: 5678,
-            sl2A: 2,
-            sl2B: 1,
-            sl2C: 3,
-            sl2D: 2,
-            policyU64: 0x00534f4654535031n,
-            waveId: 1n,
-            stateRoot: cavityRoot,
-          },
-          sipKey,
-          k0,
-          k1,
-        );
-        return { hw, sipKey, k0, k1, cavitySlab, waveEnv };
+        const cavityRoot = useWasm ? core.sha256(cavitySlab) : sha256Bytes32(cavitySlab);
+        const envOpts = {
+          signedEpoch: 0,
+          sl2Q: 1234,
+          sl2P: 5678,
+          sl2A: 2,
+          sl2B: 1,
+          sl2C: 3,
+          sl2D: 2,
+          policyU64: 0x00534f4654535031n,
+          waveId: 1n,
+          stateRoot: cavityRoot,
+        };
+        const waveEnv = (useWasm ? core.hwm1Sl2Init(envOpts, sipKey, k0, k1) : null) || hw.initHwm1Sl2(envOpts, sipKey, k0, k1);
+        return { hw, core: useWasm ? core : null, sipKey, k0, k1, cavitySlab, waveEnv };
       })();
     }
     return statePromise;
@@ -869,7 +874,7 @@ function createHwm1BinaryBridge(sovereign) {
         return reject('content_type_required');
       }
       const s = await init();
-      const { hw, sipKey, k0, k1, cavitySlab } = s;
+      const { hw, core, sipKey, k0, k1, cavitySlab } = s;
       if (!(raw instanceof Uint8Array) || raw.length < hw.HWM1_SL2_BYTES + 16) {
         return reject('frame_too_short');
       }
@@ -880,28 +885,34 @@ function createHwm1BinaryBridge(sovereign) {
       if (magic === hw.MAGIC_TUNNEL_N2) {
         const hdrFlags = dv.getUint32(4, true);
         if ((hdrFlags & ~1) !== 0) return reject('invalid_tn2_flags');
-        const applied = hw.applyTunnelN2(raw, cavitySlab, sipKey, k0, k1);
-        if (!applied.ok) return reject('hwm1_tn2_altered');
+        let deltaCount = 0;
+        if (core && raw.length <= core.auxCap) {
+          const applied = core.tunnelN2Apply(raw, cavitySlab, sipKey, k0, k1);
+          if (!applied.ok) return reject('hwm1_tn2_altered');
+          deltaCount = dv.getUint32(20, true);
+        } else {
+          const applied = hw.applyTunnelN2(raw, cavitySlab, sipKey, k0, k1);
+          if (!applied.ok) return reject('hwm1_tn2_altered');
+          deltaCount = applied.deltaCount;
+        }
         const shardId = dv.getUint32(24, true);
         const reqEnv = raw.subarray(raw.length - hw.HWM1_SL2_BYTES);
         const forward = (hdrFlags & 1) === 0;
-        const cavityRoot = sha256Bytes32(cavitySlab);
-        s.waveEnv = hw.stepHwm1Sl2(reqEnv, forward, sipKey, k0, k1, cavityRoot);
+        const cavityRoot = core ? core.sha256(cavitySlab) : sha256Bytes32(cavitySlab);
+        s.waveEnv = (core ? core.hwm1Sl2Step(reqEnv, forward, sipKey, k0, k1, cavityRoot) : null)
+          || hw.stepHwm1Sl2(reqEnv, forward, sipKey, k0, k1, cavityRoot);
         const nextFields = hw.readHwm1Sl2(s.waveEnv);
         metrics.cavityEpoch += 1n;
         metrics.framesAccepted += 1;
-        metrics.deltasApplied += applied.deltaCount;
-        const daat = hw.sealDaat20(
-          {
-            tag: 2,
-            arity: 1,
-            refId: shardId >>> 0,
-            epoch: (nextFields ? nextFields.signedEpoch : 0) >>> 0,
-            relCode: applied.deltaCount >>> 0,
-          },
-          k0,
-          k1,
-        );
+        metrics.deltasApplied += deltaCount;
+        const daatFields = {
+          tag: 2,
+          arity: 1,
+          refId: shardId >>> 0,
+          epoch: (nextFields ? nextFields.signedEpoch : 0) >>> 0,
+          relCode: deltaCount >>> 0,
+        };
+        const daat = core ? core.daat20Seal(daatFields, k0, k1) : hw.sealDaat20(daatFields, k0, k1);
         const resp = new Uint8Array(hw.HWM1_SL2_BYTES + hw.DAAT20_BYTES);
         resp.set(s.waveEnv, 0);
         resp.set(daat, hw.HWM1_SL2_BYTES);
@@ -916,10 +927,11 @@ function createHwm1BinaryBridge(sovereign) {
       if (magic === hw.MAGIC_HWM1) {
         const envSlice = raw.subarray(0, hw.HWM1_SL2_BYTES);
         const opPayload = raw.subarray(hw.HWM1_SL2_BYTES);
-        if (!hw.verifyHwm1Sl2(envSlice, sipKey, k0, k1)) return reject('hwm1_sl2_altered');
+        const envOk = core ? core.hwm1Sl2Verify(envSlice, sipKey, k0, k1) : hw.verifyHwm1Sl2(envSlice, sipKey, k0, k1);
+        if (!envOk) return reject('hwm1_sl2_altered');
         const reqFields = hw.readHwm1Sl2(envSlice);
         if (!reqFields) return reject('hwm1_sl2_unreadable');
-        const payloadDigest = sha256Bytes32(opPayload);
+        const payloadDigest = core && opPayload.length <= core.ioCap ? core.sha256(opPayload) : sha256Bytes32(opPayload);
         if (!timingSafeEqual(payloadDigest, reqFields.stateRoot)) return reject('hwm1_payload_altered');
 
         const ov = new DataView(opPayload.buffer, opPayload.byteOffset, opPayload.byteLength);
@@ -953,22 +965,20 @@ function createHwm1BinaryBridge(sovereign) {
           return reject('unknown_op_code');
         }
 
-        const cavityRoot = sha256Bytes32(cavitySlab);
-        s.waveEnv = hw.stepHwm1Sl2(envSlice, forward, sipKey, k0, k1, cavityRoot);
+        const cavityRoot = core ? core.sha256(cavitySlab) : sha256Bytes32(cavitySlab);
+        s.waveEnv = (core ? core.hwm1Sl2Step(envSlice, forward, sipKey, k0, k1, cavityRoot) : null)
+          || hw.stepHwm1Sl2(envSlice, forward, sipKey, k0, k1, cavityRoot);
         const nextFields = hw.readHwm1Sl2(s.waveEnv);
         metrics.cavityEpoch += 1n;
         metrics.framesAccepted += 1;
-        const daat = hw.sealDaat20(
-          {
-            tag: opCode & 0xff,
-            arity: 1,
-            refId,
-            epoch: (nextFields ? nextFields.signedEpoch : 0) >>> 0,
-            relCode,
-          },
-          k0,
-          k1,
-        );
+        const daatFields = {
+          tag: opCode & 0xff,
+          arity: 1,
+          refId,
+          epoch: (nextFields ? nextFields.signedEpoch : 0) >>> 0,
+          relCode,
+        };
+        const daat = core ? core.daat20Seal(daatFields, k0, k1) : hw.sealDaat20(daatFields, k0, k1);
         const resp = new Uint8Array(hw.HWM1_SL2_BYTES + hw.DAAT20_BYTES);
         resp.set(s.waveEnv, 0);
         resp.set(daat, hw.HWM1_SL2_BYTES);
@@ -990,6 +1000,7 @@ function createHwm1BinaryBridge(sovereign) {
         framesRejected: metrics.framesRejected,
         deltasApplied: metrics.deltasApplied,
         jsonSerializationCalls: metrics.jsonSerializationCalls,
+        coreBackend: metrics.coreBackend,
       };
     },
   };
@@ -1535,6 +1546,14 @@ async function selfTest(base, webDir, engine) {
     expect(badRes.status === 400, `altered frame expected 400, got ${badRes.status}`);
     return `108 B signed reply (88 B HWM1-SL2 + 20 B Da'at-20) · altered -> 400 fail-closed · 0 JSON`;
   });
+  await check('softspace_core.wasm live acceleration (overlay vault + HWM1 bridge)', async () => {
+    const st = JSON.parse((await get('/api/local-softspace/bridge-status')).text);
+    expect(st.ok === true, 'bridge-status not ok');
+    expect(st.persistence && st.persistence.accelBackend === 'wasm', `expected overlay accelBackend=wasm, got ${st.persistence?.accelBackend}`);
+    expect(st.persistence.wasmImportCount === 0, `expected 0 wasm imports, got ${st.persistence.wasmImportCount}`);
+    expect(st.hwm1 && st.hwm1.coreBackend === 'wasm', `expected hwm1 coreBackend=wasm, got ${st.hwm1?.coreBackend}`);
+    return `overlay=${st.persistence.accelBackend} (0 imports) · hwm1=${st.hwm1.coreBackend} · fullJsonRewrites=${st.persistence.fullJsonRewrites}`;
+  });
 
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  ·  ${r.detail}` : ''}`);
   const failed = results.filter((r) => !r.ok).length;
@@ -1571,13 +1590,23 @@ async function main() {
       storePromise = (async () => {
         try {
           const dist = (name) => import(new URL(`../engine/dist/${name}.js`, import.meta.url));
-          const [morphology, pathways, vaultFile] = await Promise.all([dist('crystalMorphology'), dist('monadPathways'), dist('sovereignVaultFile')]);
+          const [morphology, pathways, vaultFile, overlayVault] = await Promise.all([
+            dist('crystalMorphology'),
+            dist('monadPathways'),
+            dist('sovereignVaultFile'),
+            dist('sovereignOverlayVault'),
+          ]);
+          const overlayCore = typeof overlayVault.initOverlayCoreWasm === 'function'
+            ? await overlayVault.initOverlayCoreWasm().catch(() => null)
+            : null;
           return createSovereignStore({
             dataDir: sovereignDataDir,
             webDir,
             upstream: opts.selfTest ? 'off' : opts.upstream,
             engine: { morphology, pathways, vaultFile },
             legacyIdentityPath,
+            overlayCore,
+            nativeLibDir: join(REPO_DIR, 'lib'),
           });
         } catch (err) {
           console.error(`${APP_NAME}: sovereign store unavailable: ${err instanceof Error ? err.message : String(err)}`);
