@@ -98,6 +98,21 @@ function store7(buf: Uint8Array, off: number, len: number, val: bigint): void {
   for (let i = 0; i < len; i++) buf[off + i] = Number((val >> BigInt(i * 8)) & 0xffn);
 }
 
+/**
+ * A sealed vault as it rests in storage: the geometry, the four header carriers and the carrier slab.
+ * Nothing in it is secret and nothing in it is trusted: SoftspaceSealVault.restore audits every carrier
+ * and the header under the key before the vault is used.
+ */
+export interface SealedVaultImage {
+  nbytes: number;
+  domain: number;
+  epoch: number;
+  /** 16 words */
+  header: Uint32Array;
+  /** 4 words per carrier, ceil(nbytes / 7) carriers */
+  particles: Uint32Array;
+}
+
 export class SoftspaceSealVault {
   readonly nbytes: number;
   readonly count: number;
@@ -112,9 +127,11 @@ export class SoftspaceSealVault {
   private readonly k: [bigint, bigint, bigint, bigint];
   private readonly carrierKey: number;
 
-  constructor(data: Uint8Array, domain: number, epoch: number, key: Uint8Array) {
+  constructor(data: Uint8Array | SealedVaultImage, domain: number, epoch: number, key: Uint8Array) {
     if (key.length !== 16) throw new RangeError('incremental seal key is 16 bytes');
-    if (data.length === 0 || data.length > 0xffffffff) throw new RangeError('incremental seal payload size');
+    const image = data instanceof Uint8Array ? null : data;
+    const payloadBytes = image ? image.nbytes : (data as Uint8Array).length;
+    if (!Number.isInteger(payloadBytes) || payloadBytes <= 0 || payloadBytes > 0xffffffff) throw new RangeError('incremental seal payload size');
     const k0 = load7(key, 0, 7) | (BigInt(key[7]) << 56n);
     const k1 = load7(key, 8, 7) | (BigInt(key[15]) << 56n);
     this.domain = domain >>> 0;
@@ -128,13 +145,30 @@ export class SoftspaceSealVault {
       prf(k0, k1, 0x4c414e4533n, dom, 0n),
     ];
     this.carrierKey = Number(prf(k0, k1, 0x43415252n, dom, 0n) & 0xffffffffn);
-    this.nbytes = data.length;
+    this.nbytes = payloadBytes;
     this.count = Math.ceil(this.nbytes / 7);
+    if (image) {
+      // A sealed image from storage: the slab and the header are taken as they are and the digest sum
+      // is derived from the carriers. Nothing here vouches for them; restore() runs the full audit.
+      if (image.particles.length !== this.count * 4 || image.header.length !== 16) throw new RangeError('incremental seal image geometry');
+      this.particles = image.particles.slice();
+      let slo = 0n;
+      let shi = 0n;
+      for (let i = 0; i < this.count; i++) {
+        const t = this.term(i, this.get(i));
+        slo += t.lo;
+        shi += t.hi;
+      }
+      this.sum = { lo: slo & MASK64, hi: shi & MASK64 };
+      this.header = image.header.slice();
+      return;
+    }
+    const plain = data as Uint8Array;
     this.particles = new Uint32Array(this.count * 4);
     let lo = 0n;
     let hi = 0n;
     for (let i = 0; i < this.count; i++) {
-      const p = packParticle56(load7(data, 7 * i, this.groupLen(i)), 0, i, this.carrierKey);
+      const p = packParticle56(load7(plain, 7 * i, this.groupLen(i)), 0, i, this.carrierKey);
       this.put(i, p);
       const t = this.term(i, p);
       lo += t.lo;
@@ -144,6 +178,31 @@ export class SoftspaceSealVault {
     this.header = this.makeHeader(this.epoch, this.sum);
     this.traffic.logicalWritten = this.nbytes;
     this.traffic.carrierWritten = (this.count + 4) * 16;
+  }
+
+  /**
+   * A vault from its sealed image, or null: every carrier MAC, the digest sum and the header are audited
+   * under the key first (O(n)), so an image that was altered at rest, or sealed under another key,
+   * domain or epoch, never becomes a vault.
+   */
+  static restore(image: SealedVaultImage, key: Uint8Array): SoftspaceSealVault | null {
+    try {
+      const v = new SoftspaceSealVault(image, image.domain, image.epoch, key);
+      return v.verify(image.epoch) ? v : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The vault as it rests in storage (copies). */
+  sealedImage(): SealedVaultImage {
+    return { nbytes: this.nbytes, domain: this.domain, epoch: this.epoch, header: this.header.slice(), particles: this.particles.slice() };
+  }
+
+  /** The four words of carrier `i` (what a store writes for a carrier a patch touched). */
+  carrierWords(i: number): [number, number, number, number] {
+    const o = 4 * i;
+    return [this.particles[o], this.particles[o + 1], this.particles[o + 2], this.particles[o + 3]];
   }
 
   private groupLen(i: number): number {

@@ -2003,3 +2003,435 @@ export function coEvolveSofterspaceBillions(
     emergentPathway: grown.emergentPathway,
   };
 }
+
+// ── 9. Two-Vessel Crystal: immutable canonical base + sovereign personal overlay ─────────────
+//
+// The collective web vessel reads one upstream canonical crystal and keeps nothing personal. The
+// sovereign local computer holds the same canonical crystal as an immutable base, replaced only by
+// a newer upstream release, and keeps everything personal in an overlay beside it: the salt and
+// the monolayers, the person's own pathways and modules, operators synthesized on this machine,
+// and the person's revisions of canonical records. An identity is always composed, base first,
+// overlay over it; nothing personal is ever written into the base and no base ever shadows a newer
+// one.
+//
+//   compose(base, overlay)   every canonical record of the base, then the overlay
+//   extract(identity, base)  the overlay that composes back to this identity over this base
+//
+// A personal revision of a canonical record remembers the digest of the canonical record it was
+// made from. When a newer base carries a different record under that id, the canonical record
+// stands at its id and the revision is kept beside it under a personal id, so an upgrade neither
+// reverts a canonical record to an older version nor loses a revision.
+
+export const CANONICAL_CRYSTAL_SCHEMA = 'plato.canonical.crystal.v1';
+export const SOVEREIGN_OVERLAY_SCHEMA = 'plato.sovereign.overlay.v1';
+
+/** One upstream release of the canonical crystal, as published beside the sealed image. */
+export interface CanonicalCrystalRelease {
+  schema: typeof CANONICAL_CRYSTAL_SCHEMA;
+  /** Monotonic release number: a larger number is a newer canonical crystal. */
+  release: number;
+  /** SHA-256 of the sealed MCRY image, lowercase hex. */
+  sha256: string;
+  bytes: number;
+  /** What the image states about itself in its preamble. */
+  epoch: number;
+  payloadBytes: number;
+  imageDigest: string;
+}
+
+/** The fields a sealed MCRY image carries in its 20-byte preamble and macrostate header (no unpack). */
+export function describeCrystalImage(
+  bytes: Uint8Array
+): { epoch: number; payloadBytes: number; carriers: number; imageDigest: string } | null {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 68 + 16) return null;
+  if (bytes[0] !== 0x4d || bytes[1] !== 0x43 || bytes[2] !== 0x52 || bytes[3] !== 0x59) return null;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const payloadBytes = dv.getUint32(4, true);
+  const epoch = dv.getUint32(8, true);
+  const carriers = dv.getUint32(16, true);
+  if (payloadBytes === 0 || carriers !== Math.ceil(payloadBytes / 7) || bytes.length !== 68 + carriers * 16) return null;
+  return { epoch, payloadBytes, carriers, imageDigest: crystalImageDigest(bytes) };
+}
+
+export function isCanonicalCrystalRelease(v: unknown): v is CanonicalCrystalRelease {
+  if (typeof v !== 'object' || v === null) return false;
+  const r = v as Partial<CanonicalCrystalRelease>;
+  return (
+    r.schema === CANONICAL_CRYSTAL_SCHEMA &&
+    Number.isSafeInteger(r.release) && (r.release as number) >= 1 &&
+    typeof r.sha256 === 'string' && /^[0-9a-f]{64}$/.test(r.sha256) &&
+    Number.isSafeInteger(r.bytes) && (r.bytes as number) >= 68 + 16 &&
+    Number.isSafeInteger(r.epoch) && (r.epoch as number) >= 0 &&
+    Number.isSafeInteger(r.payloadBytes) && (r.payloadBytes as number) > 0 &&
+    typeof r.imageDigest === 'string' && /^[0-9a-f]{128}$/.test(r.imageDigest)
+  );
+}
+
+/** Whether a sealed image is the one a release describes (size, preamble fields and header digest). */
+export function crystalImageMatchesRelease(bytes: Uint8Array, release: CanonicalCrystalRelease): boolean {
+  const d = describeCrystalImage(bytes);
+  return (
+    d !== null && bytes.length === release.bytes && d.epoch === release.epoch &&
+    d.payloadBytes === release.payloadBytes && d.imageDigest === release.imageDigest
+  );
+}
+
+export type CanonicalBaseVerdict = 'adopt_candidate' | 'keep_current' | 'state_mismatch';
+
+/**
+ * Which canonical base a vessel stands on, given the one it holds and one it was offered.
+ * Only a strictly newer release replaces the held base. An older or equal release never does, so a
+ * stale copy (a cache, a bundled file, a mirror that lags) cannot shadow the base in use. Two
+ * different images under one release number are a state_mismatch and the held base stays.
+ */
+export function selectCanonicalBase(
+  current: CanonicalCrystalRelease | null,
+  candidate: CanonicalCrystalRelease
+): { verdict: CanonicalBaseVerdict; reason: string } {
+  if (!isCanonicalCrystalRelease(candidate)) return { verdict: 'keep_current', reason: 'the candidate is not a canonical release descriptor' };
+  if (current === null) return { verdict: 'adopt_candidate', reason: `no base held; release ${candidate.release} adopted` };
+  if (candidate.release > current.release) {
+    return { verdict: 'adopt_candidate', reason: `release ${candidate.release} is newer than the held release ${current.release}` };
+  }
+  if (candidate.release === current.release) {
+    return candidate.sha256 === current.sha256
+      ? { verdict: 'keep_current', reason: `release ${current.release} is already held` }
+      : { verdict: 'state_mismatch', reason: `release ${current.release} is held with another image; the candidate is refused` };
+  }
+  return { verdict: 'keep_current', reason: `release ${candidate.release} is older than the held release ${current.release}` };
+}
+
+export type OverlayRecordKind = 'pathway' | 'module' | 'operator' | 'morphism' | 'twinning' | 'critic' | 'criticWord';
+
+export const OVERLAY_RECORD_KINDS: readonly OverlayRecordKind[] = ['pathway', 'module', 'operator', 'morphism', 'twinning', 'critic', 'criticWord'];
+
+export interface OverlayRecord {
+  kind: OverlayRecordKind;
+  id: string;
+  /** Digest of the canonical record this one revises; null for a record of the person's own. */
+  revises: string | null;
+  value: unknown;
+}
+
+/** What belongs to the person and to no canonical release. */
+export interface SovereignPersonalState {
+  identityId: string;
+  createdAt: string;
+  updatedAt: string;
+  personalSaltHex: string;
+  phase0: number;
+  phaseCurrent: number;
+  monolayers: number;
+  habitSpectrum32: number[];
+  autopoieticGrowths: number;
+  lockedCoordinateId: string | null;
+  /** Counters beyond the base's own (the composed identity carries base + personal). */
+  epochs: number;
+  imprints: number;
+  selfTrainBranches: number;
+  virtualHorizon: string;
+  internetAbsorptions: number;
+  opticalEvolution?: OpticalEvolutionState;
+  expressiveEvolution?: ExpressiveEvolutionState;
+  triAxis?: TriAxisEvolutionMetrics;
+}
+
+export interface SovereignOverlay {
+  schema: typeof SOVEREIGN_OVERLAY_SCHEMA;
+  personal: SovereignPersonalState;
+  /** Grouped by kind (OVERLAY_RECORD_KINDS order); within a kind, in the order the identity holds them. */
+  records: OverlayRecord[];
+}
+
+/** JSON with object keys in sorted order: one text for one value, whatever order its keys were set in. */
+export function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map((v) => (v === undefined ? 'null' : stableStringify(v))).join(',')}]`;
+  const o = value as Record<string, unknown>;
+  const keys = Object.keys(o).filter((k) => o[k] !== undefined).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(o[k])}`).join(',')}}`;
+}
+
+/** 64-bit digest of a record's stable text (two independent 32-bit lanes), 16 hex digits. */
+export function overlayRecordDigest(stableText: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (let i = 0; i < stableText.length; i++) {
+    const c = stableText.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193) >>> 0;
+    b = Math.imul((b ^ c) + (b << 6) + (b >>> 2), 0x85ebca6b) >>> 0;
+  }
+  a = Math.imul(a ^ (a >>> 15), 0x2c1b3c6d) >>> 0;
+  b = Math.imul(b ^ (b >>> 13), 0xc2b2ae35) >>> 0;
+  return ((a ^ (a >>> 16)) >>> 0).toString(16).padStart(8, '0') + ((b ^ (b >>> 16)) >>> 0).toString(16).padStart(8, '0');
+}
+
+interface RecordAccess<T> {
+  kind: OverlayRecordKind;
+  cap: number;
+  idOf: (x: T) => unknown;
+  withId: (x: T, id: string) => T;
+}
+
+const PATHWAY_ACCESS: RecordAccess<MonadPathway> = { kind: 'pathway', cap: MAX_MONAD_PATHWAYS, idOf: (x) => x?.id, withId: (x, id) => ({ ...x, id }) };
+const MODULE_ACCESS: RecordAccess<SavedIrModule> = { kind: 'module', cap: MAX_SAVED_IR_MODULES, idOf: (x) => x?.moduleId, withId: (x, id) => ({ ...x, moduleId: id }) };
+const OPERATOR_ACCESS: RecordAccess<CrystallizedOperator> = { kind: 'operator', cap: MAX_CRYSTAL_OPERATORS, idOf: (x) => x?.id, withId: (x, id) => ({ ...x, id }) };
+const MORPHISM_ACCESS: RecordAccess<ZipperMorphism> = { kind: 'morphism', cap: MAX_CRYSTAL_MORPHISMS, idOf: (x) => x?.id, withId: (x, id) => ({ ...x, id }) };
+const TWINNING_ACCESS: RecordAccess<TwinningPlane> = { kind: 'twinning', cap: MAX_CRYSTAL_TWINNING, idOf: (x) => x?.id, withId: (x, id) => ({ ...x, id }) };
+const CRITIC_ACCESS: RecordAccess<SeparableN5Critic> = { kind: 'critic', cap: MAX_CRYSTAL_CRITICS, idOf: (x) => x?.id, withId: (x, id) => ({ ...x, id }) };
+
+const validId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 256;
+
+function diffRecords<T>(out: OverlayRecord[], access: RecordAccess<T>, mine: readonly T[] | undefined, canon: readonly T[] | undefined): void {
+  const canonical = new Map<string, string>();
+  for (const c of canon ?? []) {
+    const id = access.idOf(c);
+    if (validId(id) && !canonical.has(id)) canonical.set(id, stableStringify(c));
+  }
+  const seen = new Set<string>();
+  for (const x of mine ?? []) {
+    const id = access.idOf(x);
+    if (!validId(id) || seen.has(id)) continue;
+    seen.add(id);
+    const held = canonical.get(id);
+    if (held === undefined) out.push({ kind: access.kind, id, revises: null, value: x });
+    else if (stableStringify(x) !== held) out.push({ kind: access.kind, id, revises: overlayRecordDigest(held), value: x });
+  }
+}
+
+const bigOf = (s: unknown): bigint => {
+  try { return typeof s === 'string' && /^\d+$/.test(s) ? BigInt(s) : 0n; } catch { return 0n; }
+};
+const nonNegative = (n: number): number => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
+
+/** A new overlay with nothing in it but a personal salt (a first visit, or a vessel that keeps no overlay). */
+export function createSovereignOverlay(personalSaltHex?: string, nowIso: string = new Date().toISOString()): SovereignOverlay {
+  const salt = personalSaltHex || generateSovereignSaltHex();
+  const mix = splitmix64(hexToSalt64(salt) ^ 0x4352595354414c31n);
+  const phase0 = Number(mix % BigInt(CRYSTAL_MODULUS));
+  return {
+    schema: SOVEREIGN_OVERLAY_SCHEMA,
+    personal: {
+      identityId: `monad-${salt.slice(0, 12)}`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      personalSaltHex: salt,
+      phase0,
+      phaseCurrent: phase0,
+      monolayers: 0,
+      habitSpectrum32: computeConceptSpectrum(`sovereign:${salt}`),
+      autopoieticGrowths: 0,
+      lockedCoordinateId: null,
+      epochs: 0,
+      imprints: 0,
+      selfTrainBranches: 0,
+      virtualHorizon: '0',
+      internetAbsorptions: 0,
+    },
+    records: [],
+  };
+}
+
+/**
+ * The overlay that composes back to `identity` over `base`: the personal state, every record the
+ * base does not hold, and every record that differs from the base's record of the same id (with the
+ * digest of that base record). Deterministic: the same identity and base give the same overlay text.
+ */
+export function extractSovereignOverlay(identity: MonadIdentity, base: MonadIdentity): SovereignOverlay {
+  const id = ensurePersonalCrystalState(identity);
+  const cr = id.crystal as PersonalCrystalState;
+  const bcr = base.crystal;
+  const records: OverlayRecord[] = [];
+  diffRecords(records, PATHWAY_ACCESS, id.pathways, base.pathways);
+  diffRecords(records, MODULE_ACCESS, id.savedModules, base.savedModules);
+  diffRecords(records, OPERATOR_ACCESS, cr.operators, bcr?.operators);
+  diffRecords(records, MORPHISM_ACCESS, cr.zipperMorphisms, bcr?.zipperMorphisms);
+  diffRecords(records, TWINNING_ACCESS, cr.twinningPlanes, bcr?.twinningPlanes);
+  diffRecords(records, CRITIC_ACCESS, cr.critics, bcr?.critics);
+  const canonWords = bcr?.criticWords ?? {};
+  for (const key of Object.keys(cr.criticWords ?? {})) {
+    if (!validId(key)) continue;
+    const word = (cr.criticWords as Record<string, string>)[key];
+    if (!(key in canonWords)) records.push({ kind: 'criticWord', id: key, revises: null, value: word });
+    else if (canonWords[key] !== word) records.push({ kind: 'criticWord', id: key, revises: overlayRecordDigest(stableStringify(canonWords[key])), value: word });
+  }
+
+  const differs = (mine: unknown, canon: unknown): boolean => mine !== undefined && stableStringify(mine) !== stableStringify(canon ?? null);
+  const horizon = bigOf(id.virtualHorizonExplored) - bigOf(base.virtualHorizonExplored);
+  const personal: SovereignPersonalState = {
+    identityId: id.identityId,
+    createdAt: id.createdAt,
+    updatedAt: id.updatedAt,
+    personalSaltHex: cr.personalSaltHex,
+    phase0: cr.phase0,
+    phaseCurrent: cr.phaseCurrent,
+    monolayers: cr.monolayers,
+    habitSpectrum32: cr.habitSpectrum32.slice(),
+    autopoieticGrowths: cr.autopoieticGrowths,
+    lockedCoordinateId: cr.lockedCoordinateId,
+    epochs: nonNegative(id.epoch - base.epoch),
+    imprints: nonNegative(id.totalImprints - base.totalImprints),
+    selfTrainBranches: nonNegative(id.totalSelfTrainBranches - base.totalSelfTrainBranches),
+    virtualHorizon: (horizon > 0n ? horizon : 0n).toString(),
+    internetAbsorptions: nonNegative(id.internetAbsorptions - base.internetAbsorptions),
+    ...(differs(cr.opticalEvolution, bcr?.opticalEvolution) ? { opticalEvolution: cr.opticalEvolution } : {}),
+    ...(differs(cr.expressiveEvolution, bcr?.expressiveEvolution) ? { expressiveEvolution: cr.expressiveEvolution } : {}),
+    ...(differs(cr.triAxis, bcr?.triAxis) ? { triAxis: cr.triAxis } : {}),
+  };
+  return { schema: SOVEREIGN_OVERLAY_SCHEMA, personal, records };
+}
+
+export interface SovereignComposition {
+  identity: MonadIdentity;
+  /** Overlay records of the person's own, present in the identity under their own ids. */
+  personalRecords: number;
+  /** Revisions applied over the canonical record they were made from. */
+  appliedRevisions: number;
+  /** Revisions kept beside a canonical record that a newer base changed (personal id `<id>@<digest>`). */
+  displacedRevisions: number;
+  /** Overlay records identical to what the base now holds. */
+  absorbedByBase: number;
+  /** Overlay records that did not fit under a list's capacity; they stay in the overlay. */
+  withheld: number;
+}
+
+function composeRecords<T>(
+  access: RecordAccess<T>,
+  canon: readonly T[] | undefined,
+  overlay: readonly OverlayRecord[],
+  tally: SovereignComposition
+): T[] {
+  const list: T[] = [];
+  const at = new Map<string, number>();
+  for (const c of canon ?? []) {
+    const id = access.idOf(c);
+    if (!validId(id) || at.has(id)) continue;
+    at.set(id, list.length);
+    list.push(c);
+  }
+  const canonicalCount = list.length;
+  for (const r of overlay) {
+    if (r.kind !== access.kind || !validId(r.id)) continue;
+    const value = r.value as T;
+    const slot = at.get(r.id);
+    if (slot === undefined || slot >= canonicalCount) {
+      if (slot !== undefined) continue; // the same personal id twice: the first stands
+      if (list.length >= access.cap) { tally.withheld++; continue; }
+      at.set(r.id, list.length);
+      list.push(value);
+      tally.personalRecords++;
+      continue;
+    }
+    const canonicalText = stableStringify(list[slot]);
+    const valueText = stableStringify(value);
+    if (valueText === canonicalText) { tally.absorbedByBase++; continue; }
+    if (r.revises !== null && r.revises === overlayRecordDigest(canonicalText)) {
+      list[slot] = value;
+      tally.appliedRevisions++;
+      continue;
+    }
+    // The base holds another record under this id than the one the revision was made from (or the
+    // base gained the id after the person made theirs): the canonical record stands at its id.
+    const personalId = `${r.id}@${overlayRecordDigest(valueText).slice(0, 8)}`;
+    if (at.has(personalId)) continue;
+    if (list.length >= access.cap) { tally.withheld++; continue; }
+    at.set(personalId, list.length);
+    list.push(access.withId(value, personalId));
+    tally.displacedRevisions++;
+  }
+  return list;
+}
+
+/**
+ * The identity a vessel runs: every canonical record of `base`, then the overlay. With a null overlay
+ * a new one is made (a new personal salt, nothing else). The base is not modified and neither is the
+ * overlay; composing the same pair again gives the same identity and the same vault seal.
+ */
+export function composeSovereignIdentity(base: MonadIdentity, overlay: SovereignOverlay | null): SovereignComposition {
+  const ov = overlay ?? createSovereignOverlay();
+  const p = ov.personal;
+  const bcr = base.crystal;
+  const tally: SovereignComposition = {
+    identity: base, personalRecords: 0, appliedRevisions: 0, displacedRevisions: 0, absorbedByBase: 0, withheld: 0,
+  };
+  const pathways = composeRecords(PATHWAY_ACCESS, base.pathways, ov.records, tally);
+  const savedModules = composeRecords(MODULE_ACCESS, base.savedModules, ov.records, tally);
+  const operators = composeRecords(OPERATOR_ACCESS, bcr?.operators, ov.records, tally);
+  const zipperMorphisms = composeRecords(MORPHISM_ACCESS, bcr?.zipperMorphisms, ov.records, tally);
+  const twinningPlanes = composeRecords(TWINNING_ACCESS, bcr?.twinningPlanes, ov.records, tally);
+  const critics = composeRecords(CRITIC_ACCESS, bcr?.critics, ov.records, tally);
+
+  const criticWords: Record<string, string> = { ...(bcr?.criticWords ?? {}) };
+  for (const r of ov.records) {
+    if (r.kind !== 'criticWord' || !validId(r.id) || typeof r.value !== 'string') continue;
+    if (!(r.id in criticWords)) { criticWords[r.id] = r.value; tally.personalRecords++; }
+    else if (criticWords[r.id] === r.value) tally.absorbedByBase++;
+    else if (r.revises !== null && r.revises === overlayRecordDigest(stableStringify(criticWords[r.id]))) { criticWords[r.id] = r.value; tally.appliedRevisions++; }
+    else { criticWords[`${r.id}@${overlayRecordDigest(stableStringify(r.value)).slice(0, 8)}`] = r.value; tally.displacedRevisions++; }
+  }
+
+  const optical = p.opticalEvolution ?? bcr?.opticalEvolution;
+  const expressive = p.expressiveEvolution ?? bcr?.expressiveEvolution;
+  const triAxis = p.triAxis ?? bcr?.triAxis;
+  const crystal: PersonalCrystalState = {
+    personalSaltHex: p.personalSaltHex,
+    phase0: p.phase0,
+    phaseCurrent: p.phaseCurrent,
+    monolayers: p.monolayers,
+    habitSpectrum32: p.habitSpectrum32.slice(),
+    zipperMorphisms,
+    operators,
+    twinningPlanes,
+    critics,
+    autopoieticGrowths: p.autopoieticGrowths,
+    lockedCoordinateId: p.lockedCoordinateId,
+    ...(optical ? { opticalEvolution: optical } : {}),
+    ...(expressive ? { expressiveEvolution: expressive } : {}),
+    ...(triAxis ? { triAxis } : {}),
+    ...(bcr?.foundingImageDigest ? { foundingImageDigest: bcr.foundingImageDigest } : {}),
+    ...(Object.keys(criticWords).length > 0 ? { criticWords } : {}),
+  };
+  const totalImprints = base.totalImprints + nonNegative(p.imprints);
+  const composed: Omit<MonadIdentity, 'vaultSealHex'> = {
+    schema: 'plato.monad.identity.v1',
+    identityId: p.identityId,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+    epoch: base.epoch + nonNegative(p.epochs),
+    stageProgress: computeStageProgress(pathways, totalImprints),
+    totalImprints,
+    totalSelfTrainBranches: base.totalSelfTrainBranches + nonNegative(p.selfTrainBranches),
+    virtualHorizonExplored: (bigOf(base.virtualHorizonExplored) + bigOf(p.virtualHorizon)).toString(),
+    internetAbsorptions: base.internetAbsorptions + nonNegative(p.internetAbsorptions),
+    pathways,
+    ...(savedModules.length > 0 ? { savedModules } : {}),
+    crystal,
+  };
+  tally.identity = { ...composed, vaultSealHex: computeIdentityVaultSeal(composed) };
+  return tally;
+}
+
+/** Whether a parsed value has the shape of a sovereign overlay (what a vessel accepts from storage or a request). */
+export function isSovereignOverlay(v: unknown): v is SovereignOverlay {
+  if (typeof v !== 'object' || v === null) return false;
+  const o = v as Partial<SovereignOverlay>;
+  const p = o.personal as Partial<SovereignPersonalState> | undefined;
+  if (o.schema !== SOVEREIGN_OVERLAY_SCHEMA || typeof p !== 'object' || p === null || !Array.isArray(o.records)) return false;
+  if (typeof p.personalSaltHex !== 'string' || !/^[0-9a-f]{8,64}$/i.test(p.personalSaltHex)) return false;
+  if (typeof p.identityId !== 'string' || p.identityId.length === 0 || p.identityId.length > 128) return false;
+  if (typeof p.createdAt !== 'string' || typeof p.updatedAt !== 'string') return false;
+  if (!Array.isArray(p.habitSpectrum32) || p.habitSpectrum32.length !== 32 || !p.habitSpectrum32.every((x) => typeof x === 'number' && Number.isFinite(x))) return false;
+  for (const k of ['phase0', 'phaseCurrent', 'monolayers', 'autopoieticGrowths', 'epochs', 'imprints', 'selfTrainBranches', 'internetAbsorptions'] as const) {
+    const n = p[k];
+    if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return false;
+  }
+  if (typeof p.virtualHorizon !== 'string' || !/^\d+$/.test(p.virtualHorizon)) return false;
+  if (p.lockedCoordinateId !== null && typeof p.lockedCoordinateId !== 'string') return false;
+  return o.records.every(
+    (r) =>
+      typeof r === 'object' && r !== null && OVERLAY_RECORD_KINDS.includes((r as OverlayRecord).kind) &&
+      validId((r as OverlayRecord).id) &&
+      ((r as OverlayRecord).revises === null || /^[0-9a-f]{16}$/.test(String((r as OverlayRecord).revises))) &&
+      (r as OverlayRecord).value !== undefined && (r as OverlayRecord).value !== null
+  );
+}

@@ -13,15 +13,18 @@
 //   node app/aquarius-computer.mjs --self-test  start, verify every surface, and exit
 //
 // Options: --port <n> (default 47312, falls back to a free port), --host <addr> (default
-// 127.0.0.1), --web <dir>, --engine <dir>, --browser <path>.
+// 127.0.0.1), --web <dir>, --engine <dir>, --browser <path>, --data <dir> (the sovereign crystal
+// store: canonical base and personal overlay), --upstream <url|off> (where a newer canonical
+// crystal is looked for; default https://computer.aquariuslab.org).
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { homedir, platform } from 'node:os';
+import { homedir, platform, tmpdir } from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { DEFAULT_UPSTREAM, createSovereignStore, defaultDataDir } from './sovereign-store.mjs';
 
 const APP_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_DIR = resolve(APP_DIR, '..');
@@ -77,6 +80,8 @@ function parseArgs(argv) {
     web: process.env.AQUARIUS_COMPUTER_WEB || join(APP_DIR, 'web'),
     engine: process.env.AQUARIUS_ENGINE_DIR || '',
     browser: process.env.AQUARIUS_COMPUTER_BROWSER || '',
+    data: '',
+    upstream: process.env.AQUARIUS_CANONICAL_UPSTREAM || DEFAULT_UPSTREAM,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -95,11 +100,13 @@ function parseArgs(argv) {
     } else if (a === '--web') opts.web = resolve(next());
     else if (a === '--engine') opts.engine = resolve(next());
     else if (a === '--browser') opts.browser = next();
+    else if (a === '--data') opts.data = resolve(next());
+    else if (a === '--upstream') opts.upstream = next();
     else if (a === '--version') {
       console.log(APP_VERSION);
       process.exit(0);
     } else if (a === '--help' || a === '-h') {
-      console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 17).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+      console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 19).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
       process.exit(0);
     } else throw new Error(`unknown option ${a}`);
   }
@@ -221,7 +228,7 @@ function createComponentsBridge() {
 
 // ── harmonic dwelling bus (commutation of the all) ───────────────────────────
 
-function createDwellingBridge() {
+function createDwellingBridge(sovereign) {
   let modPromise = null;
   const load = async () => {
     if (!modPromise) {
@@ -289,16 +296,24 @@ function createDwellingBridge() {
         if (!prompt) return { status: 400, body: { ok: false, error: 'missing_prompt' } };
         const mMod = await import(new URL('../engine/dist/monadPathways.js', import.meta.url));
         const ccMod = await import(new URL('../engine/dist/crystalCore.js', import.meta.url));
-        const sovPath = join(REPO_DIR, 'dwelling', 'sovereign-monad.mcry');
-        const foundPath = join(REPO_DIR, 'app', 'web', 'dwelling', 'founding-crystal.mcry');
-        const crystalPath = existsSync(sovPath) ? sovPath : foundPath;
-        const mtime = existsSync(crystalPath) ? statSync(crystalPath).mtimeMs : 0;
-        if (!globalThis.__aqCrystalCache || globalThis.__aqCrystalCache.path !== crystalPath || globalThis.__aqCrystalCache.mtime !== mtime) {
-          const unpacked = existsSync(crystalPath)
-            ? mMod.unpackIdentityCrystal(new Uint8Array(readFileSync(crystalPath)))
-            : mMod.createFoundingMonadIdentity('local-crystal');
-          const id = unpacked || mMod.createFoundingMonadIdentity('local-crystal');
-          globalThis.__aqCrystalCache = { path: crystalPath, mtime, id, index: ccMod.buildCrystalGraphIndex(id) };
+        // The crystal this computer runs: the canonical base composed with the personal overlay
+        // (app/sovereign-store.mjs). Without a store, the bundled founding crystal as before.
+        const sovereignIdentity = sovereign ? (await sovereign()).identity() : null;
+        if (sovereignIdentity) {
+          const tag = `${sovereignIdentity.vaultSealHex}:${sovereignIdentity.epoch}`;
+          if (!globalThis.__aqCrystalCache || globalThis.__aqCrystalCache.path !== tag) {
+            globalThis.__aqCrystalCache = { path: tag, mtime: 0, id: sovereignIdentity, index: ccMod.buildCrystalGraphIndex(sovereignIdentity) };
+          }
+        } else {
+          const crystalPath = join(REPO_DIR, 'app', 'web', 'dwelling', 'founding-crystal.mcry');
+          const mtime = existsSync(crystalPath) ? statSync(crystalPath).mtimeMs : 0;
+          if (!globalThis.__aqCrystalCache || globalThis.__aqCrystalCache.path !== crystalPath || globalThis.__aqCrystalCache.mtime !== mtime) {
+            const unpacked = existsSync(crystalPath)
+              ? mMod.unpackIdentityCrystal(new Uint8Array(readFileSync(crystalPath)))
+              : mMod.createFoundingMonadIdentity('local-crystal');
+            const id = unpacked || mMod.createFoundingMonadIdentity('local-crystal');
+            globalThis.__aqCrystalCache = { path: crystalPath, mtime, id, index: ccMod.buildCrystalGraphIndex(id) };
+          }
         }
         const { id, index } = globalThis.__aqCrystalCache;
         const res = ccMod.crystallizeQuery(id, prompt, index);
@@ -800,11 +815,52 @@ function cacheControlFor(pathname) {
   return 'no-cache';
 }
 
-function createAppServer({ webDir, engine, components, dwelling }) {
+function createAppServer({ webDir, engine, components, dwelling, sovereign }) {
   return createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const { pathname } = url;
     try {
+      // ── the sovereign vessel: which vessel this is, its canonical base, its personal overlay ──
+      if (pathname === '/api/dwelling/vessel' || pathname === '/api/dwelling/overlay' || pathname === '/api/dwelling/canonical' || pathname === '/api/dwelling/canonical/check') {
+        const store = await sovereign();
+        if (!store || !store.ready) return sendJson(res, 503, { ok: false, error: 'sovereign_store_unavailable' });
+        if (pathname === '/api/dwelling/vessel' && req.method === 'GET') return sendJson(res, 200, store.vessel());
+        if (pathname === '/api/dwelling/canonical' && req.method === 'GET') {
+          const out = { ...store.status(), composition: store.composition() };
+          if (url.searchParams.get('records') === '1') {
+            // The ids of the composed identity (base, then overlay), for audits of an upgrade
+            const id = store.identity();
+            out.records = {
+              operators: (id.crystal?.operators ?? []).map((o) => ({ id: o.id, lawSummary: o.lawSummary })),
+              pathways: id.pathways.map((x) => x.id),
+              epoch: id.epoch,
+              vaultSealHex: id.vaultSealHex,
+            };
+          }
+          return sendJson(res, 200, out);
+        }
+        if (pathname === '/api/dwelling/canonical/check' && req.method === 'POST') return sendJson(res, 200, { ok: true, ...(await store.checkUpstream()), canonical: store.release });
+        if (pathname === '/api/dwelling/overlay' && req.method === 'GET') {
+          const out = store.getOverlay();
+          return sendJson(res, out.status, out.body);
+        }
+        if (pathname === '/api/dwelling/overlay' && req.method === 'PUT') {
+          const body = await readJsonBody(req, 16 << 20);
+          const out = store.putOverlay(body && body.overlay);
+          return sendJson(res, out.status, out.body);
+        }
+        return sendJson(res, 405, { ok: false, error: 'method not allowed' });
+      }
+      if ((pathname === '/dwelling/founding-crystal.mcry' || pathname === '/dwelling/canonical.json') && (req.method === 'GET' || req.method === 'HEAD')) {
+        // The canonical base this vessel stands on, which may be newer than the one bundled with the app
+        const store = await sovereign();
+        const hit = store && store.ready ? store.canonicalFile(pathname) : null;
+        if (hit) {
+          res.writeHead(200, { ...ISOLATION_HEADERS, 'content-type': hit.type, 'content-length': String(hit.size), 'cache-control': 'no-cache' });
+          if (req.method === 'HEAD') return res.end();
+          return res.end(hit.body ?? (await readFile(hit.file)));
+        }
+      }
       if (pathname === '/api/local-softspace/instance') {
         return sendJson(res, 200, { app: APP_NAME, version: APP_VERSION, pid: process.pid });
       }
@@ -1130,6 +1186,26 @@ async function selfTest(base, webDir, engine) {
     return engineDetail;
   });
 
+  await check('sovereign vessel: canonical base by digest', async () => {
+    const vessel = JSON.parse((await get('/api/dwelling/vessel')).text);
+    expect(vessel.kind === 'sovereign-local' && vessel.absorb === null, JSON.stringify(vessel));
+    const manifest = JSON.parse((await get('/dwelling/canonical.json')).text);
+    expect(manifest.sha256 === vessel.canonical.sha256, 'the served release is not the vessel\'s base');
+    const img = await fetch(`${base}/dwelling/founding-crystal.mcry?d=${manifest.sha256}`);
+    const bytes = Buffer.from(await img.arrayBuffer());
+    const { createHash } = await import('node:crypto');
+    expect(bytes.length === manifest.bytes && createHash('sha256').update(bytes).digest('hex') === manifest.sha256, 'the served image is not the image of its release');
+    return `release ${manifest.release} · sha256 ${manifest.sha256.slice(0, 12)} · ${bytes.length} B`;
+  });
+  await check('sovereign vessel: personal overlay vault', async () => {
+    const { res, text } = await get('/api/dwelling/overlay');
+    const body = JSON.parse(text);
+    expect(res.status === 200 && body.ok === true && typeof body.vault.epoch === 'number', text.slice(0, 200));
+    const status = JSON.parse((await get('/api/dwelling/canonical')).text);
+    expect(status.ok === true && status.composition && status.composition.withheld === 0, JSON.stringify(status.composition));
+    return `epoch ${body.vault.epoch} · ${body.vault.live} live records · ${body.vault.used}/${body.vault.capacity} B · sealed on this machine`;
+  });
+
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  ·  ${r.detail}` : ''}`);
   const failed = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - failed} passed · ${failed} failed`);
@@ -1146,7 +1222,32 @@ async function main() {
   }
   const engine = createEngineBridge(opts.engine);
   const components = createComponentsBridge();
-  const dwelling = createDwellingBridge();
+  // The sovereign crystal store needs the built engine; a checkout without it runs as before.
+  // A self-test verifies the vessel on a store of its own and leaves the person's overlay alone.
+  const selfTestData = opts.selfTest && !opts.data ? mkdtempSync(join(tmpdir(), 'aquarius-computer-self-test-')) : '';
+  const sovereignDataDir = opts.data || selfTestData || defaultDataDir();
+  let storePromise = null;
+  const sovereign = () => {
+    if (!storePromise) {
+      storePromise = (async () => {
+        try {
+          const dist = (name) => import(new URL(`../engine/dist/${name}.js`, import.meta.url));
+          const [morphology, pathways, vaultFile] = await Promise.all([dist('crystalMorphology'), dist('monadPathways'), dist('sovereignVaultFile')]);
+          return createSovereignStore({
+            dataDir: sovereignDataDir,
+            webDir,
+            upstream: opts.selfTest ? 'off' : opts.upstream,
+            engine: { morphology, pathways, vaultFile },
+          });
+        } catch (err) {
+          console.error(`${APP_NAME}: sovereign store unavailable: ${err instanceof Error ? err.message : String(err)}`);
+          return null;
+        }
+      })();
+    }
+    return storePromise;
+  };
+  const dwelling = createDwellingBridge(sovereign);
   if (!opts.selfTest && opts.port !== 0 && (await probeExisting(opts.host, opts.port))) {
     // Already running: bring up another window on the live instance and leave it serving.
     const existing = `http://${opts.host}:${opts.port}${opts.space ? '/space/' : '/'}`;
@@ -1154,7 +1255,7 @@ async function main() {
     if (opts.open) openAppWindow(existing, opts.browser);
     return;
   }
-  const server = createAppServer({ webDir, engine, components, dwelling });
+  const server = createAppServer({ webDir, engine, components, dwelling, sovereign });
   const port = await listenPreferred(server, opts.host, opts.selfTest ? 0 : opts.port);
   const baseOrigin = `http://${opts.host === '0.0.0.0' ? '127.0.0.1' : opts.host}:${port}`;
   const url = `${baseOrigin}${opts.space ? '/space/' : '/'}`;
@@ -1163,10 +1264,20 @@ async function main() {
     console.log(`${APP_NAME} ${APP_VERSION} self-test on ${url}`);
     const ok = await selfTest(baseOrigin, webDir, engine);
     server.close();
+    if (selfTestData) rmSync(selfTestData, { recursive: true, force: true });
     process.exit(ok ? 0 : 1);
   }
 
   console.log(`${APP_NAME} ${APP_VERSION} on ${url}`);
+  // Look upstream for a newer canonical crystal now and every six hours; never blocks the app
+  void sovereign().then((store) => {
+    if (!store || !store.ready) return;
+    const look = () => void store.checkUpstream().then((r) => {
+      if (r.verdict === 'adopt_candidate') console.log(`canonical crystal: release ${store.release.release} adopted from upstream`);
+    });
+    look();
+    setInterval(look, 6 * 60 * 60 * 1000).unref();
+  });
   const shutdown = () => {
     server.close();
     process.exit(0);
