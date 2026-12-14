@@ -43,7 +43,11 @@ import {
   type PerformanceOperatingPoint,
   type ThermalPressureState,
 } from './midpointCapacityController.ts';
-import { WebGpuStackedCapacityExecutor, type StackedWgDevice } from './webgpuStackedExecutor.ts';
+import {
+  StagingRing2,
+  WebGpuStackedCapacityExecutor,
+  type StackedWgDevice,
+} from './webgpuStackedExecutor.ts';
 import {
   STACKED_DEFAULT_CRT_STEPS,
   type ResidentStackedCapacityConfig,
@@ -1155,7 +1159,7 @@ interface M1GpuSession {
   initialized: boolean;
   warmInBuf?: WgBuffer;
   warmOutBuf?: WgBuffer;
-  warmStageBuf?: WgBuffer;
+  warmStageRing?: StagingRing2;
   warmBgApply?: unknown;
   warmCapacityU32: number;
 }
@@ -2171,8 +2175,7 @@ export class WebGpuUnifiedRuntimeInstance implements BrowserAquariusEngineInstan
   private warmTransferBuf: WgBuffer | null = null;
   private warmTransferG1BindGroup: unknown = null;
   private warmTransferCapacityBytes = 0;
-  private warmTransferStageBuf: WgBuffer | null = null;
-  private warmTransferStageCapacityBytes = 0;
+  private warmTransferStageRing: StagingRing2 | null = null;
   private warmRamExportBuf: WgBuffer | null = null;
   private warmRamExportG1BindGroup: unknown = null;
   private warmRamExportStageBuf: WgBuffer | null = null;
@@ -2580,20 +2583,18 @@ export class WebGpuUnifiedRuntimeInstance implements BrowserAquariusEngineInstan
 
   private ensureWarmTransferStageBuf(minBytes: number): WgBuffer {
     const aligned = Math.max(65536, ((minBytes + 4095) & ~4095) >>> 0);
-    if (this.warmTransferStageBuf && this.warmTransferStageCapacityBytes >= aligned) {
-      this.warmBufferReuseHits += 1;
-      return this.warmTransferStageBuf;
+    if (!this.warmTransferStageRing) {
+      this.warmTransferStageRing = new StagingRing2(
+        this.device as unknown as StackedWgDevice,
+        'rv32_warm_transfer_stage_ring2'
+      );
     }
-    const nextCap = Math.max(aligned, this.warmTransferStageCapacityBytes * 2);
-    if (this.warmTransferStageBuf) this.warmTransferStageBuf.destroy();
-    const buf = this.device.createBuffer({
-      size: nextCap,
-      usage: WEBGPU_BUF.MAP_READ | WEBGPU_BUF.COPY_DST,
-    });
-    this.warmTransferStageBuf = buf;
-    this.warmTransferStageCapacityBytes = nextCap;
-    this.warmBufferAllocations += 1;
-    return buf;
+    const prevAllocs = this.warmTransferStageRing.totalAllocations;
+    const prevHits = this.warmTransferStageRing.totalReuseHits;
+    const slot = this.warmTransferStageRing.acquire(aligned);
+    this.warmBufferAllocations += this.warmTransferStageRing.totalAllocations - prevAllocs;
+    this.warmBufferReuseHits += this.warmTransferStageRing.totalReuseHits - prevHits;
+    return slot.buffer as WgBuffer;
   }
 
   private ensureWarmRamExportBufs(ramByteLen: number): {
@@ -3511,8 +3512,6 @@ export class WebGpuUnifiedRuntimeInstance implements BrowserAquariusEngineInstan
 
       // One-time materialization of the 2^20 swirl channel on GPU
       if (!m1.initialized) {
-        const dummyIn = this.device.createBuffer({ size: 4, usage: WEBGPU_BUF.STORAGE });
-        const dummyOut = this.device.createBuffer({ size: 4, usage: WEBGPU_BUF.STORAGE });
         this.device.queue.writeBuffer(
           m1.m1CfgBuf,
           0,
@@ -3545,8 +3544,6 @@ export class WebGpuUnifiedRuntimeInstance implements BrowserAquariusEngineInstan
         this.device.queue.submit([enc.finish()]);
         this.gpuDispatches += 2;
         await raceDeviceLoss(this.session, this.device.queue.onSubmittedWorkDone());
-        dummyIn.destroy();
-        dummyOut.destroy();
         m1.initialized = true;
       }
 
@@ -3555,12 +3552,17 @@ export class WebGpuUnifiedRuntimeInstance implements BrowserAquariusEngineInstan
       }
 
       const byteLen = inputs.length * 4;
-      if (!m1.warmInBuf || !m1.warmOutBuf || !m1.warmStageBuf || m1.warmCapacityU32 < inputs.length) {
+      if (!m1.warmStageRing) {
+        m1.warmStageRing = new StagingRing2(
+          this.device as unknown as StackedWgDevice,
+          'rv32_m1_stage_ring2'
+        );
+      }
+      if (!m1.warmInBuf || !m1.warmOutBuf || m1.warmCapacityU32 < inputs.length) {
         const capU32 = Math.max(4096, inputs.length, m1.warmCapacityU32 * 2);
         const capBytes = capU32 * 4;
         m1.warmInBuf?.destroy();
         m1.warmOutBuf?.destroy();
-        m1.warmStageBuf?.destroy();
         m1.warmInBuf = this.device.createBuffer({
           size: capBytes,
           usage: WEBGPU_BUF.STORAGE | WEBGPU_BUF.COPY_DST,
@@ -3568,10 +3570,6 @@ export class WebGpuUnifiedRuntimeInstance implements BrowserAquariusEngineInstan
         m1.warmOutBuf = this.device.createBuffer({
           size: capBytes,
           usage: WEBGPU_BUF.STORAGE | WEBGPU_BUF.COPY_SRC,
-        });
-        m1.warmStageBuf = this.device.createBuffer({
-          size: capBytes,
-          usage: WEBGPU_BUF.MAP_READ | WEBGPU_BUF.COPY_DST,
         });
         m1.warmBgApply = this.device.createBindGroup({
           layout: (m1.applyConjugateStride as { getBindGroupLayout(i: number): unknown }).getBindGroupLayout(0),
@@ -3583,10 +3581,14 @@ export class WebGpuUnifiedRuntimeInstance implements BrowserAquariusEngineInstan
           ],
         });
         m1.warmCapacityU32 = capU32;
-        this.warmBufferAllocations += 3;
+        this.warmBufferAllocations += 2;
       } else {
         this.warmBufferReuseHits += 1;
       }
+      const prevStageAllocs = m1.warmStageRing.totalAllocations;
+      const stageSlot = m1.warmStageRing.acquire(Math.max(m1.warmCapacityU32 * 4, byteLen));
+      this.warmBufferAllocations += m1.warmStageRing.totalAllocations - prevStageAllocs;
+      const stageBuf = stageSlot.buffer as WgBuffer;
 
       this.device.queue.writeBuffer(m1.warmInBuf, 0, inputs);
       this.device.queue.writeBuffer(
@@ -3601,14 +3603,14 @@ export class WebGpuUnifiedRuntimeInstance implements BrowserAquariusEngineInstan
       pass.setBindGroup(0, m1.warmBgApply);
       pass.dispatchWorkgroups(Math.ceil(inputs.length / 256), 1, 1);
       pass.end();
-      enc.copyBufferToBuffer(m1.warmOutBuf, 0, m1.warmStageBuf, 0, byteLen);
+      enc.copyBufferToBuffer(m1.warmOutBuf, 0, stageBuf, 0, byteLen);
       this.device.queue.submit([enc.finish()]);
       this.gpuDispatches += 1;
 
       const tSync0 = performance.now();
-      await raceDeviceLoss(this.session, m1.warmStageBuf.mapAsync(WEBGPU_MAP_READ, 0, byteLen));
-      const outputs = new Uint32Array(m1.warmStageBuf.getMappedRange(0, byteLen).slice(0));
-      m1.warmStageBuf.unmap();
+      await raceDeviceLoss(this.session, stageBuf.mapAsync(WEBGPU_MAP_READ, 0, byteLen));
+      const outputs = new Uint32Array(stageBuf.getMappedRange(0, byteLen).slice(0));
+      stageBuf.unmap();
       const syncMs = performance.now() - tSync0;
 
       return { outputs, syncMs };
@@ -3994,7 +3996,7 @@ export class WebGpuUnifiedRuntimeInstance implements BrowserAquariusEngineInstan
       this.uartTxStageBuf.size +
       this.snapStageBuf.size +
       this.coreCoordsStageBuf.size +
-      (this.warmTransferStageBuf ? this.warmTransferStageBuf.size : 0) +
+      (this.warmTransferStageRing ? this.warmTransferStageRing.residentBytes : 0) +
       (this.warmRamExportStageBuf ? this.warmRamExportStageBuf.size : 0) +
       this.cachedStateU32.byteLength;
 
@@ -4182,7 +4184,7 @@ export class WebGpuUnifiedRuntimeInstance implements BrowserAquariusEngineInstan
       uartTxStageBufBytes: this.uartTxStageBuf.size,
       snapStageBufBytes: this.snapStageBuf.size,
       coreCoordsStageBufBytes: this.coreCoordsStageBuf.size,
-      warmTransferStageBufBytes: this.warmTransferStageBuf ? this.warmTransferStageBuf.size : 0,
+      warmTransferStageBufBytes: this.warmTransferStageRing ? this.warmTransferStageRing.residentBytes : 0,
       warmRamExportStageBufBytes: this.warmRamExportStageBuf ? this.warmRamExportStageBuf.size : 0,
       cachedStateHostBytes: this.cachedStateU32.byteLength,
       sharedIrTablesBufBytes: this.irTablesBuf.size,
@@ -4798,13 +4800,15 @@ export class WebGpuUnifiedRuntimeInstance implements BrowserAquariusEngineInstan
     this.snapStageBuf.destroy();
     this.coreCoordsStageBuf.destroy();
     this.warmTransferBuf?.destroy();
-    this.warmTransferStageBuf?.destroy();
+    this.warmTransferStageRing?.dispose();
     this.warmRamExportBuf?.destroy();
     this.warmRamExportStageBuf?.destroy();
+    this.stackedCapacityExecutor?.dispose();
     this.warmTransferBuf = null;
-    this.warmTransferStageBuf = null;
+    this.warmTransferStageRing = null;
     this.warmRamExportBuf = null;
     this.warmRamExportStageBuf = null;
+    this.stackedCapacityExecutor = null;
   }
 
   dispose(): Promise<void> {
