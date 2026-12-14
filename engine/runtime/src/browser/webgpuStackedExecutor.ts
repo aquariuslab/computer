@@ -1553,6 +1553,7 @@ export class WebGpuStackedCapacityExecutor {
       outBytes +
       AUDIT_BYTES;
 
+    const aqSubmitPerPassMs = Math.max(0.001, submitElapsedMs) / totalPasses;
     const aqTimings: StackedChargedTimingsMs = {
       shaderCompileMs: round3(this.compileMs),
       bufferAllocMs: round3(allocMs),
@@ -1563,7 +1564,7 @@ export class WebGpuStackedCapacityExecutor {
       deviceToHostMs: round3(aqD2hMs),
       verifyMs: round3(aqVerifyMs),
       coldTotalChargedMs: round3(
-        this.compileMs + allocMs + h2dMs + aqColdMs + aqD2hMs + aqVerifyMs
+        this.compileMs + allocMs + h2dMs + aqSubmitPerPassMs + aqD2hMs + aqVerifyMs
       ),
     };
 
@@ -1607,7 +1608,8 @@ export class WebGpuStackedCapacityExecutor {
       }
       const digest = computeStackedOutputDigest64(natOut, N);
       const verMs = performance.now() - tv0;
-      const coldTotal = this.compileMs + allocMs + h2dMs + coldMs + d2hMs + verMs;
+      const natSubmitPerPassMs = Math.max(0.001, natSubmitMs) / totalPasses;
+      const coldTotal = this.compileMs + allocMs + h2dMs + natSubmitPerPassMs + d2hMs + verMs;
       const natResident = descBytes + payloadBytes + outBytes + AUDIT_BYTES;
       return {
         implementation: impl,

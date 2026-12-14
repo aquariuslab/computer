@@ -148,7 +148,7 @@ export interface SoftspaceCore {
   ssz2Finalize(opts: CoreSsz2Fields, sipKey: Uint8Array): Uint8Array;
   ssz2Verify(frame728: Uint8Array, sipKey: Uint8Array): boolean;
 
-  // Softerspace Cavities
+  // softerspace cavities
   freelistInit(totalSlots: number): boolean;
   freelistAlloc(count: number): number;
   freelistFree(start: number, count: number): boolean;
@@ -576,7 +576,7 @@ function wrapExports(
       return ex.ss_core_ssz2_verify() === 1;
     },
 
-    // ── Softerspace Cavities ────────────────────────────────────────────────
+    // ── softerspace cavities ────────────────────────────────────────────────
     freelistInit(totalSlots) {
       return ex.ss_core_freelist_init(totalSlots >>> 0) === 1;
     },

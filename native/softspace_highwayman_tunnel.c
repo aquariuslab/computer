@@ -279,22 +279,24 @@ bool ss_hwm1_init_sl2(SsHwm1Sl2_88 *env, int32_t signed_epoch,
 void ss_hwm1_step_sl2(SsHwm1Sl2_88 *env, bool forward, const uint8_t sip_key[16],
                       uint64_t k0, uint64_t k1) {
     if (!env || !sip_key) return;
-    const uint32_t P = SS_HWM_SL2_PRIME;
-    uint32_t q = (uint32_t)env->sl2_q % P;
-    uint32_t p = (uint32_t)env->sl2_p % P;
-    uint32_t a = (uint32_t)env->sl2_a % P;
-    uint32_t b = (uint32_t)env->sl2_b % P;
-    uint32_t c = (uint32_t)env->sl2_c % P;
-    uint32_t d = (uint32_t)env->sl2_d % P;
+    const uint64_t P = (uint64_t)SS_HWM_SL2_PRIME;
+    uint64_t q = (uint64_t)env->sl2_q % P;
+    uint64_t p = (uint64_t)env->sl2_p % P;
+    uint64_t a = (uint64_t)env->sl2_a % P;
+    uint64_t b = (uint64_t)env->sl2_b % P;
+    uint64_t c = (uint64_t)env->sl2_c % P;
+    uint64_t d = (uint64_t)env->sl2_d % P;
+    uint32_t se_u32 = (uint32_t)env->signed_epoch;
     if (forward) {
         env->sl2_q = (uint16_t)((a * q + b * p) % P);
         env->sl2_p = (uint16_t)((c * q + d * p) % P);
-        env->signed_epoch += 1;
+        se_u32 += 1u;
     } else {
         env->sl2_q = (uint16_t)((d * q + (P - b) * p) % P);
         env->sl2_p = (uint16_t)(((P - c) * q + a * p) % P);
-        env->signed_epoch -= 1;
+        se_u32 -= 1u;
     }
+    env->signed_epoch = (int32_t)se_u32;
     hwm1_sl2_sign_in_place(env, sip_key, k0, k1);
 }
 
@@ -984,6 +986,19 @@ int main(void) {
         if (!ss_hwm1_verify_sl2(&env, sip_key, k0, k1)) sl2_steps_ok = false;
     }
     bool sl2_rewind_exact = (env.signed_epoch == 0 && env.sl2_q == q0 && env.sl2_p == p0);
+    /* Large-generator SL(2, Z/65521Z) check where a*q + b*p > UINT32_MAX */
+    SsHwm1Sl2_88 lg;
+    if (!ss_hwm1_init_sl2(&lg, 0, 65000u, 64000u, 65000u, 64999u, 65001u, 65000u,
+                          0x00abcdef12345678ull, 9ull, root0, sip_key, k0, k1)) {
+        sl2_rewind_exact = false;
+    } else {
+        for (int i = 0; i < 16; ++i) ss_hwm1_step_sl2(&lg, true, sip_key, k0, k1);
+        for (int i = 0; i < 16; ++i) ss_hwm1_step_sl2(&lg, false, sip_key, k0, k1);
+        if (!ss_hwm1_verify_sl2(&lg, sip_key, k0, k1) ||
+            lg.signed_epoch != 0 || lg.sl2_q != 65000u || lg.sl2_p != 64000u) {
+            sl2_rewind_exact = false;
+        }
+    }
 
     int hwm1_caught = 0;
     for (int bit = 0; bit < (int)(sizeof(env) * 8u); ++bit) {

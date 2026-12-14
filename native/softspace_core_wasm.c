@@ -980,6 +980,13 @@ uint32_t ss_core_overlay_put(uint32_t kind, uint32_t id_len, uint32_t val_len) {
     uint32_t next_total = ov->total + 1u;
 
     if (held) {
+        uint32_t roff = g_overlay_slots[existing_idx].offset;
+        if (roff >= g_l1d.seal.nbytes) return 0u;
+    }
+    if (rec_off + rec_len > g_l1d.seal.nbytes || SS_CORE_OVERLAY_HDR_BYTES > g_l1d.seal.nbytes) {
+        return 0u;
+    }
+    if (held) {
         uint8_t retired = (uint8_t)SS_CORE_OVERLAY_RETIRED;
         uint32_t roff = g_overlay_slots[existing_idx].offset;
         if (!ss_seal_commit_range_buf(g_l1d.seal.epoch, g_l1d.seal.epoch + 1u, roff, &retired, 1u)) {
@@ -1039,6 +1046,7 @@ uint32_t ss_core_overlay_remove(uint32_t kind, uint32_t id_len) {
     uint32_t idx = 0u;
     if (!ss_ov_find_slot(kind, g_aux_buf, id_len, &idx)) return 2u; /* absent */
     uint32_t roff = g_overlay_slots[idx].offset;
+    if (roff >= g_l1d.seal.nbytes || SS_CORE_OVERLAY_HDR_BYTES > g_l1d.seal.nbytes) return 0u;
     uint8_t retired = (uint8_t)SS_CORE_OVERLAY_RETIRED;
     if (!ss_seal_commit_range_buf(g_l1d.seal.epoch, g_l1d.seal.epoch + 1u, roff, &retired, 1u)) {
         return 0u;
@@ -1166,25 +1174,25 @@ static void ss_hwm1_sl2_sign_buf(uint8_t buf[88], const uint8_t sip_key[16],
 
 static uint32_t ss_hwm1_sl2_step_buf(uint8_t buf[88], uint32_t forward,
                                      const uint8_t sip_key[16], uint64_t k0, uint64_t k1) {
-    const uint32_t P = SS_CORE_SL2_PRIME;
-    uint32_t q = (uint32_t)ss_rd16_le(buf + 8) % P;
-    uint32_t p = (uint32_t)ss_rd16_le(buf + 10) % P;
-    uint32_t a = (uint32_t)ss_rd16_le(buf + 12) % P;
-    uint32_t b = (uint32_t)ss_rd16_le(buf + 14) % P;
-    uint32_t c = (uint32_t)ss_rd16_le(buf + 16) % P;
-    uint32_t d = (uint32_t)ss_rd16_le(buf + 18) % P;
-    if (ss_sl2_det_mod_p(a, b, c, d) != 1u) return 0u;
-    int32_t se = (int32_t)ss_rd32_le(buf + 4);
+    const uint64_t P = (uint64_t)SS_CORE_SL2_PRIME;
+    uint64_t q = (uint64_t)ss_rd16_le(buf + 8) % P;
+    uint64_t p = (uint64_t)ss_rd16_le(buf + 10) % P;
+    uint64_t a = (uint64_t)ss_rd16_le(buf + 12) % P;
+    uint64_t b = (uint64_t)ss_rd16_le(buf + 14) % P;
+    uint64_t c = (uint64_t)ss_rd16_le(buf + 16) % P;
+    uint64_t d = (uint64_t)ss_rd16_le(buf + 18) % P;
+    if (ss_sl2_det_mod_p((uint32_t)a, (uint32_t)b, (uint32_t)c, (uint32_t)d) != 1u) return 0u;
+    uint32_t se_u32 = ss_rd32_le(buf + 4);
     if (forward) {
         ss_wr16_le(buf + 8,  (uint16_t)((a * q + b * p) % P));
         ss_wr16_le(buf + 10, (uint16_t)((c * q + d * p) % P));
-        se += 1;
+        se_u32 += 1u;
     } else {
         ss_wr16_le(buf + 8,  (uint16_t)((d * q + (P - b) * p) % P));
         ss_wr16_le(buf + 10, (uint16_t)(((P - c) * q + a * p) % P));
-        se -= 1;
+        se_u32 -= 1u;
     }
-    ss_wr32_le(buf + 4, (uint32_t)se);
+    ss_wr32_le(buf + 4, se_u32);
     ss_hwm1_sl2_sign_buf(buf, sip_key, k0, k1);
     return 1u;
 }
@@ -1291,7 +1299,7 @@ uint32_t ss_core_ssz2_verify(void) {
 }
 
 /* ============================================================================
- * 8. Softerspace Cavities: IMP-5 FreeList, N5 XorFrame, T-N2 Tunnel, N3a Trits
+ * 8. softerspace cavities: IMP-5 FreeList, N5 XorFrame, T-N2 Tunnel, N3a Trits
  * ============================================================================ */
 
 /* IMP-5 Coalescing Interval Free-List */

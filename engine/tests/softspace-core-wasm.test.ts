@@ -260,6 +260,40 @@ describe('Freestanding softspace_core.wasm (wasm32-simd128, 0 imports, zero-GC b
       assert.equal(back0.sl2Q, 1234);
       assert.equal(back0.sl2P, 5678);
 
+      // Large-generator SL(2, Z/65521Z) parity & exact rewind (a*q + b*p > UINT32_MAX)
+      const largeOpts = {
+        signedEpoch: 0,
+        sl2Q: 65000,
+        sl2P: 64000,
+        sl2A: 65000,
+        sl2B: 64999,
+        sl2C: 65001,
+        sl2D: 65000,
+        policyU64: 0x00abcdef12345678n,
+        waveId: 9n,
+        stateRoot: root0,
+      };
+      let lgTs = initHwm1Sl2(largeOpts, SIP_KEY, K0, K1);
+      let lgWasm = core.hwm1Sl2Init(largeOpts, SIP_KEY, K0, K1);
+      assert.ok(lgWasm);
+      assert.deepEqual(lgWasm, lgTs, `Hwm1Sl2 large init parity (${core.backend})`);
+      for (let i = 0; i < 16; i++) {
+        lgTs = stepHwm1Sl2(lgTs, true, SIP_KEY, K0, K1);
+        lgWasm = core.hwm1Sl2Step(lgWasm!, true, SIP_KEY, K0, K1);
+        assert.ok(lgWasm);
+      }
+      assert.deepEqual(lgWasm, lgTs, `Hwm1Sl2 large +16 parity (${core.backend})`);
+      for (let i = 0; i < 16; i++) {
+        lgTs = stepHwm1Sl2(lgTs, false, SIP_KEY, K0, K1);
+        lgWasm = core.hwm1Sl2Step(lgWasm!, false, SIP_KEY, K0, K1);
+        assert.ok(lgWasm);
+      }
+      assert.deepEqual(lgWasm, lgTs, `Hwm1Sl2 large rewind parity (${core.backend})`);
+      const lgBack = readHwm1Sl2(lgWasm!);
+      assert.equal(lgBack?.signedEpoch, 0);
+      assert.equal(lgBack?.sl2Q, 65000);
+      assert.equal(lgBack?.sl2P, 64000);
+
       // Negative control: det != 1 refused
       assert.equal(
         core.hwm1Sl2Init({ ...opts, sl2A: 2, sl2B: 2, sl2C: 2, sl2D: 2 }, SIP_KEY, K0, K1),
@@ -325,7 +359,7 @@ describe('Freestanding softspace_core.wasm (wasm32-simd128, 0 imports, zero-GC b
     }
   });
 
-  it('Softerspace Cavities: IMP-5 FreeList, N5 XorFrame unfold, T-N2 Tunnel parity, N3a 0 B trits', async () => {
+  it('softerspace cavities: IMP-5 FreeList, N5 XorFrame unfold, T-N2 Tunnel parity, N3a 0 B trits', async () => {
     for (const forceFallback of [false, true]) {
       const core = await loadSoftspaceCoreWasm({ forceFallback });
 

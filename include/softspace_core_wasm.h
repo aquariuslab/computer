@@ -16,7 +16,7 @@
  *      position-bound 128-bit additive SipHash-2-4-128 digest, sparse undo/redo)
  *   2. Canonical Highwayman Quartet (SipHash-2-4-128, SHA-256, Merkle16,
  *      20 B Da'at-20, 88 B HWM1-SL2 with t < 0 rewind, 160 B Oracle160, 728 B SSZ2)
- *   3. Softerspace Cavities:
+ *   3. softerspace cavities:
  *        - IMP-5 coalescing interval free-list (fragments == 1, leaked == 0)
  *        - Fixed-slab N5 SsXorFrame (memcmp == 0 involutory unfold)
  *        - T-N2 sparse XOR delta packet pack / apply / unfold
@@ -159,7 +159,7 @@ uint32_t ss_core_ssz2_finalize(void);
 uint32_t ss_core_ssz2_verify(void);
 
 /* ============================================================================
- * 5. Softerspace Cavities: IMP-5 FreeList, N5 XorFrame, T-N2 Tunnel, N3a Trits
+ * 5. softerspace cavities: IMP-5 FreeList, N5 XorFrame, T-N2 Tunnel, N3a Trits
  * ============================================================================ */
 
 /* IMP-5 coalescing interval free-list (L1d-resident static intervals). */
