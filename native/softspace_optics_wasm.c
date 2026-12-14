@@ -1793,23 +1793,17 @@ static void ss_walk(V3 o, V3 d, SsVHit h, int photon, float fp, SsWalk *w) {
 #define SS_AP_INV_BAND (1.0f / (1.0f - SS_AP_FLAT * SS_AP_FLAT))
 
 static inline float ss_aperture_weight(float dx, float dy) {
-    float s = (1.0f - (dx * dx + dy * dy) * g_scene.ap_inv_r2) * SS_AP_INV_BAND;
-    s = s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s);
-    return s * s * s * (s * (6.0f * s - 15.0f) + 10.0f);
+    /* Full-viewport edge-to-edge optical field (no circular porthole mask). */
+    (void)dx;
+    (void)dy;
+    return 1.0f;
 }
 
-/* Pixel interval [*x0, *x1) of scanline y lying strictly inside the aperture (empty when the
- * scanline misses it). */
+/* Full scanline interval [0, width) for edge-to-edge viewport rendering. */
 static inline void ss_aperture_chord(uint32_t y, int *x0, int *x1) {
-    float dy = ((float)y + 0.5f) - g_scene.ap_cy;
-    float h2 = g_scene.ap_r2 - dy * dy;
-    if (h2 <= 0.0f) { *x0 = 0; *x1 = 0; return; }
-    float half = ss_sqrt(h2);
-    int a = ss_ifloor(g_scene.ap_cx - half - 0.5f);
-    int b = ss_ifloor(g_scene.ap_cx + half - 0.5f) + 2;
-    if (a < 0) a = 0;
-    if (b > (int)g_scene.width) b = (int)g_scene.width;
-    *x0 = a; *x1 = b > a ? b : a;
+    (void)y;
+    *x0 = 0;
+    *x1 = (int)g_scene.width;
 }
 
 /* ── Scanline Activity Structure: plinth table, photon-lit rectangle, object rectangle ── */
@@ -1943,22 +1937,11 @@ static void ss_build_structure(void) {
         g_scene.act_y1 = (uint32_t)(y1 < 0 ? 0 : (y1 > h ? h : y1));
     }
 
-    /* 5. The active rectangle never leaves the aperture's bounding square */
-    {
-        float rad = ss_sqrt(g_scene.ap_r2);
-        int ax0 = ss_ifloor(g_scene.ap_cx - rad), ax1 = ss_ifloor(g_scene.ap_cx + rad) + 1;
-        int ay0 = ss_ifloor(g_scene.ap_cy - rad), ay1 = ss_ifloor(g_scene.ap_cy + rad) + 1;
-        if (ax0 < 0) ax0 = 0;
-        if (ay0 < 0) ay0 = 0;
-        if (ax1 > w) ax1 = w;
-        if (ay1 > h) ay1 = h;
-        if ((int)g_scene.act_x0 < ax0) g_scene.act_x0 = (uint32_t)ax0;
-        if ((int)g_scene.act_y0 < ay0) g_scene.act_y0 = (uint32_t)ay0;
-        if ((int)g_scene.act_x1 > ax1) g_scene.act_x1 = (uint32_t)ax1;
-        if ((int)g_scene.act_y1 > ay1) g_scene.act_y1 = (uint32_t)ay1;
-        if (g_scene.act_x1 < g_scene.act_x0) g_scene.act_x1 = g_scene.act_x0;
-        if (g_scene.act_y1 < g_scene.act_y0) g_scene.act_y1 = g_scene.act_y0;
-    }
+    /* 5. Clamp active rectangle cleanly to the full edge-to-edge viewport */
+    if ((int)g_scene.act_x1 > w) g_scene.act_x1 = (uint32_t)w;
+    if ((int)g_scene.act_y1 > h) g_scene.act_y1 = (uint32_t)h;
+    if (g_scene.act_x1 < g_scene.act_x0) g_scene.act_x1 = g_scene.act_x0;
+    if (g_scene.act_y1 < g_scene.act_y0) g_scene.act_y1 = g_scene.act_y0;
 }
 
 /* Separable [0.22, 0.56, 0.22] aperture blur over the map's dirty bounds (interior taps keep the
@@ -2284,7 +2267,7 @@ static void ss_splat_prepare_frame(void) {
         return;
     }
 
-    const float focal = 0.5f * (float)h / g_scene.lens;
+    const float focal = 0.5f * ss_fmin((float)w, (float)h) / g_scene.lens;
     const float hw = 0.5f * (float)w;
     const float hh = 0.5f * (float)h;
     const V3 eye = g_scene.eye;
@@ -2625,8 +2608,8 @@ void ss_opt_prepare_scene(void) {
     }
     float cy = ss_cos(yaw), sy = ss_sin(yaw);
     float cp = ss_cos(pitch), sp = ss_sin(pitch);
-    float dist = 3.15f / zoom;
-    V3 target = v3(0.0f, g_scene.mode == 0 ? 0.34f : 0.48f, 0.0f);
+    float dist = (g_scene.mode == 3 ? 2.75f : 3.15f) / zoom;
+    V3 target = v3(0.0f, g_scene.mode == 3 ? 0.0f : (g_scene.mode == 0 ? 0.34f : 0.48f), 0.0f);
     g_scene.cam_dist = dist;
     if (g_scene.mode == 2) {
         float eye_y = g_harmonics[45] > 0.2f ? g_harmonics[45] : 1.20f;
