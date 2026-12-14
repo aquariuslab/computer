@@ -9,6 +9,7 @@
 #endif
 #include "softspace_universal_substrate.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -461,6 +462,152 @@ static void overlay_vectors(void) {
     ss_overlay_vault_free(&ov);
 }
 
+static void roofline_and_merlin_correctness(void) {
+    /* 1. L1d radix ss_field_apportion_quantize (_ws and default) exact mass conservation */
+    {
+        enum { N = 4096 };
+        double *dens = malloc(N * sizeof(double));
+        uint32_t *c1 = malloc(N * sizeof(uint32_t));
+        uint32_t *c2 = malloc(N * sizeof(uint32_t));
+        uint8_t *u1 = malloc(N);
+        uint8_t *u2 = malloc(N);
+        uint16_t *ws = malloc(N * sizeof(uint16_t));
+        uint64_t s = UINT64_C(0x123456789abcdef0);
+        for (size_t i = 0; i < N; ++i) {
+            s = s * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+            dens[i] = (double)(s >> 11) * (1.0 / 9007199254740992.0) * ((i % 7u == 0u) ? 100.0 : 1.0);
+        }
+        SsQuantizeReport r1 = {0}, r2 = {0};
+        CHECK(ss_field_apportion_quantize(dens, N, UINT64_C(10000000), c1, u1, &r1), "apportion default succeeds");
+        CHECK(ss_field_apportion_quantize_ws(dens, N, UINT64_C(10000000), c2, u2, ws, N, &r2), "apportion _ws succeeds");
+        CHECK(r1.apportioned_mass == UINT64_C(10000000) && r1.mass_rule_ok == 1, "apportion mass exact");
+        CHECK(memcmp(c1, c2, N * sizeof(uint32_t)) == 0 && memcmp(u1, u2, N) == 0 && r1.p99_count == r2.p99_count,
+              "apportion _ws bit-exact with default");
+        /* Small stack-only path (<= 2048 cells, 0 malloc) */
+        SsQuantizeReport r3 = {0};
+        CHECK(ss_field_apportion_quantize(dens, 512u, UINT64_C(500000), c1, u1, &r3)
+              && r3.apportioned_mass == UINT64_C(500000), "apportion stack fast-path exact");
+        free(dens); free(c1); free(c2); free(u1); free(u2); free(ws);
+    }
+
+    /* 2. Hilbert 48-bit radix sort _ws + decode round trip */
+    {
+        enum { P = 1024 };
+        float *xyz = malloc(P * 3u * sizeof(float));
+        float *dec = malloc(P * 3u * sizeof(float));
+        uint8_t *enc1 = malloc(P * 8u);
+        uint8_t *enc2 = malloc(P * 8u);
+        uint64_t *hws = malloc(P * 2u * sizeof(uint64_t));
+        for (size_t i = 0; i < P * 3u; ++i) xyz[i] = (float)((double)(rng() >> 40) / 16777216.0);
+        size_t l1 = ss_cloud_encode_hilbert(xyz, P, enc1, P * 8u);
+        size_t l2 = ss_cloud_encode_hilbert_ws(xyz, P, enc2, P * 8u, hws, P * 2u);
+        CHECK(l1 > 0 && l1 == l2 && memcmp(enc1, enc2, l1) == 0, "hilbert radix _ws bit-exact");
+        CHECK(ss_cloud_decode_hilbert(enc2, l2, P, dec) == 1, "hilbert radix decode valid");
+        free(xyz); free(dec); free(enc1); free(enc2); free(hws);
+    }
+
+    /* 3. Reusable SsIprWorkspace parity with ss_ipr_search */
+    {
+        SsIprWorkspace ws = {0};
+        CHECK(ss_ipr_workspace_init(&ws, 1024u), "ipr workspace init");
+        SsPolicy64 p1 = {{0}}, p2 = {{0}};
+        SsIprStats s1 = {0}, s2 = {0};
+        CHECK(ss_ipr_search(&p1, &s1, 64u, 1024u, 42u), "ipr search default");
+        CHECK(ss_ipr_search_ws(&ws, &p2, &s2, 64u, 1024u, 42u), "ipr search ws");
+        CHECK(memcmp(&p1, &p2, sizeof(p1)) == 0 && s1.proposals_digest == s2.proposals_digest
+              && s2.rollback_failures == 0u, "ipr workspace bit-exact parity");
+        SsWaveRoofReport roof = {0};
+        CHECK(ss_calibrate_wave_ws(&ws, &roof, 42u) && roof.selected_wave > 0u, "calibrate wave ws");
+        ss_ipr_workspace_free(&ws);
+    }
+
+    /* 4. IMP-5 Coalescing SsFreeList (fragments==1, leaked==0) */
+    {
+        SsFreeInterval backing[64];
+        SsFreeList fl = {0};
+        CHECK(ss_freelist_init_fixed(&fl, backing, 64u, 1024u), "freelist fixed init");
+        uint32_t starts[16], lens[16];
+        int ok = 1;
+        for (int i = 0; i < 16; ++i) {
+            lens[i] = (uint32_t)(16 + (i % 5) * 8);
+            ok &= ss_freelist_alloc(&fl, lens[i], &starts[i]);
+        }
+        CHECK(ok && fl.allocated_slots > 0u, "freelist alloc 16 blocks");
+        /* Free in scrambled order (evens first, then odds) to stress both left & right coalescing */
+        for (int i = 0; i < 16; i += 2) ok &= ss_freelist_free(&fl, starts[i], lens[i]);
+        CHECK(ok && ss_freelist_fragments(&fl) > 1u, "freelist fragmented mid-flight");
+        /* Negative control: double-free rejected fail-closed */
+        CHECK(!ss_freelist_free(&fl, starts[0], lens[0]), "negative_control: freelist double-free refused");
+        for (int i = 1; i < 16; i += 2) ok &= ss_freelist_free(&fl, starts[i], lens[i]);
+        CHECK(ok && ss_freelist_fragments(&fl) == 1u && fl.allocated_slots == 0u
+              && fl.intervals[0].start == 0u && fl.intervals[0].len == 1024u,
+              "IMP-5 freelist coalesces to fragments==1 and leaked==0");
+        ss_freelist_destroy(&fl);
+    }
+
+    /* 5. Fixed-slab N5 SsXorFrame (0 hot malloc, memcmp==0 unfold) */
+    {
+        enum { SLAB_N = 128, CAP = 32 };
+        SsCarrier16 slab[SLAB_N], snapshot[SLAB_N];
+        for (int i = 0; i < SLAB_N; ++i) {
+            for (int w = 0; w < 4; ++w) slab[i].w[w] = (uint32_t)rng();
+        }
+        memcpy(snapshot, slab, sizeof(slab));
+        uint32_t idx_buf[CAP];
+        SsCarrier16 delta_buf[CAP];
+        SsXorFrame f = {0};
+        CHECK(ss_xor_frame_init_fixed(&f, idx_buf, delta_buf, CAP, 7u), "xor frame fixed init");
+        int ok = 1;
+        for (int i = 0; i < CAP; ++i) {
+            SsCarrier16 next = {{ (uint32_t)rng(), (uint32_t)rng(), (uint32_t)rng(), (uint32_t)rng() }};
+            ok &= ss_xor_frame_apply(&f, slab, (uint32_t)(i * 3 % SLAB_N), next);
+        }
+        CHECK(ok && f.count == CAP && memcmp(slab, snapshot, sizeof(slab)) != 0, "xor frame mutated slab");
+        /* Capacity limit enforced fail-closed on fixed backing */
+        SsCarrier16 extra = {{1u, 2u, 3u, 4u}};
+        CHECK(!ss_xor_frame_apply(&f, slab, 0u, extra), "negative_control: fixed xor frame refuses overflow");
+        ss_xor_frame_unfold(&f, slab);
+        CHECK(f.count == 0u && memcmp(slab, snapshot, sizeof(slab)) == 0,
+              "N5 xor frame unfold restores slab bit-exact (memcmp==0)");
+        ss_xor_frame_destroy(&f);
+    }
+
+    /* 6. N4 Full-H32 Dual-Slab (1.00x outer scout / 2.00x inner master) + N3a 0 B trits */
+    {
+        float x[32], out_scout[32], out_master[32];
+        for (int i = 0; i < 32; ++i) {
+            x[i] = sinf((float)i * 0.37f) * 1.25f + cosf((float)i * 0.13f) * 0.45f;
+        }
+        SsCarrier16 outer4[4], inner4[4];
+        const uint32_t key = 0x51a70c0du;
+        const float exp_step = 0.25f;
+        ss_n4_seal_block32(x, outer4, inner4, 3u, SS_N3A_TRIT_VERIFIED, key, 31.0f, 31.0f, exp_step);
+        uint32_t trit_o = 99u, trit_m = 99u;
+        CHECK(ss_n4_decode_block32(outer4, inner4, 3u, key, 0, exp_step, out_scout, &trit_o)
+              && trit_o == SS_N3A_TRIT_VERIFIED, "N4 1.00x outer scout decode + N3a trit==2");
+        CHECK(ss_n4_decode_block32(outer4, inner4, 3u, key, 1, exp_step, out_master, &trit_m)
+              && trit_m == SS_N3A_TRIT_VERIFIED, "N4 2.00x inner master decode + N3a trit==2");
+        double err_scout = 0.0, err_master = 0.0;
+        for (int i = 0; i < 32; ++i) {
+            double ds = (double)out_scout[i] - (double)x[i];
+            double dm = (double)out_master[i] - (double)x[i];
+            err_scout += ds * ds;
+            err_master += dm * dm;
+        }
+        CHECK(err_master < err_scout * 0.05 && err_master < 1e-4,
+              "N4 2.00x inner master sharply refines 1.00x outer scout");
+        /* Negative control: single-bit tamper in outer or inner slab rejected */
+        outer4[1].w[0] ^= 1u;
+        CHECK(!ss_n4_decode_block32(outer4, inner4, 3u, key, 0, exp_step, out_scout, NULL),
+              "negative_control: N4 outer bit flip caught");
+        outer4[1].w[0] ^= 1u;
+        inner4[2].w[3] ^= 1u;
+        CHECK(!ss_n4_decode_block32(outer4, inner4, 3u, key, 1, exp_step, out_master, NULL),
+              "negative_control: N4 inner bit flip caught");
+        inner4[2].w[3] ^= 1u;
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--vectors")) {
         vectors();
@@ -472,6 +619,7 @@ int main(int argc, char **argv) {
     }
     correctness();
     overlay_correctness();
+    roofline_and_merlin_correctness();
     printf("correctness: %d checks, %d failures\n", checks, failures);
     timing(argc > 1 ? (size_t)strtoul(argv[1], NULL, 10) : 64u);
     return failures ? 1 : 0;

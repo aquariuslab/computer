@@ -523,6 +523,70 @@ void ss_overlay_tx_free(SsOverlayTx *tx);
 int ss_overlay_vault_compact(const SsOverlayVault *ov, const uint8_t key[16],
                              size_t need_bytes, SsOverlayVault *out);
 
+/* ── 13. IMP-5 Coalescing Interval Free-List & Fixed-Slab N5 XOR Frame ────── */
+
+typedef struct {
+    uint32_t start;
+    uint32_t len;
+} SsFreeInterval;
+
+typedef struct {
+    SsFreeInterval *intervals;
+    size_t          count;
+    size_t          cap;
+    uint32_t        total_slots;
+    uint32_t        allocated_slots;
+    int             fixed_backing;
+} SsFreeList;
+
+typedef struct {
+    uint32_t    *indices;
+    SsCarrier16 *xor_deltas;
+    size_t       count;
+    size_t       cap;
+    uint64_t     parent_epoch;
+    int          fixed_backing;
+} SsXorFrame;
+
+int    ss_freelist_init(SsFreeList *fl, uint32_t total_slots);
+int    ss_freelist_init_fixed(SsFreeList *fl, SsFreeInterval *buf, size_t cap, uint32_t total_slots);
+void   ss_freelist_destroy(SsFreeList *fl);
+int    ss_freelist_alloc(SsFreeList *fl, uint32_t count, uint32_t *start_out);
+int    ss_freelist_free(SsFreeList *fl, uint32_t start, uint32_t count);
+size_t ss_freelist_fragments(const SsFreeList *fl);
+
+int  ss_xor_frame_init(SsXorFrame *f, uint64_t parent_epoch);
+int  ss_xor_frame_init_fixed(SsXorFrame *f, uint32_t *idx_buf, SsCarrier16 *delta_buf,
+                             size_t cap, uint64_t parent_epoch);
+void ss_xor_frame_destroy(SsXorFrame *f);
+int  ss_xor_frame_apply(SsXorFrame *f, SsCarrier16 *slab, uint32_t idx, SsCarrier16 val);
+void ss_xor_frame_unfold(SsXorFrame *f, SsCarrier16 *slab);
+
+/* ── 14. N4 Full-H32 Dual-Slab (1.00x Scout / 2.00x Master) & N3a 0 B Trits ─ */
+
+enum {
+    SS_N3A_TRIT_BASE     = 0u, /* Immutable / base knowledge carrier */
+    SS_N3A_TRIT_PROPOSED = 1u, /* Peer-proposed speculative carrier */
+    SS_N3A_TRIT_VERIFIED = 2u  /* Quorum-verified & committed carrier */
+};
+
+/* Orthonormal 32-point Walsh-Hadamard transform (in place). */
+void ss_fwht32(float v[32]);
+
+/* Seals a 32-float weight/state block into dual Pass-H slabs:
+ *   outer4[4]: 1.00x frozen scout slab carrying N3a trust_trit (0 B extra metadata)
+ *   inner4[4]: 2.00x spectral residual master slab carrying (trust_trit + 1) % 3 */
+void ss_n4_seal_block32(const float x[32], SsCarrier16 outer4[4], SsCarrier16 inner4[4],
+                        uint32_t blk_id, uint32_t trust_trit, uint32_t key,
+                        float qmax_o, float qmax_i, float exp_step);
+
+/* Fail-closed authenticated decode of a 32-float N4 Full-H32 block.
+ * use_inner == 0 decodes 1.00x outer scout slab only; use_inner != 0 adds 2.00x inner residual
+ * and enforces N3a trit coupling. Returns 1 on authentic decode, 0 on rejection. */
+int ss_n4_decode_block32(const SsCarrier16 outer4[4], const SsCarrier16 inner4[4],
+                         uint32_t blk_id, uint32_t key, int use_inner, float exp_step,
+                         float out32[32], uint32_t *trust_trit_out);
+
 #ifdef __cplusplus
 }
 #endif

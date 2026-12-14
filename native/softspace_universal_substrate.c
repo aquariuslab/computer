@@ -3205,3 +3205,309 @@ int ss_overlay_vault_compact(const SsOverlayVault *ov, const uint8_t key[16],
     *out = next;
     return 1;
 }
+
+/* ── 13. IMP-5 Coalescing Interval Free-List & Fixed-Slab N5 XOR Frame ────── */
+
+_Static_assert(sizeof(SsFreeInterval) == 8, "SsFreeInterval occupies 8 bytes");
+
+int ss_freelist_init(SsFreeList *fl, uint32_t total_slots) {
+    if (!fl || total_slots == 0u) return 0;
+    fl->cap = 16u;
+    fl->intervals = (SsFreeInterval *)malloc(fl->cap * sizeof(SsFreeInterval));
+    if (!fl->intervals) {
+        memset(fl, 0, sizeof(*fl));
+        return 0;
+    }
+    fl->count = 1u;
+    fl->intervals[0].start = 0u;
+    fl->intervals[0].len = total_slots;
+    fl->total_slots = total_slots;
+    fl->allocated_slots = 0u;
+    fl->fixed_backing = 0;
+    return 1;
+}
+
+int ss_freelist_init_fixed(SsFreeList *fl, SsFreeInterval *buf, size_t cap, uint32_t total_slots) {
+    if (!fl || !buf || cap == 0u || total_slots == 0u) return 0;
+    fl->intervals = buf;
+    fl->cap = cap;
+    fl->count = 1u;
+    fl->intervals[0].start = 0u;
+    fl->intervals[0].len = total_slots;
+    fl->total_slots = total_slots;
+    fl->allocated_slots = 0u;
+    fl->fixed_backing = 1;
+    return 1;
+}
+
+void ss_freelist_destroy(SsFreeList *fl) {
+    if (!fl) return;
+    if (!fl->fixed_backing) free(fl->intervals);
+    memset(fl, 0, sizeof(*fl));
+}
+
+int ss_freelist_alloc(SsFreeList *fl, uint32_t count, uint32_t *start_out) {
+    if (!fl || !fl->intervals || count == 0u) return 0;
+    for (size_t i = 0; i < fl->count; ++i) {
+        if (fl->intervals[i].len >= count) {
+            uint32_t s = fl->intervals[i].start;
+            fl->intervals[i].start += count;
+            fl->intervals[i].len -= count;
+            if (fl->intervals[i].len == 0u) {
+                if (i + 1u < fl->count) {
+                    memmove(&fl->intervals[i], &fl->intervals[i + 1u],
+                            (fl->count - i - 1u) * sizeof(SsFreeInterval));
+                }
+                --fl->count;
+            }
+            fl->allocated_slots += count;
+            if (start_out) *start_out = s;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int ss_freelist_free(SsFreeList *fl, uint32_t start, uint32_t count) {
+    if (!fl || !fl->intervals || count == 0u) return 0;
+    if (start > fl->total_slots || count > fl->total_slots - start) return 0;
+    if (count > fl->allocated_slots) return 0;
+    size_t pos = 0;
+    while (pos < fl->count && fl->intervals[pos].start < start) ++pos;
+    /* Fail-closed overlap / double-free check */
+    if (pos > 0 && fl->intervals[pos - 1u].start + fl->intervals[pos - 1u].len > start) return 0;
+    if (pos < fl->count && start + count > fl->intervals[pos].start) return 0;
+
+    int merge_left = (pos > 0 && fl->intervals[pos - 1u].start + fl->intervals[pos - 1u].len == start);
+    int merge_right = (pos < fl->count && start + count == fl->intervals[pos].start);
+    if (merge_left && merge_right) {
+        fl->intervals[pos - 1u].len += count + fl->intervals[pos].len;
+        if (pos + 1u < fl->count) {
+            memmove(&fl->intervals[pos], &fl->intervals[pos + 1u],
+                    (fl->count - pos - 1u) * sizeof(SsFreeInterval));
+        }
+        --fl->count;
+    } else if (merge_left) {
+        fl->intervals[pos - 1u].len += count;
+    } else if (merge_right) {
+        fl->intervals[pos].start = start;
+        fl->intervals[pos].len += count;
+    } else {
+        if (fl->count == fl->cap) {
+            if (fl->fixed_backing) return 0;
+            size_t ncap = fl->cap * 2u;
+            SsFreeInterval *ni = (SsFreeInterval *)realloc(fl->intervals, ncap * sizeof(SsFreeInterval));
+            if (!ni) return 0;
+            fl->intervals = ni;
+            fl->cap = ncap;
+        }
+        if (pos < fl->count) {
+            memmove(&fl->intervals[pos + 1u], &fl->intervals[pos],
+                    (fl->count - pos) * sizeof(SsFreeInterval));
+        }
+        fl->intervals[pos].start = start;
+        fl->intervals[pos].len = count;
+        ++fl->count;
+    }
+    fl->allocated_slots -= count;
+    return 1;
+}
+
+size_t ss_freelist_fragments(const SsFreeList *fl) {
+    return fl ? fl->count : 0u;
+}
+
+int ss_xor_frame_init(SsXorFrame *f, uint64_t parent_epoch) {
+    if (!f) return 0;
+    f->cap = 64u;
+    f->count = 0u;
+    f->parent_epoch = parent_epoch;
+    f->fixed_backing = 0;
+    f->indices = (uint32_t *)malloc(f->cap * sizeof(uint32_t));
+    f->xor_deltas = (SsCarrier16 *)malloc(f->cap * sizeof(SsCarrier16));
+    if (!f->indices || !f->xor_deltas) {
+        free(f->indices);
+        free(f->xor_deltas);
+        memset(f, 0, sizeof(*f));
+        return 0;
+    }
+    return 1;
+}
+
+int ss_xor_frame_init_fixed(SsXorFrame *f, uint32_t *idx_buf, SsCarrier16 *delta_buf,
+                            size_t cap, uint64_t parent_epoch) {
+    if (!f || !idx_buf || !delta_buf || cap == 0u) return 0;
+    f->indices = idx_buf;
+    f->xor_deltas = delta_buf;
+    f->count = 0u;
+    f->cap = cap;
+    f->parent_epoch = parent_epoch;
+    f->fixed_backing = 1;
+    return 1;
+}
+
+void ss_xor_frame_destroy(SsXorFrame *f) {
+    if (!f) return;
+    if (!f->fixed_backing) {
+        if (f->xor_deltas) ss_secure_zero_impl(f->xor_deltas, f->cap * sizeof(SsCarrier16));
+        free(f->indices);
+        free(f->xor_deltas);
+    }
+    memset(f, 0, sizeof(*f));
+}
+
+int ss_xor_frame_apply(SsXorFrame *f, SsCarrier16 *slab, uint32_t idx, SsCarrier16 val) {
+    if (!f || !slab || !f->indices || !f->xor_deltas) return 0;
+    if (f->count == f->cap) {
+        if (f->fixed_backing) return 0;
+        size_t ncap = f->cap * 2u;
+        uint32_t *ni = (uint32_t *)realloc(f->indices, ncap * sizeof(uint32_t));
+        if (!ni) return 0;
+        f->indices = ni;
+        SsCarrier16 *nd = (SsCarrier16 *)realloc(f->xor_deltas, ncap * sizeof(SsCarrier16));
+        if (!nd) return 0;
+        f->xor_deltas = nd;
+        f->cap = ncap;
+    }
+    SsCarrier16 d = ss_xor_carrier(slab[idx], val);
+    f->indices[f->count] = idx;
+    f->xor_deltas[f->count] = d;
+    ++f->count;
+    slab[idx] = ss_xor_carrier(slab[idx], d);
+    return 1;
+}
+
+void ss_xor_frame_unfold(SsXorFrame *f, SsCarrier16 *slab) {
+    if (!f || !slab || !f->indices || !f->xor_deltas) return;
+    for (size_t i = f->count; i > 0u; --i) {
+        uint32_t idx = f->indices[i - 1u];
+        slab[idx] = ss_xor_carrier(slab[idx], f->xor_deltas[i - 1u]);
+    }
+    f->count = 0u;
+}
+
+/* ── 14. N4 Full-H32 Dual-Slab (1.00x Scout / 2.00x Master) & N3a 0 B Trits ─ */
+
+void ss_fwht32(float v[32]) {
+    if (!v) return;
+    for (int len = 1; len < 32; len <<= 1) {
+        for (int i = 0; i < 32; i += (len << 1)) {
+            for (int j = 0; j < len; ++j) {
+                float a = v[i + j];
+                float b = v[i + j + len];
+                v[i + j] = a + b;
+                v[i + j + len] = a - b;
+            }
+        }
+    }
+    const float inv = 0.17677669529663688f; /* 1 / sqrt(32) */
+    for (int i = 0; i < 32; ++i) v[i] *= inv;
+}
+
+static inline uint64_t ss_n4_pack8_s6(const int8_t q[8], uint8_t exp8) {
+    uint64_t b = (uint64_t)exp8;
+    for (int i = 0; i < 8; ++i) {
+        b |= ((uint64_t)((int)q[i] + 32) & UINT64_C(0x3f)) << (8 + 6 * i);
+    }
+    return b;
+}
+
+static inline void ss_n4_unpack8_s6(uint64_t b, int8_t q[8], uint8_t *exp8) {
+    *exp8 = (uint8_t)(b & 0xffu);
+    for (int i = 0; i < 8; ++i) {
+        q[i] = (int8_t)((int)((b >> (8 + 6 * i)) & UINT64_C(0x3f)) - 32);
+    }
+}
+
+void ss_n4_seal_block32(const float x[32], SsCarrier16 outer4[4], SsCarrier16 inner4[4],
+                        uint32_t blk_id, uint32_t trust_trit, uint32_t key,
+                        float qmax_o, float qmax_i, float exp_step) {
+    if (!x || !outer4 || !inner4 || qmax_o <= 0.0f || qmax_i <= 0.0f || exp_step <= 0.0f) return;
+    float h[32];
+    memcpy(h, x, 32u * sizeof(float));
+    ss_fwht32(h);
+
+    float mx = 1e-12f;
+    for (int i = 0; i < 32; ++i) {
+        float a = fabsf(h[i]);
+        if (a > mx) mx = a;
+    }
+    int eo = (int)ceilf(log2f(mx / qmax_o) / exp_step);
+    if (eo < -124) eo = -124;
+    if (eo >  124) eo =  124;
+    float so = powf(2.0f, (float)eo * exp_step);
+    float inv_so = 1.0f / so;
+
+    int8_t qo[32], qi[32];
+    float res[32], mxr = 1e-12f;
+    for (int i = 0; i < 32; ++i) {
+        long ql = lrintf(h[i] * inv_so);
+        if (ql < -31) ql = -31;
+        if (ql >  31) ql =  31;
+        qo[i] = (int8_t)ql;
+        res[i] = h[i] - (float)ql * so;
+        float ar = fabsf(res[i]);
+        if (ar > mxr) mxr = ar;
+    }
+    int ei = (int)ceilf(log2f(mxr / qmax_i) / exp_step);
+    if (ei < -124) ei = -124;
+    if (ei >  124) ei =  124;
+    float si = powf(2.0f, (float)ei * exp_step);
+    float inv_si = 1.0f / si;
+    for (int i = 0; i < 32; ++i) {
+        long ql = lrintf(res[i] * inv_si);
+        if (ql < -31) ql = -31;
+        if (ql >  31) ql =  31;
+        qi[i] = (int8_t)ql;
+    }
+    uint8_t ebo = (uint8_t)(eo + 128);
+    uint8_t ebi = (uint8_t)(ei + 128);
+    uint32_t t_outer = trust_trit % 3u;
+    uint32_t t_inner = (t_outer + 1u) % 3u;
+    for (int p = 0; p < 4; ++p) {
+        outer4[p] = ss_pack_carrier(ss_n4_pack8_s6(&qo[p * 8], ebo), t_outer,
+                                    blk_id * 8u + (uint32_t)p, key);
+        inner4[p] = ss_pack_carrier(ss_n4_pack8_s6(&qi[p * 8], ebi), t_inner,
+                                    blk_id * 8u + 4u + (uint32_t)p, key ^ 0x5a5a5a5au);
+    }
+}
+
+int ss_n4_decode_block32(const SsCarrier16 outer4[4], const SsCarrier16 inner4[4],
+                         uint32_t blk_id, uint32_t key, int use_inner, float exp_step,
+                         float out32[32], uint32_t *trust_trit_out) {
+    if (!outer4 || !out32 || exp_step <= 0.0f) return 0;
+    float h[32];
+    uint32_t first_t = 0u;
+    for (int p = 0; p < 4; ++p) {
+        uint32_t to = (outer4[p].w[2] >> 10) & 3u;
+        if (to >= 3u || !ss_valid_carrier(outer4[p], to, blk_id * 8u + (uint32_t)p, key)) {
+            return 0;
+        }
+        if (p == 0) first_t = to;
+        else if (to != first_t) return 0;
+        uint64_t bo = ss_extract_carrier(outer4[p], blk_id * 8u + (uint32_t)p);
+        int8_t qo[8];
+        uint8_t ebo = 0u;
+        ss_n4_unpack8_s6(bo, qo, &ebo);
+        float so = powf(2.0f, (float)((int)ebo - 128) * exp_step);
+        for (int k = 0; k < 8; ++k) h[p * 8 + k] = (float)qo[k] * so;
+
+        if (use_inner && inner4) {
+            uint32_t ti = (inner4[p].w[2] >> 10) & 3u;
+            if (ti != ((to + 1u) % 3u)
+                || !ss_valid_carrier(inner4[p], ti, blk_id * 8u + 4u + (uint32_t)p, key ^ 0x5a5a5a5au)) {
+                return 0;
+            }
+            uint64_t bi = ss_extract_carrier(inner4[p], blk_id * 8u + 4u + (uint32_t)p);
+            int8_t qi[8];
+            uint8_t ebi = 0u;
+            ss_n4_unpack8_s6(bi, qi, &ebi);
+            float si = powf(2.0f, (float)((int)ebi - 128) * exp_step);
+            for (int k = 0; k < 8; ++k) h[p * 8 + k] += (float)qi[k] * si;
+        }
+    }
+    ss_fwht32(h);
+    memcpy(out32, h, 32u * sizeof(float));
+    if (trust_trit_out) *trust_trit_out = first_t;
+    return 1;
+}
