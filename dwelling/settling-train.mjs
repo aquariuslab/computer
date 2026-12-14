@@ -45,7 +45,7 @@ const fsn = await imp('frozenSolverNode');
 const rc = await imp('recursiveController');
 
 const HIDDEN = 12;
-const PRICES = [2000, 4000, 8000];
+const PRICES = [4000, 8000, 16000, 32000];
 const FIT_SALT_BASE = 0x5E77_1E00n;
 const EVAL_SALT_BASE = 0x0E7A_1000n;
 

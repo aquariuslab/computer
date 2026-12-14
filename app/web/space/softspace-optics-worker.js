@@ -77,6 +77,19 @@ function loadFrameInputs(ex, msg, reserveBytes) {
   if ((dirtyMask & DIRTY_HARMONICS) !== 0 && msg.harmonics && msg.harmonics.length > 0) {
     new Float32Array(buf, ex.ss_opt_harmonics_ptr(), msg.harmonics.length).set(msg.harmonics);
   }
+  if (
+    msg.splatBytes &&
+    msg.splatBytes.byteLength > 0 &&
+    typeof ex.ss_opt_splat_ptr === 'function' &&
+    typeof ex.ss_opt_load_splat === 'function'
+  ) {
+    const splatLen = msg.splatBytes.byteLength >>> 0;
+    const splatPtr = ex.ss_opt_splat_ptr(splatLen);
+    if (!splatPtr) return false;
+    // Re-read ex.memory.buffer because ss_opt_splat_ptr may grow WASM linear memory lazily on first Mode 3 load
+    new Uint8Array(ex.memory.buffer, splatPtr, splatLen).set(msg.splatBytes);
+    if (!ex.ss_opt_load_splat(splatLen)) return false;
+  }
   return true;
 }
 
