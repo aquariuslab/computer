@@ -3,7 +3,10 @@
  *            softspace_universal_substrate.c -lm -o seal_test
  * Run:   ./seal_test [megabytes, default 64]
  *        ./seal_test --vectors   (JSON vectors shared with the TypeScript mirror) */
+/* clock_gettime / CLOCK_MONOTONIC under -std=c11 (glibc, musl, Darwin); set before the first header */
+#ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include "softspace_universal_substrate.h"
 
 #include <stdio.h>

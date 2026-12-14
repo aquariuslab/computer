@@ -1,4 +1,7 @@
+/* clock_gettime / CLOCK_MONOTONIC under -std=c11 (glibc, musl, Darwin); set before the first header */
+#ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include "softspace_universal_substrate.h"
 #include "softspace_ct.h"
 

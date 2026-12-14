@@ -27,6 +27,10 @@ endif
 
 SUBSTRATE_OBJ := $(LIB_DIR)/softspace_universal_substrate.o
 OPTICS_OBJ    := $(LIB_DIR)/softspace_optics_wasm.o
+# One rounding per floating-point operation in the optical kernel on every compiler, so the native
+# object and the wasm32 build give identical bytes. Clang also takes this from the pragma in the
+# source; GCC has no such pragma and takes it from this flag.
+OPTICS_FP     := -ffp-contract=off
 EXAMPLE_BIN   := $(BIN_DIR)/native_c_app
 
 # `make wasm` builds the freestanding wasm32-simd128 optical kernel (0 imports, no libc, no libm)
@@ -54,7 +58,7 @@ $(SUBSTRATE_OBJ): softspace_universal_substrate.c $(INC_DIR)/softspace_universal
 
 $(OPTICS_OBJ): softspace_optics_wasm.c $(INC_DIR)/softspace_optics_wasm.h
 	@mkdir -p $(LIB_DIR)
-	$(CC) $(CFLAGS) -c softspace_optics_wasm.c -o $(OPTICS_OBJ)
+	$(CC) $(CFLAGS) $(OPTICS_FP) -c softspace_optics_wasm.c -o $(OPTICS_OBJ)
 
 $(SHARED_LIB): aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(INC_DIR)/aquarius.h $(INC_DIR)/softspace_universal_substrate.h $(INC_DIR)/softspace_optics_wasm.h
 	@mkdir -p $(LIB_DIR)

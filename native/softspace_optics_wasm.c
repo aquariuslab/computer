@@ -12,8 +12,13 @@
 #include "../include/softspace_optics_wasm.h"
 
 /* One rounding per operation on every target: the native library and the wasm32 lanes then
- * produce identical bytes (AArch64 would otherwise fuse a * b + c into a single-rounding fma). */
+ * produce identical bytes (AArch64 would otherwise fuse a * b + c into a single-rounding fma).
+ * Clang implements the ISO pragma. GCC does not (it reports the pragma under -Wunknown-pragmas):
+ * its ISO modes, -std=c11 here, already default to -ffp-contract=off, and native/Makefile passes
+ * that flag explicitly when it builds this file. */
+#if defined(__clang__) || !defined(__GNUC__)
 #pragma STDC FP_CONTRACT OFF
+#endif
 
 #ifndef __wasm__
 #include <stdlib.h>

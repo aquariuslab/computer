@@ -29,6 +29,22 @@
  * input tape (length, bytes), probe addresses (count; addresses: words read at the end, before
  * the rewind). Response on stdout: the payload (record, then output) and its frame.
  */
+/* Feature-test macros, set before the first system header. This host is built with -std=c11, which
+   on glibc and musl leaves only ISO C visible, and on Darwin hides the BSD names once a POSIX level
+   is chosen:
+     _POSIX_C_SOURCE 200809L   clock_gettime, CLOCK_MONOTONIC and struct timespec (now_ms)
+     _DEFAULT_SOURCE           MAP_ANON / MAP_ANONYMOUS and MAP_NORESERVE on glibc and musl
+     _DARWIN_C_SOURCE          MAP_ANON on Darwin, beside _POSIX_C_SOURCE
+   A build that already chose a level (-D...) keeps its choice. */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +53,10 @@
 #include <sys/mman.h>
 #include <dlfcn.h>
 #include "softspace_universal_substrate.h"
+
+#if !defined(MAP_ANON) && defined(MAP_ANONYMOUS)
+#define MAP_ANON MAP_ANONYMOUS
+#endif
 
 /* the egress of this host: bytes go to one buffer, written once at the end */
 static unsigned char *egress_buf;
@@ -73,16 +93,33 @@ static uint64_t bits_value, bits_tag, bits_place, bits_control, bits_device, mem
 static uint8_t *ulog; static size_t ulen, ucap;
 /* the log and the entry starts are reserved once as address space (pages are committed as they are
    touched), so they grow without ever being copied */
-static void *reserve_space(size_t bytes) {
-  void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  if (p == MAP_FAILED) { p = malloc(bytes < ((size_t)1 << 30) ? bytes : ((size_t)1 << 30)); if (!p) exit(3); }
+/* *got is the space that was reserved: the request, or what the fallback could take. The callers keep
+   it as their capacity, so a host that refuses the reservation ends a long run with exit 3 at that
+   capacity and never writes past it. Linux refuses a reservation larger than RAM and swap under its
+   default overcommit rule unless the mapping is MAP_NORESERVE. */
+static void *reserve_space(size_t bytes, size_t *got) {
+  void *p = MAP_FAILED;
+#ifdef MAP_ANON
+  int flags = MAP_PRIVATE | MAP_ANON;
+#ifdef MAP_NORESERVE
+  flags |= MAP_NORESERVE;
+#endif
+  p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, flags, -1, 0);
+#endif
+  if (p == MAP_FAILED) {
+    if (bytes > ((size_t)1 << 30)) bytes = (size_t)1 << 30;
+    p = malloc(bytes);
+    if (!p) exit(3);
+  }
+  *got = bytes;
   return p;
 }
 #define LOG_SPACE ((size_t)1 << 36)
 static inline void uput(const void *p, size_t n) {
   if (__builtin_expect(ulen + n > ucap, 0)) {
     if (ulog) exit(3);
-    ulog = reserve_space(LOG_SPACE); ucap = LOG_SPACE;
+    ulog = reserve_space(LOG_SPACE, &ucap);
+    if (ulen + n > ucap) exit(3);
   }
   memcpy(ulog + ulen, p, n);
   ulen += n;
@@ -596,7 +633,7 @@ static inline __attribute__((always_inline)) int step_k(const int keep) {
   if (next == p + 4) kind |= K_FT;
   {
     /* one fixed-size copy (the log is reserved address space, with room past its end) */
-    if (__builtin_expect(ulen + 18 > ucap, 0)) { if (ulog) exit(3); ulog = reserve_space(LOG_SPACE); ucap = LOG_SPACE; }
+    if (__builtin_expect(ulen + 18 > ucap, 0)) { if (ulog) exit(3); ulog = reserve_space(LOG_SPACE, &ucap); if (ulen + 18 > ucap) exit(3); }
     uint8_t rec[18];
     memcpy(rec, &kind, 2);
     memcpy(rec + 2, extra, 16);
@@ -653,7 +690,7 @@ static int run(uint32_t halt, uint64_t limit) {
   for (;;) {
     if (syscon_set || pc == halt) return 1;
     if (steps >= limit) { snprintf(reason, sizeof reason, "step limit reached"); return 0; }
-    if (__builtin_expect(nstarts == cstarts, 0)) { if (starts) exit(3); cstarts = (size_t)1 << 33; starts = reserve_space(cstarts * 4); }
+    if (__builtin_expect(nstarts == cstarts, 0)) { if (starts) exit(3); size_t got; starts = reserve_space(((size_t)1 << 33) * 4, &got); cstarts = got / 4; }
     const size_t s0 = ulen;
     if (!step()) return 0;
     starts[nstarts++] = (uint32_t)s0;
