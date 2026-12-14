@@ -1,0 +1,15 @@
+{
+  "schema": "plato.canonical.crystal.v1",
+  "release": 1,
+  "sha256": "98450a97ca2a9839d4e18d5c0f71cc0bef6d17daac9e11e0c1166b22517cbb2d",
+  "bytes": 6086436,
+  "epoch": 433,
+  "payloadBytes": 2662785,
+  "imageDigest": "81a12800b1010000be679b36eecd050038d81f3f3c65303fa20a343f9c3ec62127426f3f78c46d3f86f8783fb57298bef31e373fc49d3b3f0b7b073f837e8ee7",
+  "file": "/dwelling/founding-crystal.mcry",
+  "vaultSealHex": "e9194f1423031cf5567e98a7",
+  "operators": 350,
+  "execVerifiedOperators": 296,
+  "pathways": 256,
+  "savedModules": 96
+}

@@ -1,14 +1,23 @@
 // aquarius computer: offline-first service worker.
 //
-// `npm run build` rewrites the two marked lines below with the exact list of every file in
-// dist/client (HTML shell, JS chunks, CSS, WASM, Linux 6.5.12 runtime image, /visualizer/*)
-// and a content hash of that list, so each deploy installs into its own cache.
+// `npm run build` rewrites the marked lines below with the exact list of every file in
+// dist/client (HTML shell, JS chunks, CSS, WASM, Linux 6.5.12 runtime image, /visualizer/*),
+// a content hash of that list, so each deploy installs into its own cache, and the digest of
+// the canonical crystal of that build.
+//
+// The canonical crystal is addressed by digest. The page reads /dwelling/canonical.json (network
+// first here, so a new release is seen at once) and asks for the image as
+// /dwelling/founding-crystal.mcry?d=<sha256>. This worker answers from its precache only when
+// that digest is the one it was built with; any other digest is read from the network and never
+// from an older cached image.
 // Install precaches the whole list atomically: once this worker is active, the computer,
 // terminals, Pass H / softerspace runtime, colony suite, and visualizer all load with the
 // network severed.
 
-const PRECACHE_VERSION = "dea254ac031ad4ca"; /*__AQ_PRECACHE_VERSION__*/
-const PRECACHE_URLS = ["/apple-touch-icon.png","/assets/index-BcPDwWS3.js","/assets/index-DvCsrbUb.css","/assets/vendor-react-CrowJ5J7.js","/components/","/components/manifest.json","/dwelling/founding-crystal.mcry","/dwelling/the-one.json","/favicon-16.png","/favicon-32.png","/favicon.ico","/favicon.svg","/icon-192.png","/icon-512.png","/","/llms.txt","/manifest.webmanifest","/robots.txt","/runtime/fixtures/a0-schedule/a0_lut3_schedule.bin","/runtime/fixtures/a0-schedule/a0_lut5_schedule.bin","/runtime/fixtures/a0-schedule/a0_schedule_manifest.json","/runtime/fixtures/a0-schedule/rv32_a0_vec_lop3_inline.h","/runtime/fixtures/boot/Image","/runtime/fixtures/boot/aquarius_16mb.dtb","/runtime/fixtures/disc-layer-015/disc_layer_optics_abi.schema.json","/runtime/fixtures/disc-layer-015/disc_layer_phase_abi.schema.json","/runtime/fixtures/disc-layer-015/disc_layer_phase_abi.v1.json","/runtime/fixtures/disc-layer-015/disc_layer_receipt.schema.json","/runtime/fixtures/disc-layer-015/observed_bpm_analysis.json","/runtime/fixtures/disc-layer-015/physical_disc_layer_receipt.json","/runtime/fixtures/disc-layer-015/validate_abi.mjs","/runtime/fixtures/geometry/cpu_fp32_runtime_receipt.json","/runtime/fixtures/geometry/historical_baselines.json","/runtime/fixtures/geometry/m1_metal_receipt.json","/runtime/fixtures/geometry/pass_d_fib200_init32.bin","/runtime/fixtures/geometry/pass_d_metal_receipt.json","/runtime/fixtures/geometry/pass_d_sig_lam.bin","/runtime/fixtures/geometry/pass_d_sig_psi.bin","/runtime/fixtures/geometry/pass_d_tab_psi_t_f2.bin","/runtime/fixtures/geometry/pass_d_tab_th_f2.bin","/runtime/fixtures/geometry/pass_g_tab_psi.bin","/runtime/fixtures/geometry/pass_g_tab_th.bin","/runtime/fixtures/geometry/pass_gh_metal_receipt.json","/runtime/fixtures/geometry/pass_h_tab_psi.bin","/runtime/fixtures/geometry/pass_h_tab_th.bin","/runtime/fixtures/geometry/tables_manifest.json","/runtime/fixtures/native-evidence/native_reference_registry.json","/runtime/fixtures/rv32-ir/gates_fetch.bin","/runtime/fixtures/rv32-ir/gates_post.bin","/runtime/fixtures/rv32-ir/gates_pre.bin","/runtime/fixtures/rv32-ir/latches.bin","/runtime/fixtures/rv32-ir/levels.json","/runtime/fixtures/rv32-ir/manifest.json","/runtime/fixtures/rv32-ir/rv32-ir.schema.json","/sitemap.xml","/space/","/space/softspace-optics-worker.js","/space/softspace_optics.wasm","/visualizer/assets/colony-optical-engine.mjs","/visualizer/assets/poster-water.jpg","/visualizer/"]; /*__AQ_PRECACHE_MANIFEST__*/
+const PRECACHE_VERSION = "295b03b702c22eda"; /*__AQ_PRECACHE_VERSION__*/
+const PRECACHE_URLS = ["/apple-touch-icon.png","/assets/index-BIpG0319.css","/assets/index-BOd5FFEh.js","/assets/vendor-react-CrowJ5J7.js","/components/","/components/manifest.json","/dwelling/canonical.json","/dwelling/founding-crystal.mcry","/dwelling/the-one.json","/favicon-16.png","/favicon-32.png","/favicon.ico","/favicon.svg","/fonts/budmax.woff2","/icon-192.png","/icon-512.png","/","/llms.txt","/manifest.webmanifest","/robots.txt","/runtime/fixtures/a0-schedule/a0_lut3_schedule.bin","/runtime/fixtures/a0-schedule/a0_lut5_schedule.bin","/runtime/fixtures/a0-schedule/a0_schedule_manifest.json","/runtime/fixtures/a0-schedule/rv32_a0_vec_lop3_inline.h","/runtime/fixtures/boot/Image","/runtime/fixtures/boot/aquarius_16mb.dtb","/runtime/fixtures/disc-layer-015/disc_layer_optics_abi.schema.json","/runtime/fixtures/disc-layer-015/disc_layer_phase_abi.schema.json","/runtime/fixtures/disc-layer-015/disc_layer_phase_abi.v1.json","/runtime/fixtures/disc-layer-015/disc_layer_receipt.schema.json","/runtime/fixtures/disc-layer-015/observed_bpm_analysis.json","/runtime/fixtures/disc-layer-015/physical_disc_layer_receipt.json","/runtime/fixtures/disc-layer-015/validate_abi.mjs","/runtime/fixtures/geometry/cpu_fp32_runtime_receipt.json","/runtime/fixtures/geometry/historical_baselines.json","/runtime/fixtures/geometry/m1_metal_receipt.json","/runtime/fixtures/geometry/pass_d_fib200_init32.bin","/runtime/fixtures/geometry/pass_d_metal_receipt.json","/runtime/fixtures/geometry/pass_d_sig_lam.bin","/runtime/fixtures/geometry/pass_d_sig_psi.bin","/runtime/fixtures/geometry/pass_d_tab_psi_t_f2.bin","/runtime/fixtures/geometry/pass_d_tab_th_f2.bin","/runtime/fixtures/geometry/pass_g_tab_psi.bin","/runtime/fixtures/geometry/pass_g_tab_th.bin","/runtime/fixtures/geometry/pass_gh_metal_receipt.json","/runtime/fixtures/geometry/pass_h_tab_psi.bin","/runtime/fixtures/geometry/pass_h_tab_th.bin","/runtime/fixtures/geometry/tables_manifest.json","/runtime/fixtures/native-evidence/native_reference_registry.json","/runtime/fixtures/rv32-ir/gates_fetch.bin","/runtime/fixtures/rv32-ir/gates_post.bin","/runtime/fixtures/rv32-ir/gates_pre.bin","/runtime/fixtures/rv32-ir/latches.bin","/runtime/fixtures/rv32-ir/levels.json","/runtime/fixtures/rv32-ir/manifest.json","/runtime/fixtures/rv32-ir/rv32-ir.schema.json","/sitemap.xml","/space/","/space/softspace-optics-worker.js","/space/softspace_optics.wasm","/visualizer/assets/colony-optical-engine.mjs","/visualizer/assets/poster-water.jpg","/visualizer/"]; /*__AQ_PRECACHE_MANIFEST__*/
+// SHA-256 of the canonical crystal this worker was built with (dwelling/canonical.json).
+const CANONICAL_CRYSTAL_SHA256 = "98450a97ca2a9839d4e18d5c0f71cc0bef6d17daac9e11e0c1166b22517cbb2d"; /*__AQ_CANONICAL_SHA256__*/
 
 const CACHE_PREFIX = 'aquarius-computer-';
 const CACHE_NAME = `${CACHE_PREFIX}${PRECACHE_VERSION}`;
@@ -49,6 +58,7 @@ self.addEventListener('message', (event) => {
       type: 'aq-sw-status',
       version: PRECACHE_VERSION,
       files: PRECACHE_URLS.length,
+      canonicalCrystalSha256: CANONICAL_CRYSTAL_SHA256,
     });
   }
 });
@@ -91,6 +101,41 @@ async function handleNavigation(request, url) {
   }
 }
 
+const CANONICAL_CRYSTAL_PATH = '/dwelling/founding-crystal.mcry';
+const CANONICAL_MANIFEST_PATH = '/dwelling/canonical.json';
+
+/** The release pointer: from the network when it answers, from this build's precache when offline. */
+async function handleCanonicalManifest(request) {
+  try {
+    const res = await fetchWithTimeout(new Request(request.url, { cache: 'no-store' }), NAVIGATION_TIMEOUT_MS);
+    if (res && res.ok) return res;
+  } catch {
+    // offline: this build's own pointer
+  }
+  const cache = await caches.open(CACHE_NAME);
+  return (
+    (await cache.match(CANONICAL_MANIFEST_PATH)) ||
+    new Response('offline', { status: 503, headers: { 'content-type': 'text/plain' } })
+  );
+}
+
+/** The canonical image by digest: the precached image only for this build's digest, else the network. */
+async function handleCanonicalCrystal(request, url) {
+  const wanted = url.searchParams.get('d');
+  const cache = await caches.open(CACHE_NAME);
+  if (!wanted || wanted === CANONICAL_CRYSTAL_SHA256) {
+    const hit = await cache.match(CANONICAL_CRYSTAL_PATH);
+    if (hit) return hit;
+  }
+  try {
+    return await fetch(new Request(request.url, { cache: 'no-store' }));
+  } catch {
+    // offline and another digest was asked for: the page verifies the digest of what it receives
+    const hit = await cache.match(CANONICAL_CRYSTAL_PATH);
+    return hit || new Response('offline', { status: 503, headers: { 'content-type': 'text/plain' } });
+  }
+}
+
 async function handleAsset(request) {
   const cache = await caches.open(CACHE_NAME);
   const cached = await cache.match(request, { ignoreSearch: true });
@@ -112,6 +157,15 @@ self.addEventListener('fetch', (event) => {
 
   if (request.mode === 'navigate') {
     event.respondWith(handleNavigation(request, url));
+    return;
+  }
+
+  if (url.pathname === CANONICAL_MANIFEST_PATH) {
+    event.respondWith(handleCanonicalManifest(request));
+    return;
+  }
+  if (url.pathname === CANONICAL_CRYSTAL_PATH) {
+    event.respondWith(handleCanonicalCrystal(request, url));
     return;
   }
 
