@@ -1,0 +1,25 @@
+{
+  "id": "ch03-maxwell-fisheye-perfect-imaging",
+  "prefix": "mfe",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "geometric-optics",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Maxwell Fish-Eye Perfect Imaging from a Hidden SO(3) Symmetry",
+  "lawLine": "Fish-eye rays are disguised great circles.",
+  "opticalLaw": "The index n = 2/(1+r^2) is the round sphere seen through stereographic projection: every ray from P is a circle that refocuses on the conjugate point -P/|P|^2.",
+  "ioSignature": "int mfe_trace(double eps, const double *z0, double theta, int nsteps, double *traj, double *zend)",
+  "invariants": [
+    "Perfect imaging: every ray from P reaches P* = -P/|P|^2 at optical length pi",
+    "Rays are planar circles through P and P*; their stereographic lift is the great circle with normal M = (J2/2, -J1/2, J0)",
+    "Noether charges J0 = x py - y px, J1 = p.(1+x^2-y^2, 2xy), J2 = p.(2xy, 1-x^2+y^2) are conserved and |M| = 1",
+    "Optical length equals spherical arc length; Gauss-Legendre conserves the quadratic J0 to round-off and J1, J2 to O(h^6)",
+    "A detuned lens n = 2/(1+r^2)^(1+eps) fails to image and is rejected"
+  ],
+  "selfcheck": "mfe_selfcheck",
+  "port": "mfe_port",
+  "portMeaning": "x0 sets |P| in [0.35, 0.95], x1 the polar angle of P, x2 the launch angle within (0.55 pi, 1.45 pi) of the outward radial; y = [|P|, angle, psi, P*x, P*y, ray end x, ray end y, image error, J0, J1, J2, |M|-1].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

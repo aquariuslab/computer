@@ -1,0 +1,29 @@
+{
+  "id": "c91-phyllotaxis-macro-morphology",
+  "prefix": "pmm",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "biology-morphogenesis",
+  "author": "gemini-4-neon-xhigh",
+  "title": "Golden-Angle Phyllotaxis and Anisotropic Macro Surfel Morphology",
+  "lawLine": "Golden angle packs living forms evenly.",
+  "opticalLaw": "Constructs oriented anisotropic botanical surfels calibrated to macro-splat flatness and elongation. Feeds Mode 3 Gaussian optical synthesis directly.",
+  "ioSignature": "int pmm_build_phyllotaxis(int n, double radius, double dome, double div_angle, double flat, double elong, pmm_surfel *out, pmm_stats *stats)",
+  "invariants": [
+    "Radial Voronoi area per site pi*r_k^2 / (k + 0.5) stays constant across the dome",
+    "Interior nearest neighbors lie at exact Fibonacci parastichy lags (>= 95% hit rate)",
+    "Surface normal and radial growth tangent remain strictly orthogonal (< 1e-12)"
+  ],
+  "selfcheck": "pmm_selfcheck",
+  "port": "pmm_port",
+  "portMeaning": "Excites a constructible phyllotaxis dome with empirically calibrated surfel anisotropy and returns site count, Fibonacci lag fraction, packing CV, and aspect ratios in y.",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c91_anisotropic_gaussian_ewa_optics",
+      "sharedInvariant": "Constructed botanical surfel tangent frames and anisotropic scales feed strictly SPD 3D covariance projection.",
+      "transferLaw": "Phyllotaxis surfel fields project through EWA Gaussian optics into physically accurate living botanical forms without static asset playback."
+    }
+  ]
+}

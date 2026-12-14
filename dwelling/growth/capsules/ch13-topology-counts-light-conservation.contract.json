@@ -1,0 +1,28 @@
+{
+  "id": "ch13-topology-counts-light-conservation",
+  "prefix": "tcl",
+  "cycle": 91,
+  "stratum": 9,
+  "domain": "bridge-electromagnetism-x-algebraic-topology",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Topology Counts the Conservation Laws of Light on a Lattice 3-Torus",
+  "lawLine": "Light keeps 2N-2 local laws plus b1+b2.",
+  "opticalLaw": "A Maxwell field on a periodic cavity conserves one charge per cell up to two global relations, plus exactly as many electric and magnetic sheet fluxes as the.",
+  "ioSignature": "int tcl_count(int nx, int ny, int nz, int p, int c, int flip, int *out)",
+  "invariants": [
+    "For any Courant factor c != 0 over any field, the Yee map conserves (h, g) iff curl h = 0 and curl' g = 0",
+    "dim ker(M - I) = 2 (3N - rank curl) = (N - b0 + b1) + (N - b3 + b2) = 2N + 4 on the cubical 3-torus, Betti (1, 3, 3, 1)",
+    "Carbon's ch14 curl has GF(p) rank 2N - 2 and its update map has exactly 2N + 4 invariant directions (via ch05's rank engine)",
+    "Carbon's bit-reversible integer dynamics keeps div E, div B and the 6 harmonic sheet fluxes exactly constant; they span rank 2N + 4",
+    "A broken chain complex, c = 0 mod p, and rounding after the curl (magnetic monopoles) are rejected"
+  ],
+  "selfcheck": "tcl_selfcheck",
+  "port": "tcl_port",
+  "portMeaning": "x0..x2 choose grid sides in {2, 3, 4} (N <= 64), x3 a prime in {2, 3, 5, 7, 251}, x4 a Courant factor c != 0 mod p; y = [nx, ny, nz, N, p, c, b0..b3, rank curl, conservation laws, local Gauss charges, global harmonic fluxes, 2N + 4].",
+  "organ": null,
+  "dependsOn": [
+    "ch05-torsion-spectrometer-uct",
+    "ch14-integer-yee-maxwell-torus"
+  ],
+  "bridges": []
+}

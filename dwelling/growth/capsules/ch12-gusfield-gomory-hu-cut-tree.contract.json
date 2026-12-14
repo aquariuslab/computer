@@ -1,0 +1,23 @@
+{
+  "id": "ch12-gusfield-gomory-hu-cut-tree",
+  "prefix": "ghc",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "combinatorial-cut-geometry",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Gusfield Gomory-Hu Cut Tree and Ultrametric Min-Cut Duality",
+  "lawLine": "One tree encodes all pairwise min-cuts.",
+  "opticalLaw": "Bottleneck waveguide network capacities collapse from O(n^2) pairwise max-flows onto an (n-1)-edge ultrametric spanning tree whose single-edge removals isolate.",
+  "ioSignature": "int ghc_build_tree(int n, const int64_t *cap, int *parent_out, int64_t *fl_out)",
+  "invariants": [
+    "Every pairwise path bottleneck in T equals exact Edmonds-Karp and brute-force s-t max-flow min-cut across all n*(n-1)/2 vertex pairs",
+    "True cut-equivalence (via Gusfield Step 5 parent re-hanging): deleting bottleneck tree edge e* partitions V into (S, V\\S) with cap_G(S, V\\S) == w_T(e*)",
+    "Ultrametric min-cut triangle inequality lambda(a,c) >= min(lambda(a,b), lambda(b,c)) with at most n-1 distinct pairwise min-cuts"
+  ],
+  "selfcheck": "ghc_selfcheck",
+  "port": "ghc_port",
+  "portMeaning": "x modulates chord capacities on a multi-path network; y holds [global_mincut, max_tree_edge, sum_tree_weights, mincut_0_last, total_graph_cap, |V|].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

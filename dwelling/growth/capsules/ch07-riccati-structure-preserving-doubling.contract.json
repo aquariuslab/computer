@@ -1,0 +1,26 @@
+{
+  "id": "ch07-riccati-structure-preserving-doubling",
+  "prefix": "sda",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "optimal-control",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Discrete Riccati by Structure-Preserving Doubling with Certified Stabilizing Root",
+  "lawLine": "Doubling is dynamic programming squared.",
+  "opticalLaw": "The Riccati flow is a symplectic map on the Lagrangian Grassmannian; doubling composes it with itself, so each step doubles the horizon the way a lens doubles.",
+  "ioSignature": "int sda_solve(int n, int m, const double *A, const double *B, const double *Q, const double *R, double *P, double *K, double *hist)",
+  "invariants": [
+    "Doubling identity: the SDA iterate H_k equals the 2^k-th value-iteration (Riccati difference) iterate",
+    "DARE residual |Ric(P) - P| / |P| below 1e-12 with P symmetric positive semidefinite",
+    "Bellman: P = Lyap(A - BK, Q + K'RK); completion of squares: P_{K+d} - P = Lyap(A - B(K+d), d'(R + B'PB)d) >= 0",
+    "Closed loop rho(A - BK) < 1 and the simulated infinite-horizon cost equals x0' P x0",
+    "Certificate rejects non-stabilizable pairs, undetectable (A, Q^1/2) limits and the zero-residual anti-stabilizing DARE root",
+    "Symplectic lens: (I + B R^-1 B' P)(A - BK) = A on every solution"
+  ],
+  "selfcheck": "sda_selfcheck",
+  "port": "sda_port",
+  "portMeaning": "x0..x2 set the last row of a companion matrix (open loop may be unstable) with B = e3, Q = I, x3 sets R in [1/e, e]; y = [P11 P12 P13 P22 P23 P33, K1 K2 K3, rho(A-BK), doublings, residual].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

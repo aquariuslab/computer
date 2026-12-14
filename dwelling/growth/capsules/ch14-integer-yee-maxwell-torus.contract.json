@@ -1,0 +1,23 @@
+{
+  "id": "ch14-integer-yee-maxwell-torus",
+  "prefix": "yee",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "discrete-electromagnetism-cochains",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Bit-Reversible Integer Yee Maxwell Cavity on the Periodic 3-Torus",
+  "lawLine": "Integer curls conserve six torus fluxes.",
+  "opticalLaw": "Quantizing field potentials on primal edges and faces prior to integer coboundary curls preserves d2*d1 = 0, six topological T^3 harmonic fluxes, and bit-exact.",
+  "ioSignature": "int yee_step_int(int nx, int ny, int nz, int64_t p, int64_t q, int dir, int64_t *E, int64_t *B)",
+  "invariants": [
+    "Bit-exact time-reversal involution and exact integer magnetic/electric Gauss laws div B == 0 and div E(t) == div E(0)",
+    "Bit-exact conservation of all six H^1(T^3) and H^2(T^3) topological harmonic sheet fluxes across non-contractible 2-tori",
+    "Linear cavity modes obey exact staggered Yee dispersion sin(omega/2) = alpha * sqrt(sum sin^2(k_i/2)) and leapfrog energy conservation"
+  ],
+  "selfcheck": "yee_selfcheck",
+  "port": "yee_port",
+  "portMeaning": "x excites harmonic torus fluxes and cavity cochains; y holds [||E||_2, flux_Ex, flux_Bx, flux_By, flux_Bz, monopole_plus_flux_drift].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

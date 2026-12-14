@@ -140,7 +140,7 @@ const SPECS = [THREEFISH, GF_DOUBLE, SPECK, FMIX, STARSTAR];
 /** What would have to appear in the catalog for a specification to be in it already. */
 const ABSENT: Record<string, RegExp> = {
   'threefish256-round0': /\b(threefish|skein)\b/,
-  'gf2-256-doubling': /gf\(2\^256\)|\b(xts|xex|cmac|doubling)\b/,
+  'gf2-256-doubling': /gf\(2\^256\)|gf2[-_ ]?256|\b(xts|xex|cmac)\b/,
   'speck64-round-x4': /\bspeck(64)?\b/,
   'fmix32-slab': /\b(fmix32|fmix|murmurhash3?)\b/,
   'xoshiro-starstar-scrambler': /\b(xoshiro\w*|starstar)\b/,

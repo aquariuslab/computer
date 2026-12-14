@@ -1,0 +1,28 @@
+{
+  "id": "ch15-harmonic-forms-miss-torsion",
+  "prefix": "hdt",
+  "cycle": 91,
+  "stratum": 9,
+  "domain": "bridge-hodge-theory-x-integral-homology",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Harmonic Forms Miss Torsion: Hodge Kernels against Field Homology",
+  "lawLine": "Torsion is field homology minus harmonics.",
+  "opticalLaw": "Harmonic forms are the standing waves of a cochain complex: whatever metric tunes the resonator, the number of zero modes is the free rank, and the torsion.",
+  "ioSignature": "int hdt_torsion(int nv, int nf, const int *tri, const double *w, int *beta, int *bp, int *t, double *gap)",
+  "invariants": [
+    "dim ker of the Hodge Laplacians S0, S1, S2 equals the free Betti numbers for every positive diagonal metric",
+    "Torsion inferred without integer elimination: t_1(p) = b_1(F_p) - dim ker S1, with t_0 = t_2 = 0 on 2-complexes",
+    "Inferred torsion equals the Smith-normal-form count of ch05 uct on S2, torus, RP2, Klein bottle and Moore spaces M(Z/m,1), m = 2..7",
+    "dim ker S1 equals Carbon's cotan DEC Hodge kernel from ch06 dgh on closed surfaces",
+    "A broken chain complex (one boundary sign flipped) and a non-positive metric are rejected"
+  ],
+  "selfcheck": "hdt_selfcheck",
+  "port": "hdt_port",
+  "portMeaning": "x0 picks the space (S2, torus, RP2, Klein, Moore M(Z/m,1) m = 2..6), x1..x7 seed a positive metric; y = [space, harmonic beta0..2, Betti numbers in dims 0..2 over GF(2), GF(3), GF(5), GF(7), inferred t_1(2,3,5,7), spectral gaps of S0, S1, S2].",
+  "organ": null,
+  "dependsOn": [
+    "ch05-torsion-spectrometer-uct",
+    "ch06-cotangent-geodesic-heat-surface"
+  ],
+  "bridges": []
+}

@@ -1,0 +1,25 @@
+{
+  "id": "ch09-ehrhart-reciprocity-lattice-simplices",
+  "prefix": "ehr",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "discrete-geometry",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Ehrhart Polynomials and Ehrhart-Macdonald Reciprocity for Lattice Simplices",
+  "lawLine": "Lattice counts of dilates are polynomials.",
+  "opticalLaw": "Dilating a lattice simplex is like zooming a crystal: the count of lit lattice sites grows as a polynomial whose coefficients are volume, half the lattice.",
+  "ioSignature": "int ehr_check(int d, const int *V, int D, int T, long long *h, long long *N)",
+  "invariants": [
+    "h* from dilation counts via (1-z)^(d+1) equals h* from the fundamental parallelepiped of the cone over P",
+    "L(t) = sum_k h*_k C(t+d-k, d) predicts every larger dilation; sum h* = |det| = d! vol; h* >= 0; h*_d = interior points",
+    "Ehrhart-Macdonald reciprocity: interior count of tP = (-1)^d L(-t)",
+    "Closed forms: 2D Pick 2L(t) = 2 + B t + 2A t^2; 3D 6c3 = |det|, 6c2 = (3/2) sum over facets gcd(cross product)",
+    "Reeve tetrahedra: h* = (1, 0, r-1, 0) and c1 = (12 - r)/6 < 0 for r >= 13; rational vertices give rejected quasi-polynomials"
+  ],
+  "selfcheck": "ehr_selfcheck",
+  "port": "ehr_port",
+  "portMeaning": "x0..x11 give four vertices in {-2..2}^3, repaired deterministically to be non-degenerate; n == 0 is the Reeve tetrahedron r = 13. y = [|det|, h*0..h*3, 6c0..6c3, L(1..3), interior L(1..3), c1 < 0].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

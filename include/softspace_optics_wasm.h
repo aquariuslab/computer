@@ -36,7 +36,7 @@ extern "C" {
 
 /* Flat 64-float uniform block passed identically from JS/TS or C11 host */
 enum {
-    SS_U_MODE = 0,          /* 0 = sovereign stillness lens, 1 = 3D vessel/matter, 2 = universal crystal field bytecode */
+    SS_U_MODE = 0,          /* 0 = stillness lens, 1 = 3D vessel/matter, 2 = universal crystal field, 3 = Hilbert-Softspace SSPL macro splat */
     SS_U_WIDTH = 1,         /* full viewport pixel width */
     SS_U_HEIGHT = 2,        /* full viewport pixel height */
     SS_U_TIME = 3,          /* continuous simulation time (s) */
@@ -106,6 +106,11 @@ float *ss_opt_entities_ptr(void);   /* 6 * SS_OPT_MAX_ENTITIES: px, py, pz, vx, 
 int32_t *ss_opt_lattice_ptr(void);  /* 2 * SS_OPT_LAT_CELLS: field[1024], mom[1024] */
 float *ss_opt_harmonics_ptr(void);  /* 96 floats: amps[32], phases[32], acoustic[32] */
 uint8_t *ss_opt_rgba_ptr(uint32_t byte_capacity);
+
+/* Mode 3 (Hilbert-Softspace SSPL macro splat): lazy-allocated upload buffer and decoder.
+ * Modes 0, 1, and 2 never call these and keep zero additional linear RAM overhead. */
+uint8_t *ss_opt_splat_ptr(uint32_t byte_capacity);
+uint32_t ss_opt_load_splat(uint32_t byte_len);
 
 /* Prepares the frame: camera, studio panels, analytic 5-piece glass vessel, contained-liquid free
  * surface, 36^3 C^2 density volume + 9^3 N3a bricks for free matter, 128^2 equal-flux chromatic

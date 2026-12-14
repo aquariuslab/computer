@@ -1,0 +1,26 @@
+{
+  "id": "ch18-lll-ehrhart-unimodular-simplex",
+  "prefix": "leh",
+  "cycle": 91,
+  "stratum": 9,
+  "domain": "lattice-geometry-ehrhart-combinatorics-bridge",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Unimodular GL_d(Z) Lattice Deskewing and Ehrhart h*-Invariance",
+  "lawLine": "Unimodular shears preserve Ehrhart h*.",
+  "opticalLaw": "Reciprocal-lattice LLL deskewing of a sheared crystal unit cell collapses its Cartesian diffraction scan box by orders of magnitude while preserving every.",
+  "ioSignature": "int leh_ehrhart(int d, const int64_t *V_in, int T, int64_t *V_red_out, int64_t *W_out, int64_t *h_out, int64_t *N_out, int64_t *L_out, int64_t *Lint_out, double *bbox_ratio_out)",
+  "invariants": [
+    "Right-unimodular ambient equivalence: LLL on E_skew^T yields W = U^T in GL_d(Z) mapping V_skew -> V_red = (V_skew - V_0) * W with identical lattice point bijections",
+    "Exact four-way Ehrhart invariance across d = 2, 3, 4: h*(V_orig) == h*(V_skew) == h*(V_lll) == h*(V_leh), Stanley h* >= 0, sum h* == |det E|, and L_int(t) == (-1)^d L(-t)",
+    "Left-vs-right GL_d(Z) asymmetry: left edge-row unimodular action U * E preserves sublattice determinant yet alters h*, whereas right ambient coordinate action E * U^T preserves all Ehrhart invariants"
+  ],
+  "selfcheck": "leh_selfcheck",
+  "port": "leh_port",
+  "portMeaning": "x modulates a 3D Reeve tetrahedron r in 1..19 and SL_3(Z) ambient shears; y holds [|det|, h0..h3, N0..N3, L(2), Lint(2), log10(bbox_collapse)].",
+  "organ": null,
+  "dependsOn": [
+    "ch04-exact-lll-gram-schmidt-lattice",
+    "ch09-ehrhart-reciprocity-lattice-simplices"
+  ],
+  "bridges": []
+}

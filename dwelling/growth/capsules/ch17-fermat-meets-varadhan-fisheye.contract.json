@@ -1,0 +1,28 @@
+{
+  "id": "ch17-fermat-meets-varadhan-fisheye",
+  "prefix": "fvh",
+  "cycle": 91,
+  "stratum": 9,
+  "domain": "bridge-geometric-optics-x-heat-kernels",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Fermat Meets Varadhan: Five Routes to Optical Distance in the Fish-Eye",
+  "lawLine": "Least time and short-time heat agree.",
+  "opticalLaw": "In the Maxwell fish-eye the time light needs from P to Q, the path that minimizes optical length, and the logarithm of how fast heat leaks from P to Q at short.",
+  "ioSignature": "double fvh_fermat(double px, double py, double qx, double qy, int N, double eps)",
+  "invariants": [
+    "Closed form: optical distance = angle between stereographic lifts; chordal identity sin(d/2) = |P-Q| / sqrt((1+|P|^2)(1+|Q|^2))",
+    "Fermat: Newton-minimized discrete optical length converges at second order, fourth after Richardson, to d",
+    "Varadhan: -4t log k_t + 4t log(4 pi t) - 2t log(d / sin d) -> d^2 with the exact Legendre heat kernel of the sphere",
+    "The ch03 fish-eye ray launched along the great circle through P, Q, P* lands on Q after optical length d",
+    "Carbon's ch06 heat method on a conformal disc converges to d at first order (rms ratio about 2 under refinement)"
+  ],
+  "selfcheck": "fvh_selfcheck",
+  "port": "fvh_port",
+  "portMeaning": "x0, x1 place P in the disc, x2 a direction and x3 a spherical separation in [0.15, 0.5] that fixes Q; y = [Px, Py, Qx, Qy, exact d, Fermat d, Varadhan d, Fermat error, Varadhan error, heat kernel at t = 0.02, Varadhan error without the Van Vleck term].",
+  "organ": null,
+  "dependsOn": [
+    "ch03-maxwell-fisheye-perfect-imaging",
+    "ch06-cotangent-geodesic-heat-surface"
+  ],
+  "bridges": []
+}

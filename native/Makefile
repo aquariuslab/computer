@@ -48,8 +48,8 @@ EXAMPLE_BIN   := $(BIN_DIR)/native_c_app
 WASM_CC      ?= /opt/homebrew/opt/llvm/bin/clang
 WASM_OUT     ?= ../../aquarius-website/computer/public/space/softspace_optics.wasm
 WASM_EXPORTS := ss_opt_uniforms_ptr ss_opt_entities_ptr ss_opt_lattice_ptr ss_opt_harmonics_ptr \
-                ss_opt_rgba_ptr ss_opt_prepare_scene ss_opt_active_rect ss_opt_render_rows \
-                ss_opt_band_void ss_opt_probe
+                ss_opt_rgba_ptr ss_opt_splat_ptr ss_opt_load_splat ss_opt_prepare_scene \
+                ss_opt_active_rect ss_opt_render_rows ss_opt_band_void ss_opt_probe
 WASM_FLAGS   := --target=wasm32 -O3 -std=c11 -msimd128 -mbulk-memory -fno-builtin -nostdlib \
                 -Wall -Wextra -Werror -Wl,--no-entry -Wl,--strip-all
 

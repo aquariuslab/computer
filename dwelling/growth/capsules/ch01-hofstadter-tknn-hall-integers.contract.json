@@ -1,0 +1,25 @@
+{
+  "id": "ch01-hofstadter-tknn-hall-integers",
+  "prefix": "hof",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "topological-band-theory",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Hofstadter Butterfly Hall Integers as TKNN Diophantine Windings",
+  "lawLine": "Hall integers solve r = q s + p t.",
+  "opticalLaw": "Each gap of the fractal butterfly spectrum carries a Berry-flux winding over the magnetic Brillouin torus; the lattice field strength of Bloch eigenvector.",
+  "ioSignature": "int hof_hall(int p, int q, double lam, int gauge, int nu, int *hall, double *gapw, double *maxf)",
+  "invariants": [
+    "Fukui-Hatsugai-Suzuki: sum over plaquettes of arg(U1 U2 U1^-1 U2^-1) / 2pi is an exact integer per open gap",
+    "TKNN: Hall integer t_r of gap r solves r = q s_r + p t_r with |t_r| <= q/2 (272/272 open gaps, q <= 11)",
+    "Chambers: det(E - H(kx,ky)) = P(E) - 2 cos(q kx) - 2 lam^q cos(q ky)",
+    "Topological invariance under hopping anisotropy lam and grid refinement while gaps stay open",
+    "Bloch phases on every bond without the zone-edge sewing matrix return all-zero Hall vectors (rejected); restoring the sewing matrix restores TKNN exactly"
+  ],
+  "selfcheck": "hof_selfcheck",
+  "port": "hof_port",
+  "portMeaning": "x0 picks q in 3..9, x1 a coprime p, x2 the hopping anisotropy lam in [1/2, 2]; y = [q, p, lam, Hall integers of gaps 1..q-1, minimal gap widths 1..q-1].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

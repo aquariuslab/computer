@@ -1,0 +1,25 @@
+{
+  "id": "ch05-torsion-spectrometer-uct",
+  "prefix": "uct",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "algebraic-topology",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Torsion Spectrometer: Homology over GF(p) and the Universal Coefficient Theorem",
+  "lawLine": "Each prime field sees its own torsion.",
+  "opticalLaw": "A space is read like a spectrum: each prime field is a filter that lights up exactly the Z/p^k torsion lines of integral homology, while the free part shines.",
+  "ioSignature": "int uct_analyze(const uct_cx *C, uct_rep *R)",
+  "invariants": [
+    "d o d = 0 over Z for every boundary pair (orientation sign flips are caught; they are invisible over GF(2))",
+    "Universal coefficients: b_k(F_p) = beta_k + #{d in D(d_{k+1}) : p | d} + #{d in D(d_k) : p | d}",
+    "Euler characteristic sum (-1)^k b_k(F) equals sum (-1)^k f_k for every field",
+    "Moore spaces M(Z/m,1) have H_1 = Z/m and their suspensions H_2 = Z/m; RP2 has Z/2, the Klein bottle Z + Z/2",
+    "Prime fields see primes but not exponents: M(Z/2,1) and M(Z/4,1) agree over every field and differ over Z"
+  ],
+  "selfcheck": "uct_selfcheck",
+  "port": "uct_port",
+  "portMeaning": "x0 picks the Moore space M(Z/m,1) with m in 1..7, x1 > 0 suspends it (m <= 6); y = [m, suspended, f0..f3, Betti numbers over GF(2), GF(3), GF(5), GF(7) in dims 0..3, free ranks 0..3, torsion order per dim 0..3, Euler characteristic].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

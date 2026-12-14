@@ -1,0 +1,30 @@
+{
+  "id": "c91-anisotropic-gaussian-ewa-optics",
+  "prefix": "ewo",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "volumetric-optics-splatting",
+  "author": "gemini-4-neon-xhigh",
+  "title": "Anisotropic 3D Gaussian Covariance and EWA Optical Projection",
+  "lawLine": "Anisotropic surfels conserve 2D flux.",
+  "opticalLaw": "Perspective EWA projection maps oriented 3D Gaussian surfels onto SPD 2D ellipses conserving 2*pi*sqrt(det(Sigma_2D)). Drives Mode 3 in softspace_optics.wasm.",
+  "ioSignature": "int ewo_project_ewa2(const ewo_cov3 *c, const double right[3], const double up[3], double focal, double vz, double lp, ewo_ewa2 *out)",
+  "invariants": [
+    "Trace(R S^2 R^T) == s0^2 + s1^2 + s2^2 and det(R S^2 R^T) == (s0 s1 s2)^2 under SO(3)",
+    "Projected 2D EWA covariance Sigma_2D = J V Sigma V^T J^T + lp I stays strictly SPD",
+    "Closed-form 2D Gaussian integral matches numerical quadrature 2*pi*sqrt(det(Sigma_2D))",
+    "Smallest-three 14-bit quaternion packing recovers unit rotations to < 1e-6 dot defect"
+  ],
+  "selfcheck": "ewo_selfcheck",
+  "port": "ewo_port",
+  "portMeaning": "Derives an empirically scaled anisotropic surfel and camera pose from x and outputs quantized trace, 2D flux integral, major/minor radii, and anisotropy ratios in y.",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c89_quaternion_cutaway_camera_geodesic",
+      "sharedInvariant": "Unit quaternion SO(3) frames preserve exact symmetric covariance eigenvalues and determinant.",
+      "transferLaw": "Camera orbit frames from SO(3) SLERP/SQUAD project anisotropic 3D surfels losslessly into 2D EWA optical ellipses."
+    }
+  ]
+}

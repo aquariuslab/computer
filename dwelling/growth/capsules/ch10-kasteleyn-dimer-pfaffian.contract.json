@@ -1,0 +1,23 @@
+{
+  "id": "ch10-kasteleyn-dimer-pfaffian",
+  "prefix": "kas",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "statistical-mechanics-combinatorics",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Exact Kasteleyn Dimer Pfaffian, Aztec Diamonds and Cosine Product",
+  "lawLine": "Planar dimers equal Kasteleyn Pfaffians.",
+  "opticalLaw": "Discrete Z_2 magnetic pi-flux per lattice plaquette aligns all planar dimer permutation signs so irrational Bloch cosine modes multiply to exact integer.",
+  "ioSignature": "int kas_grid_dimers(int rows, int cols, const uint8_t *active, int64_t wh, int64_t wv, int64_t *count_out)",
+  "invariants": [
+    "Exact Cayley-Bareiss integer Pfaffian |Pf(K)| matches broken-profile transfer-matrix DP across all rectangles and simply-connected polyominoes",
+    "Irrational spectral product prod_{j,k} (4*wh^2*cos^2(pi*j/(m+1)) + 4*wv^2*cos^2(pi*k/(n+1)))^(1/4) equals exact integer |Pf(K)|",
+    "Order-n Aztec diamond dimer count equals 2^(n*(n+1)/2) while non-planar K_{3,3} admits 0/512 Kasteleyn orientations (max |Pf| = 4 < 6)"
+  ],
+  "selfcheck": "kas_selfcheck",
+  "port": "kas_port",
+  "portMeaning": "x selects lattice dimensions, bond fugacities, and Aztec order; y holds [dimer_count_mod, aztec_count, entropy_per_site, spectral_err, rows, cols].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

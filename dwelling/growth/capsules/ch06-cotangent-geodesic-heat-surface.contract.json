@@ -1,0 +1,23 @@
+{
+  "id": "ch06-cotangent-geodesic-heat-surface",
+  "prefix": "dgh",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "discrete-differential-geometry",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Cotangent Geodesic Heat Flow, Gauss-Bonnet and DEC Hodge Cohomology",
+  "lawLine": "Heat flow integrates surface geodesics.",
+  "opticalLaw": "Short-time Varadhan heat diffusion under conformal refractive index n(x) recovers Fermat eikonal optical path length while Gauss-Bonnet quantizes total.",
+  "ioSignature": "int dgh_geodesic_heat(int nv, int nf, const double *verts, const int *faces, const double *omega_v, int src, double time_mult, double *dist_out)",
+  "invariants": [
+    "Exact discrete Gauss-Bonnet quantization: sum_v K_v == 2 * pi * (V - E + F) under arbitrary smooth 3D deformations",
+    "Conformal invariance of 2D cotangent stiffness L and Riemannian eikonal recovery of spherical and stereographic fish-eye geodesics",
+    "DEC Hodge 1-Laplacian nullity dim ker(Delta_1) == beta_1(M; R) across orientable and non-orientable closed surfaces"
+  ],
+  "selfcheck": "dgh_selfcheck",
+  "port": "dgh_port",
+  "portMeaning": "x radially deforms an embedded 3D surface; y holds [sum_K/(2*pi), chi, beta_1(R), hodge_gap, max_geodesic, gauss_bonnet_residual].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

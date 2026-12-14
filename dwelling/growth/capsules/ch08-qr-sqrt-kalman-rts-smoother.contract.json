@@ -1,0 +1,23 @@
+{
+  "id": "ch08-qr-sqrt-kalman-rts-smoother",
+  "prefix": "kal",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "stochastic-filtering-estimation",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "QR-Array Square-Root Kalman Filter and Subtraction-Free RTS Smoother",
+  "lawLine": "QR arrays propagate positive covariances.",
+  "opticalLaw": "Adaptive-optics wavefront phase estimation tracks turbulent Zernike aberrations in orthogonal square-root coordinates without covariance collapse at high SNR.",
+  "ioSignature": "int kal_qr_filter_smooth(int n, int p, int T, const double *A, const double *C, const double *RW, const double *RV, const double *x0, const double *R0, const double *Y, double *x_filt, double *P_filt, double *x_smooth, double *P_smooth, double *loglik_out)",
+  "invariants": [
+    "Exact agreement with global (n*T)x(n*T) Gaussian MAP information Hessian inverse H^-1 for all smoothed states and covariances",
+    "Subtraction-free Householder QR preservation of P = R^T R > 0 across filter and RTS smoother even at condition number 1e18",
+    "Steady-state a-priori covariance P_inf solves the dual estimation DARE P = A P A^T - L S L^T + W"
+  ],
+  "selfcheck": "kal_selfcheck",
+  "port": "kal_port",
+  "portMeaning": "x modulates a 2D oscillatory state-space system; y holds [tr(P_inf), tr(P_filt), tr(P_smooth), x_smooth_0, x_smooth_1, K_0, loglik].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

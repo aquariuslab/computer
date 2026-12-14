@@ -1,0 +1,23 @@
+{
+  "id": "ch04-exact-lll-gram-schmidt-lattice",
+  "prefix": "lll",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "lattice-geometry-number-theory",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Exact 256-Bit Bareiss Gram-Schmidt and LLL Lattice Reduction",
+  "lawLine": "Unimodular shears shorten lattice bases.",
+  "opticalLaw": "Reciprocal crystal diffraction Bravais bases shear unimodularly into near-orthogonal Brillouin zones without altering unit-cell covolume.",
+  "ioSignature": "int lll_reduce(int n, int m, const int64_t *B_in, int64_t *B_out, int64_t *U_out)",
+  "invariants": [
+    "Exact lattice preservation: B_out == U_out * B_in in 256-bit integer arithmetic",
+    "Exact unimodular determinant: |det(U_out)| == 1 via Bareiss integer elimination",
+    "Exact size reduction 2*|lambda_{i,j}| <= d_j and Lovasz inequality 3*d_{k-1}^2 <= 4*(d_k*d_{k-2} + lambda_{k,k-1}^2)"
+  ],
+  "selfcheck": "lll_selfcheck",
+  "port": "lll_port",
+  "portMeaning": "x excites skewed 4D crystal bases; y holds [||b_0||, shortening_gain, covolume, orthogonality_defect, swaps, |det(U)|].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

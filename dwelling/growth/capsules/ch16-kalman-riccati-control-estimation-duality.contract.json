@@ -1,0 +1,27 @@
+{
+  "id": "ch16-kalman-riccati-control-estimation-duality",
+  "prefix": "krd",
+  "cycle": 91,
+  "stratum": 9,
+  "domain": "bridge-stochastic-filtering-x-optimal-control",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Kalman-Pontryagin Duality: Filtering Covariance as Reverse-Time LQR",
+  "lawLine": "Optimal filtering is time-reversed LQR.",
+  "opticalLaw": "Minimum-variance adaptive-optics wavefront estimation in forward time solves the exact adjoint of reverse-time optimal mirror actuation, identifying observer.",
+  "ioSignature": "int krd_solve_duality(int n, int p, const double *A, const double *C, const double *W, const double *V, double *Sigma_out, double *L_pred_out, double *P_ctrl_out, double *K_lqr_out, double *rho_out)",
+  "invariants": [
+    "Steady-state QR-Kalman prior covariance on (A, C, W, V) equals Opus ch07 SDA LQR cost on (A^T, C^T, W, V)",
+    "Predictor gain L_pred = A P C^T (V + C P C^T)^-1 equals transposed LQR gain K_lqr^T with F_obs == F_ctrl^T",
+    "Finite-horizon estimation variance c_T^T P_{T|T-1} c_T equals reverse-time deterministic LQR rollout cost from xi_T = c_T",
+    "Unobservable unstable estimation modes fail iff dual reverse-time control modes are unstabilizable"
+  ],
+  "selfcheck": "krd_selfcheck",
+  "port": "krd_port",
+  "portMeaning": "x tunes an unstable 2D plant and sensor; y holds [tr(Sigma_inf), L_0, L_1, rho(F_obs), finite_horizon_var, gain_duality_gap, variational_cost_gap].",
+  "organ": null,
+  "dependsOn": [
+    "ch07-riccati-structure-preserving-doubling",
+    "ch08-qr-sqrt-kalman-rts-smoother"
+  ],
+  "bridges": []
+}

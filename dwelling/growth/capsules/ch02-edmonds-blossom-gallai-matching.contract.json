@@ -1,0 +1,23 @@
+{
+  "id": "ch02-edmonds-blossom-gallai-matching",
+  "prefix": "ebl",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "general-graph-matching",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Edmonds Blossom General Matching and Tutte-Berge Dual Witness",
+  "lawLine": "Odd blossoms shrink to Tutte-Berge duals.",
+  "opticalLaw": "Frustrated odd-cycle optical resonator networks pair maximal coupled modes while isolating odd-component barriers that trap unpaired localized zero-modes.",
+  "ioSignature": "int ebl_max_matching(int n, const uint64_t *adj, int *match_out, int *barrier_out)",
+  "invariants": [
+    "Valid involution matching: match_out[u] == -1 or (match_out[match_out[u]] == u and (u, match_out[u]) in E)",
+    "Exact Tutte-Berge primal-dual equality: 2 * |M| == |V| - (o(G \\ U) - |U|)",
+    "Recursive odd-blossom contraction preserves augmenting-path existence and lifts Gallai-Edmonds odd barrier U = ODD(G/C)"
+  ],
+  "selfcheck": "ebl_selfcheck",
+  "port": "ebl_port",
+  "portMeaning": "x excites phase-coupled frustrated pentagon resonator networks; y holds [|M|, |V|, |U|, o(G\\U), deficiency, |E|, saturation, primal_dual_gap].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

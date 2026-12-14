@@ -1,0 +1,25 @@
+{
+  "id": "ch11-matroid-intersection-minmax",
+  "prefix": "mxi",
+  "cycle": 91,
+  "stratum": 8,
+  "domain": "matroid-optimization",
+  "author": "claude-opus-5-5+gemini-4-carbon-high",
+  "title": "Matroid Intersection with an Exact Min-Max Rank Certificate",
+  "lawLine": "Max common independent = min rank split.",
+  "opticalLaw": "Two matroids are two polarizers on the same edge set: light that passes both is a common independent set, and the dark set U where augmenting rays die out.",
+  "ioSignature": "int mxi_intersect(int m, const mxi_mat *M1, const mxi_mat *M2, unsigned char *I, unsigned char *U)",
+  "invariants": [
+    "Edmonds min-max: |I| = r1(U) + r2(E \\ U) with U = elements reaching X2 in the final exchange graph",
+    "I is independent in both matroids and maximum (brute force over all subsets, m <= 14)",
+    "Rado deficiency form for rainbow forests: max = min over colour sets S of r(E_S) + #colours outside S",
+    "Koenig: on partition x partition the certificate yields a vertex cover of size |I|",
+    "Rainbow spanning tree exists iff the colour inclusion-exclusion of matrix-tree determinants is positive"
+  ],
+  "selfcheck": "mxi_selfcheck",
+  "port": "mxi_port",
+  "portMeaning": "x hashes to a multigraph on 6..9 vertices with 12..20 edges coloured by n-1 colours (capacity 1); y = [max rainbow forest size, n-1, colours present, r1(U), r2(E\\U), |U|, rainbow spanning tree exists, m, edge indices of I].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

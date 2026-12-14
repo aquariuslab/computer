@@ -56,15 +56,15 @@ describe('Cycle 90 crystalline frontier: lossless settling, multi-hop geodesic f
   assert.ok(identity, 'release 2 founding crystal must pass Pass-H verification');
   const index = buildCrystalGraphIndex(identity);
 
-  it('seals 382 operators (328 silicon-verified) with >= 32 growth capsules carrying lawLine & composition ports and 99.99%+ tetrahedral balance', () => {
+  it('seals 402 operators (348 silicon-verified) with >= 52 growth capsules carrying lawLine & composition ports and 99.99%+ tetrahedral balance', () => {
     const ops = identity.crystal?.operators ?? [];
-    assert.ok(ops.length >= 382, `expected >= 382 operators, got ${ops.length}`);
+    assert.ok(ops.length >= 402, `expected >= 402 operators, got ${ops.length}`);
     const execCount = ops.filter((o) => o.execVerified).length;
-    assert.ok(execCount >= 328, `expected >= 328 exec-verified operators, got ${execCount}`);
+    assert.ok(execCount >= 348, `expected >= 348 exec-verified operators, got ${execCount}`);
     const ported = ops.filter((o) => o.port && typeof o.lawLine === 'string' && o.lawLine.length >= 8);
-    assert.ok(ported.length >= 32, `expected >= 32 Cycle 81-90 ported growth capsules, got ${ported.length}`);
+    assert.ok(ported.length >= 52, `expected >= 52 Cycle 81-91 ported growth capsules, got ${ported.length}`);
     const twins = identity.crystal?.twinningPlanes ?? [];
-    assert.ok(twins.length >= 400, `expected >= 400 twinning planes, got ${twins.length}`);
+    assert.ok(twins.length >= 430, `expected >= 430 twinning planes, got ${twins.length}`);
     const measure = evaluateTetrahedralMeasure(index);
     assert.ok(measure.equalBranchBalance >= 0.999, `expected tetrahedral equal-branch balance >= 0.999, got ${measure.equalBranchBalance}`);
   });
@@ -108,13 +108,16 @@ describe('Cycle 90 crystalline frontier: lossless settling, multi-hop geodesic f
     assert.equal(res.status, 0, `synthesized fusion failed execution: ${res.stderr}`);
   });
 
-  it('verifies unseen out-of-distribution Hall-Konig, GJK/EPA, SO(3) SQUAD, and Cholesky LDLT growth kernels on bare metal', () => {
+  it('verifies unseen out-of-distribution Cycle 90-91 growth, Exploration Chamber, and empirical EWA/phyllotaxis kernels on bare metal', () => {
     const spotChecks = [
       'c83-hall-konig-bipartite-matching',
       'c83-gjk-epa-signed-distance-witness',
       'e10-quaternion-slerp-squad-so3',
       'e10-cholesky-ldlt-rank1-update',
       'c90-hilbert-geodesic-harmonic-settling',
+      'c91-anisotropic-gaussian-ewa-optics',
+      'c91-phyllotaxis-macro-morphology',
+      'ch13-topology-counts-light-conservation',
     ];
     for (const id of spotChecks) {
       const kPath = join(CAPSULES_DIR, `${id}.kernel.c`);

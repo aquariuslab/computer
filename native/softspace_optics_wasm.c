@@ -194,6 +194,25 @@ static uint32_t g_rgba_cap = 0;
 #ifdef __wasm__
 extern unsigned char __heap_base;
 static uintptr_t g_wasm_bump = 0;
+
+static void *ss_opt_bump_alloc(uint32_t bytes) {
+    if (bytes == 0u) bytes = 16u;
+    if (g_wasm_bump == 0u) {
+        g_wasm_bump = ((uintptr_t)&__heap_base + 15u) & ~(uintptr_t)15u;
+    }
+    uintptr_t aligned = ((uintptr_t)bytes + 15u) & ~(uintptr_t)15u;
+    uintptr_t ptr = g_wasm_bump;
+    uintptr_t needed_end = ptr + aligned;
+    uintptr_t cur_bytes = (uintptr_t)__builtin_wasm_memory_size(0) * 65536u;
+    if (needed_end > cur_bytes) {
+        uintptr_t delta_pages = (needed_end - cur_bytes + 65535u) / 65536u;
+        if (__builtin_wasm_memory_grow(0, delta_pages) == (size_t)-1) {
+            return 0;
+        }
+    }
+    g_wasm_bump = needed_end;
+    return (void *)ptr;
+}
 #endif
 
 float   *ss_opt_uniforms_ptr(void)  { return g_uniforms; }
@@ -205,19 +224,22 @@ uint8_t *ss_opt_rgba_ptr(uint32_t byte_capacity) {
     if (byte_capacity == 0) byte_capacity = 64u;
     if (g_rgba_buf && g_rgba_cap >= byte_capacity) return g_rgba_buf;
 #ifdef __wasm__
-    if (g_wasm_bump == 0) {
-        g_wasm_bump = ((uintptr_t)&__heap_base + 15u) & ~(uintptr_t)15u;
-    }
-    uintptr_t needed_end = g_wasm_bump + (uintptr_t)byte_capacity;
-    uintptr_t cur_bytes = (uintptr_t)__builtin_wasm_memory_size(0) * 65536u;
-    if (needed_end > cur_bytes) {
-        uintptr_t delta_pages = (needed_end - cur_bytes + 65535u) / 65536u;
-        if (__builtin_wasm_memory_grow(0, delta_pages) == (size_t)-1) {
-            return 0;
+    uintptr_t aligned = ((uintptr_t)byte_capacity + 15u) & ~(uintptr_t)15u;
+    if (g_rgba_buf && (uintptr_t)g_rgba_buf + g_rgba_cap == g_wasm_bump) {
+        uintptr_t needed_end = (uintptr_t)g_rgba_buf + aligned;
+        uintptr_t cur_bytes = (uintptr_t)__builtin_wasm_memory_size(0) * 65536u;
+        if (needed_end > cur_bytes) {
+            uintptr_t delta_pages = (needed_end - cur_bytes + 65535u) / 65536u;
+            if (__builtin_wasm_memory_grow(0, delta_pages) == (size_t)-1) return 0;
         }
+        g_wasm_bump = needed_end;
+        g_rgba_cap = (uint32_t)aligned;
+        return g_rgba_buf;
     }
-    g_rgba_buf = (uint8_t *)g_wasm_bump;
-    g_rgba_cap = byte_capacity;
+    uint8_t *nb = (uint8_t *)ss_opt_bump_alloc((uint32_t)aligned);
+    if (!nb) return 0;
+    g_rgba_buf = nb;
+    g_rgba_cap = (uint32_t)aligned;
     return g_rgba_buf;
 #else
     uint8_t *nb = (uint8_t *)realloc(g_rgba_buf, byte_capacity);
@@ -226,6 +248,265 @@ uint8_t *ss_opt_rgba_ptr(uint32_t byte_capacity) {
     g_rgba_cap = byte_capacity;
     return g_rgba_buf;
 #endif
+}
+
+/* ── Mode 3: Freestanding Hilbert-Softspace SSPL Macro-Splat Engine ────────── */
+
+#define SS_SPLAT_MAX        16384u
+#define SS_SPLAT_STRIP_H    16u
+#define SS_SPLAT_MAX_STRIPS 256u
+#define SS_SPLAT_MAX_REFS   98304u
+
+typedef struct {
+    float x, y, z;       /* normalized around alpha-weighted centroid (unit RMS radius) */
+    float c00, c01, c02; /* upper-triangle symmetric 3D covariance in normalized space */
+    float c11, c12, c22;
+    float r, g, b, alpha;
+} SsLoadedSplat;
+
+typedef struct {
+    float sx, sy;
+    float a00, a01, a11; /* inverse 2D projected covariance */
+    float rad;
+    float r, g, b, alpha;
+    uint16_t depth_q;    /* 0 = farthest, 65535 = nearest (back-to-front sort key) */
+    uint16_t pad;
+} SsProjSplat;
+
+static uint8_t       *g_splat_raw       = 0;
+static uint32_t       g_splat_raw_cap   = 0;
+static SsLoadedSplat *g_splat_data      = 0;
+static uint32_t       g_splat_count     = 0;
+static SsProjSplat   *g_splat_proj      = 0;
+static uint32_t       g_splat_proj_n    = 0;
+static uint32_t      *g_splat_ord_a     = 0;
+static uint32_t      *g_splat_ord_b     = 0;
+static uint32_t      *g_splat_ord       = 0;
+static uint32_t       g_splat_strip_off[SS_SPLAT_MAX_STRIPS + 1u];
+static uint32_t       g_splat_strip_cnt[SS_SPLAT_MAX_STRIPS];
+static uint32_t      *g_splat_refs      = 0;
+static float         *g_splat_tile_rgb  = 0;
+static uint32_t       g_splat_tile_wcap = 0;
+static uint32_t       g_splat_strips    = 0;
+
+static void *ss_opt_lazy_alloc(uint32_t bytes) {
+#ifdef __wasm__
+    return ss_opt_bump_alloc(bytes);
+#else
+    return malloc(bytes);
+#endif
+}
+
+static inline uint32_t ss_opt_compact3(uint64_t v) {
+    v &= UINT64_C(0x1249249249249249);
+    v = (v | (v >> 2))  & UINT64_C(0x10C30C30C30C30C3);
+    v = (v | (v >> 4))  & UINT64_C(0x100F00F00F00F00F);
+    v = (v | (v >> 8))  & UINT64_C(0x001F0000FF0000FF);
+    v = (v | (v >> 16)) & UINT64_C(0x001F00000000FFFF);
+    v = (v | (v >> 32)) & UINT64_C(0x000000000000FFFF);
+    return (uint32_t)v;
+}
+
+static inline void ss_opt_hilbert48_decode(uint64_t key48, uint32_t *qx, uint32_t *qy, uint32_t *qz) {
+    uint32_t x[3] = {
+        ss_opt_compact3(key48 >> 2),
+        ss_opt_compact3(key48 >> 1),
+        ss_opt_compact3(key48)
+    };
+    uint32_t t = x[2] >> 1;
+    x[2] ^= x[1];
+    x[1] ^= x[0];
+    x[0] ^= t;
+    for (uint32_t q = 2u; q != (1u << 16); q <<= 1) {
+        uint32_t p = q - 1u;
+        for (int i = 2; i >= 0; --i) {
+            uint32_t set = 0u - (uint32_t)((x[i] & q) != 0u);
+            uint32_t sw = (x[0] ^ x[i]) & p & ~set;
+            x[0] ^= sw ^ (p & set);
+            x[i] ^= sw;
+        }
+    }
+    *qx = x[0] & 0xffffu;
+    *qy = x[1] & 0xffffu;
+    *qz = x[2] & 0xffffu;
+}
+
+/* Freestanding expf(x) for log-scales (exact to < 1e-6 relative error across [-25, 10]) */
+static inline float ss_opt_exp_f32(float x) {
+    if (x < -25.0f) return 0.0f;
+    if (x > 10.0f) x = 10.0f;
+    float kf = ss_floor(x * 1.4426950408889634f + 0.5f);
+    int k = (int)kf;
+    float r = x - kf * 0.6931471805599453f;
+    float p = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f + r * (0.04166667f + r * 0.00833333f))));
+    uint32_t bits = (uint32_t)(k + 127) << 23;
+    float scale2k;
+    __builtin_memcpy(&scale2k, &bits, sizeof(scale2k));
+    return p * scale2k;
+}
+
+static inline uint32_t ss_read_u32_le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline uint16_t ss_read_u16_le(const uint8_t *p) {
+    return (uint16_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8));
+}
+
+static inline float ss_read_f32_le(const uint8_t *p) {
+    uint32_t u = ss_read_u32_le(p);
+    float f;
+    __builtin_memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+uint8_t *ss_opt_splat_ptr(uint32_t byte_capacity) {
+    if (byte_capacity == 0u) byte_capacity = 64u;
+    if (g_splat_raw && g_splat_raw_cap >= byte_capacity) return g_splat_raw;
+    uint8_t *nb = (uint8_t *)ss_opt_lazy_alloc(byte_capacity);
+    if (!nb) return 0;
+    g_splat_raw = nb;
+    g_splat_raw_cap = byte_capacity;
+    return g_splat_raw;
+}
+
+uint32_t ss_opt_load_splat(uint32_t byte_len) {
+    if (!g_splat_raw || byte_len < 64u) return 0u;
+    if (g_splat_raw[0] != 'S' || g_splat_raw[1] != 'S' || g_splat_raw[2] != 'P' || g_splat_raw[3] != 'L') {
+        return 0u;
+    }
+    uint32_t count = ss_read_u32_le(g_splat_raw + 8u);
+    uint32_t hilb_len = ss_read_u32_le(g_splat_raw + 12u);
+    uint32_t core_bytes = ss_read_u32_le(g_splat_raw + 16u);
+    if (count == 0u || count > SS_SPLAT_MAX) return 0u;
+    if (core_bytes != count * 16u) return 0u;
+    if (64u + hilb_len + core_bytes > byte_len) return 0u;
+
+    if (!g_splat_data) {
+        g_splat_data = (SsLoadedSplat *)ss_opt_lazy_alloc(SS_SPLAT_MAX * (uint32_t)sizeof(SsLoadedSplat));
+        g_splat_proj = (SsProjSplat *)ss_opt_lazy_alloc(SS_SPLAT_MAX * (uint32_t)sizeof(SsProjSplat));
+        g_splat_ord_a = (uint32_t *)ss_opt_lazy_alloc(SS_SPLAT_MAX * (uint32_t)sizeof(uint32_t));
+        g_splat_ord_b = (uint32_t *)ss_opt_lazy_alloc(SS_SPLAT_MAX * (uint32_t)sizeof(uint32_t));
+        g_splat_refs = (uint32_t *)ss_opt_lazy_alloc(SS_SPLAT_MAX_REFS * (uint32_t)sizeof(uint32_t));
+        if (!g_splat_data || !g_splat_proj || !g_splat_ord_a || !g_splat_ord_b || !g_splat_refs) return 0u;
+    }
+
+    float bb_min[3], bb_max[3];
+    for (int a = 0; a < 3; ++a) {
+        bb_min[a] = ss_read_f32_le(g_splat_raw + 20u + (uint32_t)a * 4u);
+        bb_max[a] = ss_read_f32_le(g_splat_raw + 32u + (uint32_t)a * 4u);
+    }
+    float s_min = ss_read_f32_le(g_splat_raw + 44u);
+    float s_max = ss_read_f32_le(g_splat_raw + 48u);
+    float span[3] = { bb_max[0] - bb_min[0], bb_max[1] - bb_min[1], bb_max[2] - bb_min[2] };
+    const float inv65535 = 1.0f / 65535.0f;
+
+    const uint8_t *hp = g_splat_raw + 64u;
+    const uint8_t *cp = g_splat_raw + 64u + hilb_len;
+    uint32_t hpos = 0u;
+    uint64_t hkey = 0u;
+
+    /* Pass 1: decode Hilbert xyz + compute alpha-weighted centroid */
+    double cx = 0.0, cy = 0.0, cz = 0.0, wsum = 0.0;
+    for (uint32_t i = 0u; i < count; ++i) {
+        uint64_t delta = 0u;
+        uint32_t shift = 0u;
+        while (hpos < hilb_len) {
+            uint8_t b = hp[hpos++];
+            delta |= (uint64_t)(b & 0x7fu) << shift;
+            if ((b & 0x80u) == 0u) break;
+            shift += 7u;
+        }
+        hkey += delta;
+        uint32_t qx = 0u, qy = 0u, qz = 0u;
+        ss_opt_hilbert48_decode(hkey, &qx, &qy, &qz);
+        /* Flip Y from OpenCV camera convention (+Y down) into Plato world (+Y up) */
+        float wx = bb_min[0] + (float)qx * inv65535 * span[0];
+        float wy = -(bb_min[1] + (float)qy * inv65535 * span[1]);
+        float wz = bb_min[2] + (float)qz * inv65535 * span[2];
+        g_splat_data[i].x = wx;
+        g_splat_data[i].y = wy;
+        g_splat_data[i].z = wz;
+
+        const uint8_t *c = cp + i * 16u;
+        float al = (float)c[3] * (1.0f / 255.0f);
+        g_splat_data[i].r = (float)c[0] * (1.0f / 255.0f);
+        g_splat_data[i].g = (float)c[1] * (1.0f / 255.0f);
+        g_splat_data[i].b = (float)c[2] * (1.0f / 255.0f);
+        g_splat_data[i].alpha = al;
+        if (al >= 0.12f) {
+            cx += (double)al * (double)wx;
+            cy += (double)al * (double)wy;
+            cz += (double)al * (double)wz;
+            wsum += (double)al;
+        }
+    }
+    if (wsum > 0.0) { cx /= wsum; cy /= wsum; cz /= wsum; }
+
+    double r2_sum = 0.0;
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (g_splat_data[i].alpha < 0.12f) continue;
+        double dx = (double)g_splat_data[i].x - cx;
+        double dy = (double)g_splat_data[i].y - cy;
+        double dz = (double)g_splat_data[i].z - cz;
+        r2_sum += (double)g_splat_data[i].alpha * (dx * dx + dy * dy + dz * dz);
+    }
+    float r_rms = ss_sqrt((float)(r2_sum / (wsum > 0.0 ? wsum : 1.0)));
+    if (r_rms < 1e-4f) r_rms = 1.0f;
+    float inv_r = 1.0f / r_rms;
+
+    /* Pass 2: normalize positions and precompute symmetric 3D covariance in normalized Plato frame */
+    for (uint32_t i = 0u; i < count; ++i) {
+        g_splat_data[i].x = (g_splat_data[i].x - (float)cx) * inv_r;
+        g_splat_data[i].y = (g_splat_data[i].y - (float)cy) * inv_r;
+        g_splat_data[i].z = (g_splat_data[i].z - (float)cz) * inv_r;
+
+        const uint8_t *c = cp + i * 16u;
+        float sc[3];
+        for (int a = 0; a < 3; ++a) {
+            uint16_t qs = ss_read_u16_le(c + 4u + (uint32_t)a * 2u);
+            float ls = s_min + (float)qs * inv65535 * (s_max - s_min);
+            sc[a] = ss_opt_exp_f32(ls) * inv_r;
+            if (sc[a] > 0.45f) sc[a] = 0.45f;
+        }
+        uint16_t qp0 = ss_read_u16_le(c + 10u);
+        uint16_t qp1 = ss_read_u16_le(c + 12u);
+        uint16_t qp2 = ss_read_u16_le(c + 14u);
+        int best = (int)(qp0 >> 14) & 3;
+        uint16_t comps[3] = { (uint16_t)(qp0 & 0x3fffu), qp1, qp2 };
+        float q[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        float sum2 = 0.0f;
+        int k = 0;
+        for (int j = 0; j < 4; ++j) {
+            if (j == best) continue;
+            float v = ((float)comps[k++] * (2.0f / 16383.0f) - 1.0f) * 0.70710678f;
+            q[j] = v;
+            sum2 += v * v;
+        }
+        q[best] = ss_sqrt(1.0f - sum2);
+
+        float qw = q[0], qx = q[1], qy = q[2], qz = q[3];
+        /* Rotation R with Y-axis reflection applied to rows (matching wy = -y) */
+        float m00 = (1.0f - 2.0f * (qy * qy + qz * qz)) * sc[0];
+        float m01 = (2.0f * (qx * qy - qw * qz)) * sc[1];
+        float m02 = (2.0f * (qx * qz + qw * qy)) * sc[2];
+        float m10 = -(2.0f * (qx * qy + qw * qz)) * sc[0];
+        float m11 = -(1.0f - 2.0f * (qx * qx + qz * qz)) * sc[1];
+        float m12 = -(2.0f * (qy * qz - qw * qx)) * sc[2];
+        float m20 = (2.0f * (qx * qz - qw * qy)) * sc[0];
+        float m21 = (2.0f * (qy * qz + qw * qx)) * sc[1];
+        float m22 = (1.0f - 2.0f * (qx * qx + qy * qy)) * sc[2];
+
+        g_splat_data[i].c00 = m00 * m00 + m01 * m01 + m02 * m02;
+        g_splat_data[i].c01 = m00 * m10 + m01 * m11 + m02 * m12;
+        g_splat_data[i].c02 = m00 * m20 + m01 * m21 + m02 * m22;
+        g_splat_data[i].c11 = m10 * m10 + m11 * m11 + m12 * m12;
+        g_splat_data[i].c12 = m10 * m20 + m11 * m21 + m12 * m22;
+        g_splat_data[i].c22 = m20 * m20 + m21 * m21 + m22 * m22;
+    }
+
+    g_splat_count = count;
+    return count;
 }
 
 /* ── Prepared Frame: Camera, Vessel, Liquid, Photon Map Window, Activity Bounds ── */
@@ -1987,6 +2268,283 @@ static void ss_trace_photons(void) {
     g_scene.ph_landed = traced > 0.0f ? landed / traced : 0.0f;
 }
 
+/* ── Mode 3 Prepare / Band-Void / Render (Hilbert-Softspace SSPL Macro Splat) ── */
+
+static void ss_splat_prepare_frame(void) {
+    const uint32_t w = g_scene.width;
+    const uint32_t h = g_scene.height;
+    g_splat_proj_n = 0u;
+    g_splat_ord = g_splat_ord_a;
+    g_splat_strips = (h + SS_SPLAT_STRIP_H - 1u) / SS_SPLAT_STRIP_H;
+    if (g_splat_strips > SS_SPLAT_MAX_STRIPS) g_splat_strips = SS_SPLAT_MAX_STRIPS;
+    for (uint32_t s = 0u; s <= g_splat_strips; ++s) g_splat_strip_off[s] = 0u;
+    g_scene.act_x0 = w; g_scene.act_y0 = h; g_scene.act_x1 = 0u; g_scene.act_y1 = 0u;
+
+    if (g_splat_count == 0u || !g_splat_data || !g_splat_proj || !g_splat_ord_a || !g_splat_ord_b || !g_splat_refs) {
+        return;
+    }
+
+    const float focal = 0.5f * (float)h / g_scene.lens;
+    const float hw = 0.5f * (float)w;
+    const float hh = 0.5f * (float)h;
+    const V3 eye = g_scene.eye;
+    const V3 right = g_scene.right;
+    const V3 up = g_scene.up;
+    const V3 fwd = g_scene.fwd;
+
+    const float z_near = 0.15f;
+    const float z_far = 16.0f;
+    const float z_scale = 65535.0f / (z_far - z_near);
+
+    uint32_t n = 0u;
+    int min_x = (int)w, min_y = (int)h, max_x = 0, max_y = 0;
+
+    for (uint32_t i = 0u; i < g_splat_count; ++i) {
+        const SsLoadedSplat *sp = &g_splat_data[i];
+        if (sp->alpha < 0.025f) continue;
+
+        float dx = sp->x - eye.x;
+        float dy = sp->y - eye.y;
+        float dz = sp->z - eye.z;
+        float vz = dx * fwd.x + dy * fwd.y + dz * fwd.z;
+        if (vz <= z_near || vz >= z_far) continue;
+
+        float vx = dx * right.x + dy * right.y + dz * right.z;
+        float vy = dx * up.x    + dy * up.y    + dz * up.z;
+        float invz = focal / vz;
+        float sx = hw + vx * invz;
+        float sy = hh - vy * invz;
+        if (sx < -48.0f || sx > (float)w + 48.0f || sy < -48.0f || sy > (float)h + 48.0f) continue;
+
+        /* Project symmetric 3D covariance Sigma into 2D camera plane:
+         * r_vec = right * invz, u_vec = (-up) * invz (screen Y is down). */
+        float rx = right.x * invz, ry = right.y * invz, rz = right.z * invz;
+        float ux = -up.x   * invz, uy = -up.y   * invz, uz = -up.z   * invz;
+
+        float sr0 = sp->c00 * rx + sp->c01 * ry + sp->c02 * rz;
+        float sr1 = sp->c01 * rx + sp->c11 * ry + sp->c12 * rz;
+        float sr2 = sp->c02 * rx + sp->c12 * ry + sp->c22 * rz;
+
+        float su0 = sp->c00 * ux + sp->c01 * uy + sp->c02 * uz;
+        float su1 = sp->c01 * ux + sp->c11 * uy + sp->c12 * uz;
+        float su2 = sp->c02 * ux + sp->c12 * uy + sp->c22 * uz;
+
+        float c00 = rx * sr0 + ry * sr1 + rz * sr2 + 0.30f;
+        float c01 = rx * su0 + ry * su1 + rz * su2;
+        float c11 = ux * su0 + uy * su1 + uz * su2 + 0.30f;
+        float det = c00 * c11 - c01 * c01;
+        if (det <= 1e-6f) continue;
+
+        float inv_det = 1.0f / det;
+        float mid = 0.5f * (c00 + c11);
+        float disc = ss_sqrt(ss_fmax(0.0f, mid * mid - det));
+        float rad = 2.6f * ss_sqrt(mid + disc);
+        if (rad < 0.35f) continue;
+        if (rad > 36.0f) rad = 36.0f;
+
+        int x0 = (int)ss_floor(sx - rad); if (x0 < 0) x0 = 0;
+        int x1 = (int)ss_floor(sx + rad) + 1; if (x1 > (int)w) x1 = (int)w;
+        int y0 = (int)ss_floor(sy - rad); if (y0 < 0) y0 = 0;
+        int y1 = (int)ss_floor(sy + rad) + 1; if (y1 > (int)h) y1 = (int)h;
+        if (x1 <= x0 || y1 <= y0) continue;
+
+        if (x0 < min_x) min_x = x0;
+        if (y0 < min_y) min_y = y0;
+        if (x1 > max_x) max_x = x1;
+        if (y1 > max_y) max_y = y1;
+
+        /* Quantized depth key: 0 = farthest (drawn first), 65535 = nearest (drawn last) */
+        float qf = (z_far - vz) * z_scale;
+        if (qf < 0.0f) qf = 0.0f;
+        if (qf > 65535.0f) qf = 65535.0f;
+
+        SsProjSplat *ps = &g_splat_proj[n];
+        ps->sx = sx;
+        ps->sy = sy;
+        ps->a00 =  c11 * inv_det;
+        ps->a01 = -c01 * inv_det;
+        ps->a11 =  c00 * inv_det;
+        ps->rad = rad;
+        ps->r = sp->r;
+        ps->g = sp->g;
+        ps->b = sp->b;
+        ps->alpha = sp->alpha;
+        ps->depth_q = (uint16_t)qf;
+        ps->pad = 0u;
+        g_splat_ord_a[n] = n;
+        ++n;
+    }
+
+    g_splat_proj_n = n;
+    if (n == 0u) return;
+
+    g_scene.act_x0 = (uint32_t)min_x;
+    g_scene.act_y0 = (uint32_t)min_y;
+    g_scene.act_x1 = (uint32_t)max_x;
+    g_scene.act_y1 = (uint32_t)max_y;
+
+    /* 2-pass 8-bit LSB radix sort on 16-bit depth_q (back-to-front) */
+    uint32_t hist[256];
+    uint32_t *src = g_splat_ord_a;
+    uint32_t *dst = g_splat_ord_b;
+    for (unsigned shift = 0u; shift < 16u; shift += 8u) {
+        __builtin_memset(hist, 0, sizeof(hist));
+        for (uint32_t i = 0u; i < n; ++i) {
+            hist[(g_splat_proj[src[i]].depth_q >> shift) & 0xffu]++;
+        }
+        uint32_t sum = 0u;
+        for (unsigned k = 0u; k < 256u; ++k) {
+            uint32_t c = hist[k];
+            hist[k] = sum;
+            sum += c;
+        }
+        for (uint32_t i = 0u; i < n; ++i) {
+            uint32_t id = src[i];
+            dst[hist[(g_splat_proj[id].depth_q >> shift) & 0xffu]++] = id;
+        }
+        uint32_t *tmp = src; src = dst; dst = tmp;
+    }
+    g_splat_ord = src;
+
+    /* Bin sorted indices into 16-row horizontal strips (preserving exact back-to-front order) */
+    for (uint32_t s = 0u; s < g_splat_strips; ++s) g_splat_strip_cnt[s] = 0u;
+    uint32_t total_refs = 0u;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const SsProjSplat *ps = &g_splat_proj[g_splat_ord[i]];
+        int y0 = (int)ss_floor(ps->sy - ps->rad); if (y0 < 0) y0 = 0;
+        int y1 = (int)ss_floor(ps->sy + ps->rad); if (y1 >= (int)h) y1 = (int)h - 1;
+        uint32_t s0 = (uint32_t)y0 / SS_SPLAT_STRIP_H;
+        uint32_t s1 = (uint32_t)y1 / SS_SPLAT_STRIP_H;
+        if (s1 >= g_splat_strips) s1 = g_splat_strips - 1u;
+        for (uint32_t s = s0; s <= s1; ++s) {
+            if (total_refs < SS_SPLAT_MAX_REFS) {
+                g_splat_strip_cnt[s]++;
+                total_refs++;
+            }
+        }
+    }
+    uint32_t off = 0u;
+    for (uint32_t s = 0u; s < g_splat_strips; ++s) {
+        g_splat_strip_off[s] = off;
+        off += g_splat_strip_cnt[s];
+        g_splat_strip_cnt[s] = g_splat_strip_off[s];
+    }
+    g_splat_strip_off[g_splat_strips] = off;
+
+    uint32_t written = 0u;
+    for (uint32_t i = 0u; i < n && written < off; ++i) {
+        uint32_t id = g_splat_ord[i];
+        const SsProjSplat *ps = &g_splat_proj[id];
+        int y0 = (int)ss_floor(ps->sy - ps->rad); if (y0 < 0) y0 = 0;
+        int y1 = (int)ss_floor(ps->sy + ps->rad); if (y1 >= (int)h) y1 = (int)h - 1;
+        uint32_t s0 = (uint32_t)y0 / SS_SPLAT_STRIP_H;
+        uint32_t s1 = (uint32_t)y1 / SS_SPLAT_STRIP_H;
+        if (s1 >= g_splat_strips) s1 = g_splat_strips - 1u;
+        for (uint32_t s = s0; s <= s1; ++s) {
+            if (g_splat_strip_cnt[s] < g_splat_strip_off[s + 1u]) {
+                g_splat_refs[g_splat_strip_cnt[s]++] = id;
+                written++;
+            }
+        }
+    }
+}
+
+static uint32_t ss_splat_band_void(uint32_t y_start, uint32_t y_end) {
+    if (g_splat_proj_n == 0u || y_end <= y_start) return 1u;
+    uint32_t s0 = y_start / SS_SPLAT_STRIP_H;
+    uint32_t s1 = (y_end - 1u) / SS_SPLAT_STRIP_H;
+    if (s1 >= g_splat_strips) s1 = g_splat_strips > 0u ? g_splat_strips - 1u : 0u;
+    for (uint32_t s = s0; s <= s1; ++s) {
+        if (g_splat_strip_off[s + 1u] > g_splat_strip_off[s]) return 0u;
+    }
+    return 1u;
+}
+
+static uint32_t ss_splat_render_rows(uint32_t y_start, uint32_t y_end, uint8_t *dst_rgba) {
+    const uint32_t w = g_scene.width;
+    if (g_splat_tile_wcap < w) {
+        float *nb = (float *)ss_opt_lazy_alloc(SS_SPLAT_STRIP_H * w * 3u * (uint32_t)sizeof(float));
+        if (!nb) return 0u;
+        g_splat_tile_rgb = nb;
+        g_splat_tile_wcap = w;
+    }
+
+    uint32_t lit_pixels = 0u;
+    uint32_t s0 = y_start / SS_SPLAT_STRIP_H;
+    uint32_t s1 = (y_end - 1u) / SS_SPLAT_STRIP_H;
+    if (s1 >= g_splat_strips) s1 = g_splat_strips > 0u ? g_splat_strips - 1u : 0u;
+
+    for (uint32_t s = s0; s <= s1; ++s) {
+        uint32_t sy0 = s * SS_SPLAT_STRIP_H;
+        uint32_t sy1 = sy0 + SS_SPLAT_STRIP_H;
+        if (sy0 < y_start) sy0 = y_start;
+        if (sy1 > y_end) sy1 = y_end;
+        uint32_t rows = sy1 - sy0;
+        uint32_t r0 = g_splat_strip_off[s];
+        uint32_t r1 = g_splat_strip_off[s + 1u];
+
+        if (r1 <= r0) {
+            for (uint32_t y = sy0; y < sy1; ++y) {
+                uint32_t *row32 = (uint32_t *)(void *)(dst_rgba + (size_t)(y - y_start) * (size_t)w * 4u);
+                for (uint32_t x = 0u; x < w; ++x) row32[x] = 0xff000000u;
+            }
+            continue;
+        }
+
+        __builtin_memset(g_splat_tile_rgb, 0, (size_t)rows * (size_t)w * 3u * sizeof(float));
+
+        for (uint32_t k = r0; k < r1; ++k) {
+            const SsProjSplat *d = &g_splat_proj[g_splat_refs[k]];
+            int x0 = (int)ss_floor(d->sx - d->rad); if (x0 < 0) x0 = 0;
+            int x1 = (int)ss_floor(d->sx + d->rad); if (x1 >= (int)w) x1 = (int)w - 1;
+            int ry0 = (int)ss_floor(d->sy - d->rad); if (ry0 < (int)sy0) ry0 = (int)sy0;
+            int ry1 = (int)ss_floor(d->sy + d->rad); if (ry1 >= (int)sy1) ry1 = (int)sy1 - 1;
+            if (x1 < x0 || ry1 < ry0) continue;
+
+            for (int y = ry0; y <= ry1; ++y) {
+                float dy = (float)y - d->sy;
+                float *row_rgb = g_splat_tile_rgb + (size_t)(y - (int)sy0) * (size_t)w * 3u;
+                for (int x = x0; x <= x1; ++x) {
+                    float dx = (float)x - d->sx;
+                    float qf = d->a00 * dx * dx + 2.0f * d->a01 * dx * dy + d->a11 * dy * dy;
+                    if (qf > 7.2f) continue;
+                    float a = d->alpha * ss_exp_minus(0.5f * qf);
+                    if (a < 0.004f) continue;
+                    float *px = row_rgb + (size_t)x * 3u;
+                    float oma = 1.0f - a;
+                    px[0] = d->r * a + px[0] * oma;
+                    px[1] = d->g * a + px[1] * oma;
+                    px[2] = d->b * a + px[2] * oma;
+                }
+            }
+        }
+
+        for (uint32_t y = sy0; y < sy1; ++y) {
+            const float *row_rgb = g_splat_tile_rgb + (size_t)(y - sy0) * (size_t)w * 3u;
+            uint32_t *row32 = (uint32_t *)(void *)(dst_rgba + (size_t)(y - y_start) * (size_t)w * 4u);
+            const float ap_dy = ((float)y + 0.5f) - g_scene.ap_cy;
+            for (uint32_t x = 0u; x < w; ++x) {
+                const float ap_dx = ((float)x + 0.5f) - g_scene.ap_cx;
+                const float ap_w = ss_aperture_weight(ap_dx, ap_dy);
+                if (ap_w <= 0.0f) {
+                    row32[x] = 0xff000000u;
+                    continue;
+                }
+                const float *px = row_rgb + (size_t)x * 3u;
+                float rr = ss_sat(px[0] * ap_w);
+                float gg = ss_sat(px[1] * ap_w);
+                float bb = ss_sat(px[2] * ap_w);
+                uint32_t ur = (uint32_t)(rr * 255.0f + 0.5f);
+                uint32_t ug = (uint32_t)(gg * 255.0f + 0.5f);
+                uint32_t ub = (uint32_t)(bb * 255.0f + 0.5f);
+                if (ur + ug + ub > 4u) ++lit_pixels;
+                row32[x] = 0xff000000u | (ub << 16) | (ug << 8) | ur;
+            }
+        }
+    }
+    return lit_pixels;
+}
+
 void ss_opt_prepare_scene(void) {
     /* Host inputs enter as data: non-finite or runaway uniforms and harmonics read as 0 */
     for (int i = 0; i < SS_U_UNIFORM_COUNT; ++i) {
@@ -2101,6 +2659,11 @@ void ss_opt_prepare_scene(void) {
     g_scene.up = v3_cross(g_scene.right, g_scene.fwd);
     g_scene.lens = 0.55f;
     g_scene.lens_u = g_scene.lens * g_scene.aspect;
+
+    if (g_scene.mode == 3) {
+        ss_splat_prepare_frame();
+        return;
+    }
 
     __builtin_memset(g_caustic, 0, sizeof(g_caustic));
     g_scene.has_volume = 0;
@@ -3573,6 +4136,7 @@ uint32_t ss_opt_render_rows(uint32_t y_start, uint32_t y_end, uint8_t *dst_rgba)
     const int w = (int)g_scene.width;
     const float pixel_fp = (2.0f * g_scene.lens) * g_scene.inv_h;
     const int is_still = (g_scene.mode == 0);
+    if (g_scene.mode == 3) return ss_splat_render_rows(y_start, y_end, dst_rgba);
     uint32_t lit_pixels = 0;
     if (g_scene.mode == 2) ss_cf_prepare();
 
@@ -3777,6 +4341,7 @@ uint32_t ss_opt_render_rows(uint32_t y_start, uint32_t y_end, uint8_t *dst_rgba)
 uint32_t ss_opt_band_void(uint32_t y_start, uint32_t y_end) {
     if (g_scene.width == 0 || g_scene.height == 0) return 1;
     if (y_end > g_scene.height) y_end = g_scene.height;
+    if (g_scene.mode == 3) return ss_splat_band_void(y_start, y_end);
     for (uint32_t y = y_start; y < y_end; ++y) {
         SsRow r;
         ss_row_setup(y, &r);
