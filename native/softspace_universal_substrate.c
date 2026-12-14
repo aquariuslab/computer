@@ -589,23 +589,38 @@ static inline uint32_t ss_odd_flux(int32_t neighbor, int32_t center) {
     return (uint32_t)(((int64_t)neighbor - (int64_t)center) / 4);
 }
 
+/* Flux is odd even at INT32_MIN/MAX: widen only the difference and truncate
+ * toward zero. Count each edge once. The next column consumes -west, and
+ * the opposite vertical contribution goes straight into the row below.
+ * Potentials stay fixed throughout the kick. Momentum wraps modulo 2^32. */
+static inline void ss_kick_pair(const int32_t *h, int32_t *p, uint32_t i, uint32_t south,
+                                uint32_t delta, int forward) {
+    if (south) {
+        uint32_t f = ss_odd_flux(h[i + south], h[i]);
+        uint32_t next = (uint32_t)p[i + south];
+        p[i + south] = ss_word_i32(forward ? next - f : next + f);
+        delta += f;
+    }
+    uint32_t old = (uint32_t)p[i];
+    p[i] = ss_word_i32(forward ? old + delta : old - delta);
+}
+
 static void ss_kick(SsLattice *lat, int forward) {
     const int32_t *h = lat->potential;
+    int32_t *p = lat->momentum;
     const uint32_t nx = lat->nx, nz = lat->nz;
+    if (!nx) return;
     for (uint32_t z = 0; z < nz; ++z) {
         uint32_t row = z * nx;
-        uint32_t north = z > 0 ? row - nx : row;
-        uint32_t south = z + 1u < nz ? row + nx : row;
-        for (uint32_t x = 0; x < nx; ++x) {
+        uint32_t south = z + 1u < nz ? nx : 0;
+        uint32_t west = 0;
+        for (uint32_t x = 0; x + 1u < nx; ++x) {
             uint32_t i = row + x;
-            int32_t center = h[i];
-            uint32_t delta = ss_odd_flux(h[row + (x > 0 ? x - 1u : x)], center)
-                           + ss_odd_flux(h[row + (x + 1u < nx ? x + 1u : x)], center)
-                           + ss_odd_flux(h[north + x], center)
-                           + ss_odd_flux(h[south + x], center);
-            uint32_t old = (uint32_t)lat->momentum[i];
-            lat->momentum[i] = ss_word_i32(forward ? old + delta : old - delta);
+            uint32_t east = ss_odd_flux(h[i + 1u], h[i]);
+            ss_kick_pair(h, p, i, south, east - west, forward);
+            west = east;
         }
+        ss_kick_pair(h, p, row + nx - 1u, south, 0u - west, forward);
     }
 }
 
@@ -617,6 +632,10 @@ static void ss_drift(SsLattice *lat, int forward) {
     }
 }
 
+/* Keep one copy of both step directions, including in the dataset builder. */
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((noinline))
+#endif
 void ss_lattice_step(SsLattice *lat, int direction) {
     if (!lat || !lat->potential || !lat->momentum || (direction != 1 && direction != -1)) return;
     int fwd = direction > 0;
@@ -2073,7 +2092,14 @@ static SsSipHash ss_seal_hash_start(uint64_t k0, uint64_t k1) {
     return h;
 }
 
-static inline uint64_t ss_seal_prf(uint64_t k0, uint64_t k1, uint64_t a, uint64_t b, uint64_t c) {
+/* Share the five subkey calls on AVX2 Clang to limit stack and code size.
+ * On GCC, inline the small hash operations inside the derivation. */
+#if defined(__clang__) && defined(__AVX2__)
+__attribute__((noinline))
+#elif defined(__GNUC__) && !defined(__clang__)
+__attribute__((flatten))
+#endif
+static uint64_t ss_seal_prf(uint64_t k0, uint64_t k1, uint64_t a, uint64_t b, uint64_t c) {
     SsSipHash h = ss_seal_hash_start(k0, k1);
     ss_hash_word(&h, a);
     ss_hash_word(&h, b);
@@ -2081,39 +2107,84 @@ static inline uint64_t ss_seal_prf(uint64_t k0, uint64_t k1, uint64_t a, uint64_
     return ss_hash_finish(h);
 }
 
-/* Keyed, position-bound 128-bit digest term of one carrier: one SipHash-2-4 absorption with the
- * double-width finalization (first lane after four rounds, second lane after four more). */
-static inline SsDigest128 ss_seal_term(const uint64_t k[4], uint64_t idx, SsCarrier16 p) {
-    SsSipHash h = ss_seal_hash_start(k[0], k[1]);
-    h.b ^= 0xee;
-    ss_hash_word(&h, idx);
-    ss_hash_word(&h, (uint64_t)p.w[0] | ((uint64_t)p.w[1] << 32));
-    ss_hash_word(&h, (uint64_t)p.w[2] | ((uint64_t)p.w[3] << 32));
-    ss_hash_word(&h, h.bytes << 56);
-    h.c ^= 0xee;
-    for (int i = 0; i < 4; ++i) ss_hash_round(&h);
-    SsDigest128 t;
-    t.lo = h.a ^ h.b ^ h.c ^ h.d;
-    h.b ^= 0xdd;
-    for (int i = 0; i < 4; ++i) ss_hash_round(&h);
-    t.hi = h.a ^ h.b ^ h.c ^ h.d;
-    return t;
+/* Independent, position-bound SipHash-2-4 terms with double-width finalization.
+ * Sum each lane modulo 2^64. Inlining exposes the fixed trip count to the
+ * vectorizer in a full batch and leaves a single term for sparse updates. */
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static inline SsDigest128 ss_seal_terms(const uint64_t k[4], uint64_t start,
+                                        const SsCarrier16 *p, size_t count) {
+    SsDigest128 sum = {0, 0};
+    for (size_t j = 0; j < count; ++j) {
+        SsSipHash h = ss_seal_hash_start(k[0], k[1]);
+        h.b ^= 0xee;
+        ss_hash_word(&h, start + j);
+        ss_hash_carrier(&h, p[j]);
+        ss_hash_word(&h, h.bytes << 56);
+        h.c ^= 0xee;
+        for (int i = 0; i < 4; ++i) ss_hash_round(&h);
+        SsDigest128 t;
+        t.lo = h.a ^ h.b ^ h.c ^ h.d;
+        h.b ^= 0xdd;
+        for (int i = 0; i < 4; ++i) ss_hash_round(&h);
+        t.hi = h.a ^ h.b ^ h.c ^ h.d;
+        sum.lo += t.lo;
+        sum.hi += t.hi;
+    }
+    return sum;
 }
 
+static inline SsDigest128 ss_seal_term(const uint64_t k[4], uint64_t idx, SsCarrier16 p) {
+    return ss_seal_terms(k, idx, &p, 1);
+}
+
+/* Initialization and decoding batch only complete seven-byte groups.
+ * Verification needs the carriers alone, so it can include a partial group. */
+enum { SS_SEAL_BATCH = 4 };
+
+static SsDigest128 ss_seal_batch(const uint64_t k[4], size_t start, const SsCarrier16 p[SS_SEAL_BATCH]) {
+    return ss_seal_terms(k, start, p, SS_SEAL_BATCH);
+}
+
+/* Give the compiler both independent tags together. Each follows the
+ * same word order and four final rounds as ss_hash_finish. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((flatten))
+#endif
 static void ss_seal_make_header(const SsSealVault *v, uint32_t epoch, SsDigest128 sum,
                                 SsCarrier16 h[4]) {
     uint64_t meta = (uint64_t)v->domain | ((uint64_t)epoch << 32);
     SsSipHash a = ss_seal_hash_start(v->k[0] ^ UINT64_C(0x4845414445523031), v->k[3]);
     SsSipHash b = ss_seal_hash_start(v->k[2] ^ UINT64_C(0x4845414445523032), v->k[1]);
-    ss_hash_word(&a, sum.lo); ss_hash_word(&a, sum.hi); ss_hash_word(&a, (uint64_t)v->nbytes); ss_hash_word(&a, meta);
-    ss_hash_word(&b, sum.lo); ss_hash_word(&b, sum.hi); ss_hash_word(&b, (uint64_t)v->nbytes); ss_hash_word(&b, meta);
-    uint64_t t0 = ss_hash_finish(a), t1 = ss_hash_finish(b);
+    ss_hash_word(&a, sum.lo);
+    ss_hash_word(&b, sum.lo);
+    ss_hash_word(&a, sum.hi);
+    ss_hash_word(&b, sum.hi);
+    ss_hash_word(&a, (uint64_t)v->nbytes);
+    ss_hash_word(&b, (uint64_t)v->nbytes);
+    ss_hash_word(&a, meta);
+    ss_hash_word(&b, meta);
+    /* Interleave the two independent ss_hash_finish sequences. */
+    ss_hash_word(&a, a.bytes << 56);
+    ss_hash_word(&b, b.bytes << 56);
+    a.c ^= 0xff;
+    b.c ^= 0xff;
+    for (int i = 0; i < 4; ++i) {
+        ss_hash_round(&a);
+        ss_hash_round(&b);
+    }
+    uint64_t t0 = a.a ^ a.b ^ a.c ^ a.d;
+    uint64_t t1 = b.a ^ b.b ^ b.c ^ b.d;
     uint32_t key = v->carrier_key ^ 0x5345414cu;
     const uint64_t m56 = (UINT64_C(1) << 56) - 1u;
-    h[0] = ss_pack_carrier((uint64_t)v->nbytes | ((uint64_t)(v->domain & 0xffffffu) << 32), 2, 0, key);
-    h[1] = ss_pack_carrier((uint64_t)(v->domain >> 24) | ((uint64_t)epoch << 8) | ((t0 & 65535u) << 40), 2, 1, key);
-    h[2] = ss_pack_carrier(((t0 >> 16) | (t1 << 48)) & m56, 2, 2, key);
-    h[3] = ss_pack_carrier(t1 >> 8, 2, 3, key);
+    const uint64_t bits[4] = {
+        (uint64_t)v->nbytes | ((uint64_t)(v->domain & 0xffffffu) << 32),
+        (uint64_t)(v->domain >> 24) | ((uint64_t)epoch << 8) | ((t0 & 65535u) << 40),
+        ((t0 >> 16) | (t1 << 48)) & m56,
+        t1 >> 8
+    };
+    for (uint32_t j = 0; j < 4; ++j) h[j] = ss_pack_carrier(bits[j], 2, j, key);
 }
 
 static int ss_seal_shape(const SsSealVault *v) {
@@ -2157,10 +2228,18 @@ int ss_seal_init(SsSealVault *v, const void *data, size_t n, uint32_t domain,
     SsCarrier16 *out = next.particles;
     const uint32_t ckey = next.carrier_key;
     const uint64_t *kk = next.k;
+    const size_t bulk = n / (7u * SS_SEAL_BATCH) * SS_SEAL_BATCH;
 #ifdef _OPENMP
 #pragma omp parallel for reduction(+:lo, hi) schedule(static)
 #endif
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < bulk; i += SS_SEAL_BATCH) {
+        for (size_t j = i; j < i + SS_SEAL_BATCH; ++j)
+            out[j] = ss_pack_carrier(ss_load_payload7(src + 7u * j, 7u), 0, (uint32_t)j, ckey);
+        SsDigest128 t = ss_seal_batch(kk, i, out + i);
+        lo += t.lo;
+        hi += t.hi;
+    }
+    for (size_t i = bulk; i < count; ++i) {
         SsCarrier16 p = ss_pack_carrier(ss_load_payload7(src + 7u * i, ss_group_len(n, i)), 0, (uint32_t)i, ckey);
         out[i] = p;
         SsDigest128 t = ss_seal_term(kk, i, p);
@@ -2185,57 +2264,86 @@ void ss_seal_free(SsSealVault *v) {
     ss_secure_zero_impl(v, sizeof(*v));
 }
 
-int ss_seal_verify(SsSealVault *v, uint32_t expected_epoch) {
-    if (!ss_seal_shape(v) || v->epoch != expected_epoch) return 0;
+/* Reuse this loop for reads and verification. Read each carrier before
+ * its output store, even when the caller's buffers overlap in serial code.
+ * The same local copies feed validation, the digest and the output.
+ * On AVX2 Clang keep decoding and validation as loops to limit code size.
+ * The independent digest terms are still vectorized as a batch. */
+static uint32_t ss_seal_audit_bulk(const SsSealVault *v, size_t bulk, uint8_t *dst,
+                                   SsDigest128 *sum) {
+    const SsCarrier16 *particles = v->particles;
+    const uint32_t ckey = v->carrier_key;
+    const uint64_t *kk = v->k;
     uint64_t lo = 0, hi = 0;
     uint32_t invalid = 0;
+#ifdef _OPENMP
+#pragma omp parallel for reduction(+:lo, hi) reduction(|:invalid) schedule(static)
+#endif
+    for (size_t i = 0; i < bulk; i += SS_SEAL_BATCH) {
+        SsCarrier16 p[SS_SEAL_BATCH];
+        if (dst) {
+#if defined(__clang__) && defined(__AVX2__)
+#pragma clang loop unroll(disable)
+#endif
+            for (size_t j = 0; j < SS_SEAL_BATCH; ++j) {
+                uint32_t idx = (uint32_t)(i + j);
+                p[j] = particles[i + j];
+                ss_store_payload7(dst + 7u * (i + j), 7u, ss_extract_carrier(p[j], idx));
+            }
+        } else {
+            memcpy(p, particles + i, sizeof(p));
+        }
+#if defined(__clang__) && defined(__AVX2__)
+#pragma clang loop unroll(disable)
+#endif
+        for (size_t j = 0; j < SS_SEAL_BATCH; ++j)
+            invalid |= (uint32_t)ss_valid_carrier(p[j], 0, (uint32_t)(i + j), ckey) ^ 1u;
+        SsDigest128 t = ss_seal_batch(kk, i, p);
+        lo += t.lo;
+        hi += t.hi;
+    }
+    sum->lo = lo;
+    sum->hi = hi;
+    return invalid;
+}
+
+/* Specialize the short tail for reads and verification. Audit every
+ * carrier even after an error. The caller scrubs the output on failure. */
+#if defined(__clang__)
+__attribute__((always_inline))
+#endif
+static inline int ss_seal_audit(SsSealVault *v, uint32_t expected_epoch, uint8_t *dst) {
+    const size_t n = v->nbytes;
     const size_t count = v->count;
     const SsCarrier16 *particles = v->particles;
     const uint32_t ckey = v->carrier_key;
     const uint64_t *kk = v->k;
-    /* Full pass over every carrier; validity is OR-accumulated with no early exit. */
-#ifdef _OPENMP
-#pragma omp parallel for reduction(+:lo, hi) reduction(|:invalid) schedule(static)
-#endif
-    for (size_t i = 0; i < count; ++i) {
+    const size_t bulk = (dst ? n / 7u : count) / SS_SEAL_BATCH * SS_SEAL_BATCH;
+    SsDigest128 sum = {0, 0};
+    uint32_t invalid = bulk ? ss_seal_audit_bulk(v, bulk, dst, &sum) : 0;
+    for (size_t i = bulk; i < count; ++i) {
         SsCarrier16 p = particles[i];
         invalid |= (uint32_t)ss_valid_carrier(p, 0, (uint32_t)i, ckey) ^ 1u;
         SsDigest128 t = ss_seal_term(kk, i, p);
-        lo += t.lo;
-        hi += t.hi;
+        sum.lo += t.lo;
+        sum.hi += t.hi;
+        if (dst) ss_store_payload7(dst + 7u * i, ss_group_len(n, i), ss_extract_carrier(p, (uint32_t)i));
     }
     v->traffic.carrier_read += (count + 4u) * 16u;
-    uint64_t diff = (lo ^ v->sum.lo) | (hi ^ v->sum.hi);
+    uint64_t diff = (sum.lo ^ v->sum.lo) | (sum.hi ^ v->sum.hi);
     uint32_t sum_ok = (uint32_t)(((diff | (0u - diff)) >> 63) ^ 1u);
     return (int)((invalid ^ 1u) & sum_ok & (uint32_t)ss_seal_header_ok(v, expected_epoch));
 }
 
+int ss_seal_verify(SsSealVault *v, uint32_t expected_epoch) {
+    if (!ss_seal_shape(v) || v->epoch != expected_epoch) return 0;
+    return ss_seal_audit(v, expected_epoch, NULL);
+}
+
 int ss_seal_read(SsSealVault *v, uint32_t expected_epoch, void *out, size_t n) {
     if (!out || !ss_seal_shape(v) || n != v->nbytes || v->epoch != expected_epoch) return 0;
-    uint8_t *dst = (uint8_t *)out;
-    uint64_t lo = 0, hi = 0;
-    uint32_t invalid = 0;
-    const size_t count = v->count;
-    const SsCarrier16 *particles = v->particles;
-    const uint32_t ckey = v->carrier_key;
-    const uint64_t *kk = v->k;
-    /* One pass audits and decodes; the output is scrubbed unless the whole audit passes. */
-#ifdef _OPENMP
-#pragma omp parallel for reduction(+:lo, hi) reduction(|:invalid) schedule(static)
-#endif
-    for (size_t i = 0; i < count; ++i) {
-        SsCarrier16 p = particles[i];
-        invalid |= (uint32_t)ss_valid_carrier(p, 0, (uint32_t)i, ckey) ^ 1u;
-        SsDigest128 t = ss_seal_term(kk, i, p);
-        lo += t.lo;
-        hi += t.hi;
-        ss_store_payload7(dst + 7u * i, ss_group_len(n, i), ss_extract_carrier(p, (uint32_t)i));
-    }
-    v->traffic.carrier_read += (count + 4u) * 16u;
-    uint64_t diff = (lo ^ v->sum.lo) | (hi ^ v->sum.hi);
-    uint32_t sum_ok = (uint32_t)(((diff | (0u - diff)) >> 63) ^ 1u);
-    if (!((invalid ^ 1u) & sum_ok & (uint32_t)ss_seal_header_ok(v, expected_epoch))) {
-        ss_secure_zero_impl(dst, n);
+    if (!ss_seal_audit(v, expected_epoch, out)) {
+        ss_secure_zero_impl(out, n);
         return 0;
     }
     v->traffic.logical_read += n;
@@ -2351,6 +2459,14 @@ int ss_seal_commit_range(SsSealVault *v, uint32_t from_epoch, uint32_t to_epoch,
     return 1;
 }
 
+/* A constant length lets the compiler unroll complete groups. Keep the final partial load exact. */
+static inline uint64_t ss_seal_payload(const uint8_t *src, size_t n, size_t i) {
+    size_t offset = 7u * i;
+    size_t len = ss_group_len(n, i);
+    if (len == 7u) return ss_load_payload7(src + offset, 7u);
+    return ss_load_payload7(src + offset, len);
+}
+
 int ss_seal_commit(SsSealVault *v, uint32_t from_epoch, uint32_t to_epoch,
                    const void *data, size_t n, SsSealPatch *patch) {
     if (!data || !ss_seal_shape(v) || n != v->nbytes || v->epoch != from_epoch
@@ -2359,12 +2475,13 @@ int ss_seal_commit(SsSealVault *v, uint32_t from_epoch, uint32_t to_epoch,
     }
     const uint8_t *src = (const uint8_t *)data;
     /* Pass 1: count differing carriers and authenticate each one that will be replaced. */
-    size_t changed = 0;
+    size_t changed = 0, first = v->count;
     uint32_t invalid = 0;
     for (size_t i = 0; i < v->count; ++i) {
-        uint64_t bits = ss_load_payload7(src + 7u * i, ss_group_len(n, i));
+        uint64_t bits = ss_seal_payload(src, n, i);
         if (bits != ss_extract_carrier(v->particles[i], (uint32_t)i)) {
             invalid |= (uint32_t)ss_valid_carrier(v->particles[i], 0, (uint32_t)i, v->carrier_key) ^ 1u;
+            if (!changed) first = i;
             ++changed;
         }
     }
@@ -2376,8 +2493,9 @@ int ss_seal_commit(SsSealVault *v, uint32_t from_epoch, uint32_t to_epoch,
     }
     SsDigest128 delta = {0, 0};
     size_t used = 0;
-    for (size_t i = 0; i < v->count && used < changed; ++i) {
-        uint64_t bits = ss_load_payload7(src + 7u * i, ss_group_len(n, i));
+    /* Pass 1 found the first change. No carrier before it needs to be written. */
+    for (size_t i = first; i < v->count && used < changed; ++i) {
+        uint64_t bits = ss_seal_payload(src, n, i);
         if (bits == ss_extract_carrier(v->particles[i], (uint32_t)i)) continue;
         ss_seal_replace(v, i, bits, &delta, entries ? &entries[used] : NULL);
         ++used;
