@@ -16,11 +16,13 @@
 //   -> negative_control refusal on altered C11 / altered T4 stage / out-of-basis specs.
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { after, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { createSovereignOverlay } from '../src/crystalMorphology.js';
 import { unpackIdentityCrystal } from '../src/monadPathways.js';
 import {
@@ -51,7 +53,30 @@ import { ENGINE } from './aq.js';
 
 const haveClang = !!findToolchain().clang;
 const work = mkdtempSync(join(tmpdir(), 'aq-w3-genesis-jit-'));
-after(() => rmSync(work, { recursive: true, force: true }));
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const prevT4Env = process.env.AQ_T4_JIT_BIN;
+
+// Self-contained native T4 W^X JIT screener: if bin/t4_test has not been built yet on a fresh
+// checkout, compile native/softspace_t4_jit.c under strict C11 directly into the temp workdir.
+if (!process.env.AQ_T4_JIT_BIN && !existsSync(join(REPO_ROOT, 'bin/t4_test'))) {
+  const builtT4 = join(work, 't4_test');
+  const args = [
+    '-O3', '-std=c11', '-Wall', '-Wextra', '-Werror',
+    '-DSS_T4_JIT_TEST_MAIN',
+    `-I${join(REPO_ROOT, 'include')}`,
+    join(REPO_ROOT, 'native/softspace_t4_jit.c'),
+    ...(process.platform === 'linux' ? ['-ldl'] : []),
+    '-o', builtT4,
+  ];
+  execFileSync(process.env.CC ?? 'cc', args, { stdio: 'pipe' });
+  process.env.AQ_T4_JIT_BIN = builtT4;
+}
+
+after(() => {
+  if (prevT4Env === undefined) delete process.env.AQ_T4_JIT_BIN;
+  else process.env.AQ_T4_JIT_BIN = prevT4Env;
+  rmSync(work, { recursive: true, force: true });
+});
 
 // ── Independent BigInt / mathematical oracle definitions (never reusing operatorGenesis internals) ──
 

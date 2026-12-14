@@ -12,5 +12,6 @@ jobs:
         with:
           node-version: 22
       - run: bash scripts/check-release-clean.sh
+      - run: make -C native seal-test STRICT=1 && make -C native tunnel-test STRICT=1 && make -C native t4-test STRICT=1
       - run: npm ci && npm test
       - run: python3 proofs/swap_check.py

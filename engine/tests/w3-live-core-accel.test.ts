@@ -643,20 +643,31 @@ describe('Wave 3 Win #1: live softspace_core.wasm acceleration & binary SSMV/N2 
       return dt;
     };
 
+    // Batch 4 consecutive round-trips per paired trial so sub-millisecond CI scheduler / GC jitter
+    // cannot flip a single trial rank while reporting exact per-round-trip milliseconds.
+    const ENV_BATCH = 4;
     const runEnvSsmv = (): number => {
       const t0 = performance.now();
-      const b = encodeMonadIdentityBinary(benchIdentity);
-      const d = decodeMonadIdentityBinary(b);
-      const dt = performance.now() - t0;
-      assert.ok(d && d.crystal?.operators.length === 192);
+      let ops = 0;
+      for (let i = 0; i < ENV_BATCH; i++) {
+        const b = encodeMonadIdentityBinary(benchIdentity);
+        const d = decodeMonadIdentityBinary(b);
+        ops = d?.crystal?.operators.length ?? 0;
+      }
+      const dt = (performance.now() - t0) / ENV_BATCH;
+      assert.equal(ops, 192);
       return dt;
     };
     const runEnvJson = (): number => {
       const t0 = performance.now();
-      const b = ENC.encode(JSON.stringify(benchIdentity));
-      const d = JSON.parse(DEC.decode(b)) as MonadIdentity;
-      const dt = performance.now() - t0;
-      assert.ok(d && d.crystal?.operators.length === 192);
+      let ops = 0;
+      for (let i = 0; i < ENV_BATCH; i++) {
+        const b = ENC.encode(JSON.stringify(benchIdentity));
+        const d = JSON.parse(DEC.decode(b)) as MonadIdentity;
+        ops = d?.crystal?.operators.length ?? 0;
+      }
+      const dt = (performance.now() - t0) / ENV_BATCH;
+      assert.equal(ops, 192);
       return dt;
     };
 
