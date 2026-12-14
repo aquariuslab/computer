@@ -21,9 +21,9 @@ const DEFAULT_COMPUTER_ROOT = resolve(SCRIPT_DIR, '..');
 const DEFAULT_WEBSITE_ROOT = resolve(DEFAULT_COMPUTER_ROOT, '..', 'aquarius-website');
 
 /**
- * Canonical shared pure-softspace manifest between `aquarius-computer` and `aquarius-website`.
- * Entries with `optional: true` are checked/synced whenever present in the source repository
- * and cleanly reported as `optional_absent` if not yet built/emitted.
+ * Canonical byte-identical shared pure-softspace manifest between `aquarius-computer`
+ * and `aquarius-website`. (`webgpuRv32Driver.ts` intentionally diverges across repo layouts
+ * due to website-specific `wgslSources` import path and mailbox/initrd extensions.)
  */
 export const SHARED_SOFTSPACE_MANIFEST = Object.freeze([
   Object.freeze({
@@ -33,25 +33,19 @@ export const SHARED_SOFTSPACE_MANIFEST = Object.freeze([
     optional: false,
   }),
   Object.freeze({
-    id: 'webgpuRv32Driver.ts',
-    sourceCandidates: ['engine/runtime/src/browser/webgpuRv32Driver.ts'],
-    targetPath: 'computer/src/client/runtime/engine/webgpuRv32Driver.ts',
-    optional: false,
-  }),
-  Object.freeze({
     id: 'softspaceCoreWasm.ts',
     sourceCandidates: [
       'engine/runtime/src/browser/softspaceCoreWasm.ts',
       'engine/src/softspaceCoreWasm.ts',
     ],
     targetPath: 'computer/src/client/runtime/engine/softspaceCoreWasm.ts',
-    optional: true,
+    optional: false,
   }),
   Object.freeze({
     id: 'softspace_core.wasm',
     sourceCandidates: ['app/web/space/softspace_core.wasm'],
     targetPath: 'computer/public/space/softspace_core.wasm',
-    optional: true,
+    optional: false,
   }),
   Object.freeze({
     id: 'softspace_optics.wasm',

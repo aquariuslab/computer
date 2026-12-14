@@ -790,9 +790,14 @@ describe('Shared softspace Runtime Sync Script (scripts/sync-shared-softspace.mj
           '// canonical softspace stacked executor v2\n',
         ],
         [
-          'engine/runtime/src/browser/webgpuRv32Driver.ts',
-          'computer/src/client/runtime/engine/webgpuRv32Driver.ts',
-          '// canonical softspace rv32 driver\n',
+          'engine/src/softspaceCoreWasm.ts',
+          'computer/src/client/runtime/engine/softspaceCoreWasm.ts',
+          '// canonical softspace core wasm wrapper\n',
+        ],
+        [
+          'app/web/space/softspace_core.wasm',
+          'computer/public/space/softspace_core.wasm',
+          '\x00asm\x01\x00\x00\x00core',
         ],
         [
           'app/web/space/softspace_optics.wasm',
@@ -810,7 +815,7 @@ describe('Shared softspace Runtime Sync Script (scripts/sync-shared-softspace.mj
         writeFileSync(d, content);
       }
 
-      // 1. Clean --check (optional files absent -> optional_absent, still clean exit 0)
+      // 1. Clean --check (4/4 canonical shared artifacts match, exit 0)
       const cleanOut = execFileSync(
         process.execPath,
         [SYNC_SCRIPT, '--check', '--computer', comp, '--website', web, '--json'],
@@ -818,8 +823,8 @@ describe('Shared softspace Runtime Sync Script (scripts/sync-shared-softspace.mj
       );
       const cleanRep = JSON.parse(cleanOut);
       assert.equal(cleanRep.allClean, true);
-      assert.equal(cleanRep.matchedCount, 3);
-      assert.equal(cleanRep.optionalAbsentCount, 2);
+      assert.equal(cleanRep.matchedCount, 4);
+      assert.equal(cleanRep.optionalAbsentCount, 0);
       assert.equal(cleanRep.mismatchedCount, 0);
 
       // 2. Negative control: introduce drift in website copy -> --check fails closed with exit 1 & state_mismatch
