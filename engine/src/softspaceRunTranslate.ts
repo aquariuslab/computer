@@ -18,10 +18,19 @@
  * When: a run of an image that is long (AQ_TRANSLATE_AFTER instructions, 2,000,000 by default) and has no
  * translation yet starts its compilation in the background; the next run of that image uses it.
  * AQ_TRANSLATE=sync compiles before the run; AQ_TRANSLATE=off never translates.
+ *
+ * The check is bound to the library that was checked. A library's first use runs the program twice
+ * (translated, then interpreted) and compares; when they agree, the `.checked` marker records the
+ * SHA-256 of the library's bytes as they were read before that run. Every later use reads the
+ * library, takes its SHA-256 and loads it only when the marker holds that digest. A library whose
+ * bytes are not the checked ones (rebuilt, patched or damaged after its check) is never loaded: it is
+ * moved aside as `.altered`, its marker is removed, and the run goes to the interpreter, which is the
+ * law itself. A marker of the earlier format (a date, no digest) binds nothing, so its library is
+ * checked again before it is trusted.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -172,7 +181,9 @@ function compileTranslation(read32: (a: number) => number, lo: number, hi: numbe
   if (existsSync(lib)) return lib;
   mkdirSync(cacheDir(), { recursive: true });
   const src = join(cacheDir(), `rv32x-${key}.c`);
-  if (!existsSync(src)) { writeFileSync(`${src}.${process.pid}`, translateCode(read32, lo, hi)); renameSync(`${src}.${process.pid}`, src); }
+  // The source is written from the image every time a library is built: a source left in the cache is not trusted.
+  writeFileSync(`${src}.${process.pid}`, translateCode(read32, lo, hi));
+  renameSync(`${src}.${process.pid}`, src);
   const cc = process.env.AQ_HOST_CC ?? '/usr/bin/cc';
   const tmp = `${lib}.${process.pid}`;
   const args = ['-O1', '-shared', '-fPIC', '-o', tmp, src];
@@ -188,22 +199,96 @@ function compileTranslation(read32: (a: number) => number, lo: number, hi: numbe
   return lib;
 }
 
+const CHECKED_MARK = /^sha256:([0-9a-f]{64})$/m;
+
+/** SHA-256 of a library's bytes as they are on disk now, or undefined when it cannot be read. */
+function libraryDigest(lib: string): string | undefined {
+  try {
+    return createHash('sha256').update(readFileSync(lib)).digest('hex');
+  } catch {
+    return undefined;
+  }
+}
+
+/** The digest a `.checked` marker binds: undefined when there is no marker or it binds no digest. */
+function checkedDigest(lib: string): string | undefined {
+  try {
+    return CHECKED_MARK.exec(readFileSync(`${lib}.checked`, 'utf8'))?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+/** A library that is not the one its check was made on: moved aside, its marker removed. Never loaded. */
+function quarantine(lib: string): string {
+  const aside = `${lib}.altered`;
+  try { rmSync(aside, { force: true }); renameSync(lib, aside); } catch { rmSync(lib, { force: true }); }
+  rmSync(`${lib}.checked`, { force: true });
+  return aside;
+}
+
+export interface TranslationChoice {
+  /** The library to load, when there is one that may be loaded. */
+  readonly lib?: string;
+  readonly key: string;
+  /** Run the program again under the interpreter and compare (the library has no check bound to its bytes yet). */
+  readonly check: boolean;
+  /** SHA-256 of the library's bytes as they were read for this run: what a passed check is bound to. */
+  readonly digest?: string;
+  /** Set when a cached library was not the checked one: it was not loaded. */
+  readonly altered?: { readonly reason: string; readonly quarantined: string };
+}
+
 /** The translation to load for this image's code, if one is ready (or AQ_TRANSLATE=sync builds it now). */
-export function translationFor(read32: (a: number) => number, code: { lo: number; hi: number }): { lib?: string; key: string; check: boolean } {
+export function translationFor(read32: (a: number) => number, code: { lo: number; hi: number }): TranslationChoice {
   const mode = process.env.AQ_TRANSLATE ?? 'auto';
   const key = keyOf(read32, code.lo, code.hi);
-  const check = process.env.AQ_TRANSLATE_CHECK === 'always' || !existsSync(`${libPath(key)}.checked`);
-  if (mode === 'off' || existsSync(`${libPath(key)}.refused`)) return { key, check: false };
-  if (existsSync(libPath(key))) return { lib: libPath(key), key, check };
-  if (mode === 'sync') { const lib = compileTranslation(read32, code.lo, code.hi, key, false); return { lib, key, check: !!lib }; }
-  return { key, check: false };
+  const lib = libPath(key);
+  if (mode === 'off' || existsSync(`${lib}.refused`)) return { key, check: false };
+  let altered: TranslationChoice['altered'];
+  if (existsSync(lib)) {
+    const digest = libraryDigest(lib);
+    const bound = checkedDigest(lib);
+    if (digest !== undefined && bound === digest) {
+      // the bytes are the ones the check was made on
+      return { lib, key, digest, check: process.env.AQ_TRANSLATE_CHECK === 'always' };
+    }
+    if (digest !== undefined && bound === undefined) {
+      // no check is bound to these bytes yet (first use, or a marker of the earlier format): check now
+      return { lib, key, digest, check: true };
+    }
+    // a check exists and these are not the bytes it was made on (or the library cannot be read)
+    altered = {
+      reason: 'the cached translation is not the library its check was made on (SHA-256 differs): it was not loaded',
+      quarantined: quarantine(lib),
+    };
+  }
+  if (mode === 'sync') {
+    const built = compileTranslation(read32, code.lo, code.hi, key, false);
+    const digest = built ? libraryDigest(built) : undefined;
+    return { ...(built && digest ? { lib: built, digest } : {}), key, check: !!(built && digest), ...(altered ? { altered } : {}) };
+  }
+  return { key, check: false, ...(altered ? { altered } : {}) };
 }
 
 /** The translation's first use runs the program twice in the host (translated, then interpreted) and compares
-    the end state, output and instruction count: equal marks the library checked; different refuses it. */
-export function noteTranslationCheck(key: string, checked: boolean | undefined): void {
+    the end state, output and instruction count: equal marks the library checked, bound to the SHA-256 of the
+    bytes that were read for that run; different refuses it. A library that changed while it was being checked
+    is not marked: it is moved aside like any other library that is not the checked one. */
+export function noteTranslationCheck(key: string, checked: boolean | undefined, digest?: string): void {
   if (checked === undefined) return;
-  try { writeFileSync(`${libPath(key)}.${checked ? 'checked' : 'refused'}`, `${new Date().toISOString()}\n`); } catch { /* only slower */ }
+  const lib = libPath(key);
+  try {
+    if (!checked) {
+      writeFileSync(`${lib}.refused`, `${new Date().toISOString()}\n`);
+      return;
+    }
+    if (digest === undefined || libraryDigest(lib) !== digest) {
+      quarantine(lib);
+      return;
+    }
+    writeFileSync(`${lib}.checked`, `sha256:${digest}\n${GENERATOR}\n${new Date().toISOString()}\n`);
+  } catch { /* only slower */ }
 }
 
 /** After a run: a long run of an image with no translation starts one in the background. */

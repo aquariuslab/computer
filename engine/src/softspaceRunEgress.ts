@@ -58,6 +58,8 @@ declare module './softspaceRun.ts' {
   interface Rv32Ledger {
     readonly reversal?: string;
     readonly translated?: { readonly library: string; readonly instructions: number; readonly interpreted: number; readonly entries: number; readonly checkedAgainstInterpreter?: boolean };
+    /** a cached translation was not the library its check was made on: it was moved aside and not loaded (src/softspaceRunTranslate.ts) */
+    readonly translationAltered?: { readonly reason: string; readonly quarantined: string };
     readonly regions?: { readonly contract: 'final' | 'history'; readonly installed: readonly { head: string; vars: string[]; U: number[][]; verdict: string; jumps: number; iterationsReplaced: number; products: number }[]; readonly refused: readonly { head: string; reason: string }[] };
     /** a run in the C11 substrate: the vault, the host's own frame, and the process */
     readonly native?: { readonly endStateHash?: string; readonly vaultCarriers: number; readonly committed: boolean; readonly sealMs: number; readonly processMs: number; readonly frameVerified: boolean; readonly payloadBytes: number };
@@ -478,6 +480,7 @@ export function formatSealedLines(r: Rv32RunResult): string {
   if (p) lines.push(`  pool               ${p.peakActiveCells} blocks active at the peak; ${p.allocations} allocations, ${p.releases} releases; ${p.activatedBytes} of ${p.reservedBytes} reserved bytes reached; ${p.fragments} free interval${p.fragments === 1 ? '' : 's'}, ${p.activeCells} leaked`);
   const tr = r.ledger.translated;
   if (tr) lines.push(`  translated         ${tr.instructions} instructions in the code translated to native (${tr.entries} entries), ${tr.interpreted} interpreted${tr.checkedAgainstInterpreter === true ? '; checked: the interpreter reached the same end state' : ''}`);
+  if (r.ledger.translationAltered) lines.push(`  translation        ${r.ledger.translationAltered.reason}`);
   if (r.ledger.reversal) lines.push(`  reversal           ${r.ledger.reversal}`);
   const g = r.ledger.regions;
   if (g) {
@@ -861,7 +864,7 @@ async function runDirectNative(linked: ReturnType<typeof linkForRun>, entry: str
     maxSteps: opts.maxSteps ?? 50_000_000, rewind: opts.rewind !== false, probes: probes.every((a) => a !== undefined) ? (probes as number[]) : [], code: linked.codeRange,
     regions: plan.plans, retain: contract === 'final', translation: tx?.lib, checkTranslation: tx?.check,
   });
-  if (tx) { noteTranslationCheck(tx.key, n.translated.checked); noteRunLength(read32, linked.codeRange, tx.key, n.instructions); }
+  if (tx) { noteTranslationCheck(tx.key, n.translated.checked, tx.digest); noteRunLength(read32, linked.codeRange, tx.key, n.instructions); }
   if (n.translated.checked === false) throw new Error('the translated code and the interpreter reached different end states: the translation is refused (run again to use the interpreter)');
   const hex = (a: number) => `0x${a.toString(16)}`;
   const regions = plan.plans.length || plan.refused.length ? {
@@ -878,7 +881,7 @@ async function runDirectNative(linked: ReturnType<typeof linkForRun>, entry: str
     const [active, peak, allocs, releases, activated, room, fragments] = n.probes;
     if (allocs || releases) pool = { activeCells: active, peakActiveCells: peak, allocations: allocs, releases, activatedBytes: activated, reservedBytes: room, fragments };
   }
-  return { entry, end, output, egress, ledger: { ...nativeLedger(n, linked, linked.image.length), ...(pool ? { pool } : {}), ...(regions ? { regions } : {}) } };
+  return { entry, end, output, egress, ledger: { ...nativeLedger(n, linked, linked.image.length), ...(tx?.altered ? { translationAltered: tx.altered } : {}), ...(pool ? { pool } : {}), ...(regions ? { regions } : {}) } };
 }
 
 async function runNestedNative(linked: ReturnType<typeof linkForRun>, entry: string, program: Start, opts: Rv32RunOptions): Promise<SealedRv32RunResult> {
