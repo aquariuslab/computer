@@ -12,14 +12,6 @@
       "reason": "empty tap stub with no active formulas"
     },
     {
-      "repo": "colonytech/caduseus-sandbox",
-      "reason": "private internal company MCP server"
-    },
-    {
-      "repo": "colonytech/colony-scribe",
-      "reason": "private internal company publishing policy gate"
-    },
-    {
       "repo": "colonytech/colony-technology",
       "reason": "private internal company platform and commercial source"
     }

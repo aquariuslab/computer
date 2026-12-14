@@ -1,7 +1,7 @@
 <!-- Authored by: @greebledmind -->
 # softspace papers in the engine
 
-This file maps the five colony-scribe papers to the code in `computer`. Each construction runs exactly: bigint rationals over ℚ and 𝕂 = ℚ(√2, √3, √5), with nothing rounded. Each one is checked by `cd engine && npm test`, in `tests/softspace-papers-algebra.test.ts`, `tests/native-rv32-law.test.ts`, `tests/native-ir.test.ts`, `tests/native-word-law.test.ts`, `tests/lift-machine.test.ts`, `tests/softspace-run.test.ts` and `tests/rv32-word-law.test.ts`, `tests/compile-program-stage.test.ts`, `tests/softspace-c-export.test.ts` and `tests/softspace-link.test.ts`.
+This file maps the five softspace algebraic papers to the code in `computer`. Each construction runs exactly: bigint rationals over ℚ and 𝕂 = ℚ(√2, √3, √5), with nothing rounded. Each one is checked by `cd engine && npm test`, in `tests/softspace-papers-algebra.test.ts`, `tests/native-rv32-law.test.ts`, `tests/native-ir.test.ts`, `tests/native-word-law.test.ts`, `tests/lift-machine.test.ts`, `tests/softspace-run.test.ts` and `tests/rv32-word-law.test.ts`, `tests/compile-program-stage.test.ts`, `tests/softspace-c-export.test.ts` and `tests/softspace-link.test.ts`.
 
 The papers:
 - *Computational Closure, Recursion, and Softspace* (**Closure**)

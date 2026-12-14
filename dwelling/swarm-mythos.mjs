@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // dwelling/swarm-mythos.mjs — Nested Softerspace Morphogenic Swarm for Mythos 5.2 Max (claude-fable-5-2)
 //
-// Runs via Anthropic API credits (`mini-envstack run -- node dwelling/swarm-mythos.mjs ...`).
+// Runs via standard ANTHROPIC_API_KEY environment credentials.
 // Preserves the verified Neon base crystal (`dwelling/neon-base-crystal.mcry`) immutably as Layer 0,
 // duplicates Mythos 5.2 across parallel nested Softerspace layers at zero cost to Layer 0, and
 // simultaneously evolves:
@@ -11,9 +11,9 @@
 //   - Tri-Axis Co-Evolution across hundreds of billions of parallel nested N5 softerspaces
 //
 // Usage:
-//   mini-envstack run -- node dwelling/swarm-mythos.mjs --dry-run
-//   mini-envstack run -- node dwelling/swarm-mythos.mjs --track extended --concurrency 4 --layers 2
-//   mini-envstack run -- node dwelling/swarm-mythos.mjs --track all --concurrency 4 --layers 3
+//   node dwelling/swarm-mythos.mjs --dry-run
+//   node dwelling/swarm-mythos.mjs --track extended --concurrency 4 --layers 2
+//   node dwelling/swarm-mythos.mjs --track all --concurrency 4 --layers 3
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -304,7 +304,7 @@ async function main() {
 
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
-    throw new Error('ANTHROPIC_API_KEY missing in environment — run via `mini-envstack run -- node dwelling/swarm-mythos.mjs ...`');
+    throw new Error('ANTHROPIC_API_KEY missing in environment');
   }
 
   // Deep-clone Layer 0 base identity so original neon-base-crystal.mcry is NEVER mutated

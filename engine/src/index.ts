@@ -241,7 +241,7 @@ export * from './softspaceTranscompiler.ts';
 export * from './crystalMorphology.ts';
 export * from './frontierDemonstration.ts';
 
-// softspace papers (colony-scribe): exact 𝕂 algebra, Wolfram rule objects, operator
+// softspace algebraic papers: exact 𝕂 algebra, Wolfram rule objects, operator
 // algebra and generating functions, certified linear regions, relational gluing,
 // the fixed native transition law, and the native IR: C, C++ and Rust compiled
 // through LLVM IR to word-level reversible code, written back out as C, and run

@@ -3,7 +3,7 @@
  * The common field 𝕂 = ℚ(√2, √3, √5), computed exactly.
  *
  * Source: Computational Closure, Recursion, and Softspace §§3–4 and Generating
- * Functions and Softspace §3 (colony-scribe/papers). Every value here is an exact
+ * Functions and Softspace §3. Every value here is an exact
  * rational (bigint numerator/denominator); nothing is rounded.
  *
  *   basis      e_j = √2^{u1} √3^{u2} √5^{u3},  j = u1 + 2 u2 + 4 u3
