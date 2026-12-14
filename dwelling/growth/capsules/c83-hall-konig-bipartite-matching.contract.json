@@ -1,0 +1,34 @@
+{
+  "id": "c83-hall-konig-bipartite-matching",
+  "prefix": "hkm",
+  "cycle": 83,
+  "stratum": 7,
+  "domain": "combinatorial-constraint",
+  "title": "Hall Bipartite Matching, Konig Cover and Violator Witness",
+  "lawLine": "A matching is as large as its cover.",
+  "opticalLaw": "A switch fabric lights every input on its own output exactly when no set of inputs shares fewer outputs than its size. The Konig cover is the smallest set of ports that darkens every path, so its size is the most light the fabric passes at once.",
+  "ioSignature": "int hkm_solve(int nl, int nr, const int *off, const int *adj, hkm_result *out) -> 0 | -1 (CSR adjacency, nl and nr at most 256) ; int hkm_verify(int nl, int nr, const int *off, const int *adj, const hkm_result *r) -> 0 | clause number",
+  "invariants": [
+    "hkm_verify returns 0 on every result of hkm_solve: mates are mutual and every matched pair is an edge",
+    "every edge has an endpoint in the cover and the cover has exactly as many vertices as the matching has edges",
+    "when a left vertex stays free the violator S satisfies |N(S)| = |S| - (free left vertices) < |S|",
+    "the matching size equals the exhaustive optimum on 400 seeded graphs of up to 12 by 12 vertices",
+    "65 pigeons and 64 holes give a matching of 64 with violator |S| = 65, |N(S)| = 64",
+    "an altered mate, cover bit, violator bit or size is refused by hkm_verify"
+  ],
+  "selfcheck": "hkm_selfcheck",
+  "port": "hkm_port",
+  "portMeaning": "the excitation on a 2^-16 grid selects the edges of an 8 by 8 bipartite graph; y = { |M|, |C|, |S|, |N(S)|, mate of left 0..7 }",
+  "organ": {
+    "name": "dense-solver",
+    "commit": "4946f39",
+    "read": [
+      "README.md",
+      "include/dense_solver/reason.h",
+      "src/reason_hall.c"
+    ],
+    "licence": "MIT"
+  },
+  "dependsOn": [],
+  "bridges": []
+}

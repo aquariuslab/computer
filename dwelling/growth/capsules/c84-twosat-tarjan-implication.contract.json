@@ -1,0 +1,39 @@
+{
+  "id": "c84-twosat-tarjan-implication",
+  "prefix": "tsi",
+  "cycle": 84,
+  "stratum": 7,
+  "domain": "combinatorial-constraint",
+  "title": "2-SAT by Tarjan Components of the Implication Graph with a Path Witness",
+  "lawLine": "No literal may imply its own negation.",
+  "opticalLaw": "A set of two-way choices can be met exactly when no choice forces its own opposite through the chain of implications. For polarizers that each take one of two orientations, Tarjan's completion order of the implication graph reads off a consistent setting, and a failure is shown by two paths, from a choice to its opposite and back.",
+  "ioSignature": "int tsi_solve(int nvars, int nclauses, const int *a, const int *b, signed char *model, int *core_var) -> 10 with model[v] = +-1 | 20 with *core_var | -1 ; int tsi_verify_unsat(int nvars, int nclauses, const int *a, const int *b, int core_var) -> 0 | 1 no path x to not x | 2 no path back | -1 ; int tsi_components(int nvars, int nclauses, const int *a, const int *b, int *comp) -> components | -1 (clause i is a[i] or b[i]; nvars at most 512, nclauses at most 4096; not reentrant)",
+  "invariants": [
+    "the verdict equals exhaustive search on 500 seeded formulas of 2 to 14 variables",
+    "every model satisfies every clause, and model[v] is +1 exactly when the component of v completes before that of its negation",
+    "components are numbered in completion order: for every implication u to w, comp[w] <= comp[u]",
+    "a refuted formula returns the smallest variable that shares a component with its negation, and breadth-first search over the clause list finds both paths",
+    "on a satisfiable formula tsi_verify_unsat is nonzero for every variable",
+    "a chain of 500 implications with its head forced is all true, and closing it against its head leaves one component and no model"
+  ],
+  "selfcheck": "tsi_selfcheck",
+  "port": "tsi_port",
+  "portMeaning": "the excitation on a 2^-16 grid draws 22 clauses over 12 variables, solved and compared with all 4096 assignments; y = { status 10 or 20, variables, clauses, components, core variable or 0, model word }",
+  "organ": {
+    "name": "dense-solver",
+    "commit": "4946f39",
+    "read": [
+      "src/reason_hall.c",
+      "src/reason_count.c"
+    ],
+    "licence": "MIT"
+  },
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_e7_tarjan_scc_toposort",
+      "sharedInvariant": "Tarjan numbers components in completion order, so component 0 is a sink of the condensation and every edge u to w has comp[w] <= comp[u]; on an implication graph that order is the 2-SAT assignment.",
+      "transferLaw": "The condensation that orders mutually dependent nodes for evaluation orders literals for truth: a literal is true when its component completes before its negation's."
+    }
+  ]
+}

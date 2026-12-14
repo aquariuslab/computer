@@ -1,0 +1,30 @@
+{
+  "id": "c87-murmuration-topological-flock-field",
+  "prefix": "mtf",
+  "cycle": 87,
+  "stratum": 7,
+  "domain": "spatial-crowds",
+  "title": "Starling Murmuration Field with Seven Topological Neighbours",
+  "lawLine": "Seven neighbours turn a whole flock.",
+  "opticalLaw": "A flock in which each bird steers by its seven nearest birds, at whatever distance, falls into one heading without a leader. Seen as point emitters the birds draw a field whose order is the length of their mean heading, and integer state makes the same flock fly the same way on every machine.",
+  "ioSignature": "int mtf_init(mtf_flock *f, int n, uint64_t seed) ; int mtf_set_bird(mtf_flock *f, int i, const int64_t p[3], const int32_t v[3]) ; int mtf_step(mtf_flock *f) ; int mtf_knn(mtf_flock *f, int i, int out[7]) -> 7 | -1 ; int32_t mtf_polarization_q16(const mtf_flock *f) (8 to 512 birds, Q16.16 state, periodic box of side 64)",
+  "invariants": [
+    "the seven neighbours found through the grid are the seven smallest in a full sort by squared distance, displacement and velocity",
+    "every speed lies in [0.125, 0.5] per step after every step, checked on squared integer norms",
+    "seeded flocks of 128 rise from polarisation below 0.15 to above 0.95 in 300 steps (measured: 0.094 to 0.998)",
+    "with alignment switched off the same flocks stay below 0.25 throughout (measured: 0.122)",
+    "relabelling the birds permutes the state exactly and shifting every bird by one vector shifts the state exactly, over 90 steps",
+    "positions that differ by whole box periods are one state, and the 300-step state of the seeded flock has the digest 260ca214b3041724 on every compiler"
+  ],
+  "selfcheck": "mtf_selfcheck",
+  "port": "mtf_port",
+  "portMeaning": "the excitation on a 2^-16 grid seeds a flock of 64 that flies 16 steps; y = { birds, polarisation before, polarisation after (Q16), the seven neighbours of bird 0, mean vx, mean vy (Q16.16) }",
+  "organ": {
+    "name": "libdense",
+    "commit": "cd0d49e",
+    "read": ["docs/modules/libdense_gpu.md"],
+    "licence": "LicenseRef-DCSL-1.0"
+  },
+  "dependsOn": [],
+  "bridges": []
+}

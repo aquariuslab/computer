@@ -1,0 +1,25 @@
+{
+  "id": "c87-tesseract-stereographic-slicing",
+  "prefix": "tss",
+  "cycle": 87,
+  "stratum": 7,
+  "domain": "field-dynamics",
+  "title": "Tesseract Double Rotation, Stereographic Projection and Hyperplane Slices",
+  "lawLine": "The corners of a face project to a circle.",
+  "opticalLaw": "Stereographic projection from a pole of the 3-sphere sends circles to circles, so the four corners of every square face of a turned tesseract land on one circle. A hyperplane cuts the tesseract in a convex solid whose volume is a closed form of the cut, and a turn with two equal angles moves every direction through that one angle.",
+  "ioSignature": "void tss_vertex(int i, double v[4]) ; int tss_edges(int e[32][2]) ; int tss_faces(int f[24][4]) ; int tss_euler(int counts[4]) -> V - E + F - C ; int tss_double_rotation(int pairing, double alpha, double beta, double m[16]) -> 0 | -1 ; void tss_mul(const double a[16], const double b[16], double out[16]) ; void tss_apply(const double m[16], const double v[4], double out[4]) ; int tss_stereographic(const double p[4], double radius, double out[3]) -> 0 | -1 at the pole ; double tss_circle_defect(const double q[4][3]) ; int tss_slice(const double n[4], double c, double pts[][4], int cap) -> points ; double tss_slice_volume(const double n[4], double c)",
+  "invariants": [
+    "16 vertices, 32 edges, 24 square faces and 8 cubic cells, recounted from the corner coordinates, with V - E + F - C = 0",
+    "a product of double rotations is orthogonal with determinant +1 and keeps all 32 edges at length 2 within 1e-12",
+    "a double rotation with equal angles turns every vector through that angle, and with unequal angles the turn depends on the vector",
+    "after stereographic projection the four corners of each of the 24 faces are coplanar and satisfy Ptolemy's equality within 1e-9",
+    "the cut x + y + z + w = s has 4 points for 2 < |s| < 4, 12 for 0 < |s| < 2 and 6 at s = 0, and an axis cut is a cube of edge 2",
+    "the closed-form 3-volume of a cut is (4 - |s|)^3 / 3 on the tetrahedral band and 32/3 at s = 0, and agrees with quadrature within 2e-4 for seeded normals"
+  ],
+  "selfcheck": "tss_selfcheck",
+  "port": "tss_port",
+  "portMeaning": "the excitation on a 2^-16 grid picks a plane pairing, two angles in 256ths of a turn and a diagonal cut that misses every vertex; y = { V, E, F, C, edges still of length 2, faces still concyclic, vertices turned through alpha by the isoclinic turn, slice points, 1536 x slice volume rounded, pairing, alpha index, beta index }",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": []
+}

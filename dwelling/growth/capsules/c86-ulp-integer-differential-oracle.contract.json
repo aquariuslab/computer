@@ -1,0 +1,30 @@
+{
+  "id": "c86-ulp-integer-differential-oracle",
+  "prefix": "udo",
+  "cycle": 86,
+  "stratum": 7,
+  "domain": "program-equivalence",
+  "title": "Exact ULP Distance and Integer Differential Oracle with Shrinking",
+  "lawLine": "Floats differ by a whole number of steps.",
+  "opticalLaw": "Two kernels that paint the same radiance may differ only by whole steps of the floating-point grid, and the count of those steps is their distance. A candidate is trusted only while an independent reference agrees on every edge case and seeded case; where they part, the input is shrunk to a witness that no halving or bit clearing makes simpler, and that witness is asked again in every later check.",
+  "ioSignature": "int64_t udo_ulp_distance(double a, double b, int *comparable) ; int64_t udo_ulp_distance_f(float a, float b, int *comparable) ; int udo_differential_u32(uint32_t (*ref)(uint32_t), uint32_t (*cand)(uint32_t), uint64_t seed, int cases, uint32_t *witness) -> 0 agree | 1 witness | -1 ; int udo_replay_u32(uint32_t (*ref)(uint32_t), uint32_t (*cand)(uint32_t), const uint32_t *corpus, int n) -> 0 | index | -1 ; int udo_differential_f64(double (*ref)(double), double (*cand)(double), double lo, double hi, uint64_t seed, int cases, int64_t max_ulp, double *witness, int64_t *worst) -> 0 | 1 | -1",
+  "invariants": [
+    "adjacent representable values are 1 apart in both directions for 20000 seeded doubles and 20000 seeded floats, and the largest finite value is 1 from infinity",
+    "the distance equals the number of nextafter steps walked between two values and is additive along every monotone chain",
+    "-0 and +0 are 0 apart, NaN is at no distance from anything, and the one distance that does not fit saturates at INT64_MAX",
+    "a correct candidate agrees with the reference on 76 edge words and 100000 seeded words",
+    "a fault that fires only when two given bits are set is shrunk to exactly those two bits, a fault above a size to the size, and a stored witness fails every later replay",
+    "Newton's square root stays within 1 ULP of the library root on 50005 points, a candidate 2 ULP away is refused at tolerance 1, and a fault from 1024 up is shrunk to 1024"
+  ],
+  "selfcheck": "udo_selfcheck",
+  "port": "udo_port",
+  "portMeaning": "the excitation on a 2^-16 grid picks one of four planted two-bit faults and a seed; the oracle must find the fault and shrink it to its two bits; y = { fault index, low bit, high bit, witness low 16 bits, witness high 16 bits, bits set in the witness, ULP distance of the first and last excitation values capped at 1e9, the same for their float images }",
+  "organ": {
+    "name": "dense-superoptimizer",
+    "commit": "9852320",
+    "read": ["docs/DESIGN.md", "docs/WRITING-A-TASK.md", "src/engine/dso_eval.c"],
+    "licence": "MIT"
+  },
+  "dependsOn": [],
+  "bridges": []
+}

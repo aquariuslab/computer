@@ -1,0 +1,30 @@
+{
+  "id": "c86-pareto-frontier-dominance-filter",
+  "prefix": "pfd",
+  "cycle": 86,
+  "stratum": 7,
+  "domain": "statistical-calibration",
+  "title": "Pareto Frontier Dominance Filter with a Hypervolume Witness",
+  "lawLine": "A frontier point is beaten by no other.",
+  "opticalLaw": "Among candidate kernels measured on several workloads, the ones worth keeping are those that no other candidate beats on every workload at once. The best weighted total and the best worst case both lie on that frontier, and the area the frontier dominates grows only when a new point escapes domination.",
+  "ioSignature": "int pfd_front(const double *pts, int n, int k, unsigned char *on_front) -> frontier size | -1 (n rows of k minimised objectives, n at most 1024, k at most 4) ; int pfd_dominates(const double *a, const double *b, int k) ; int pfd_hypervolume2(const double *pts, int n, const double *ref, double *area) -> 0 | -1 ; int pfd_weighted_best(const double *pts, int n, int k, const double *weights) -> row | -1 ; int pfd_balanced_best(const double *pts, int n, int k) -> row | -1",
+  "invariants": [
+    "the frontier equals the definition (no row of the set dominates it) on 300 seeded sets of up to 400 rows with 2, 3 and 4 objectives, ties and duplicates included",
+    "every copy of a frontier row is on the frontier",
+    "dominance is irreflexive, antisymmetric and transitive on every pair and triple of the 9-point and 27-point grids",
+    "the two-objective hypervolume equals the count of dominated unit cells exactly on integer coordinates; a nondominated new row grows it and a dominated row leaves it unchanged",
+    "the row with the least positive weighted sum and the row with the least worst objective (ties to the smaller sum) are on the frontier in 200 seeded sets",
+    "a row made worse than a frontier row in every objective is off the frontier, and a non-finite coordinate or more than 4 objectives is refused"
+  ],
+  "selfcheck": "pfd_selfcheck",
+  "port": "pfd_port",
+  "portMeaning": "the excitation on a 2^-16 grid places 24 rows of three integer objectives in 0..31; y = { rows, objectives, frontier size, hypervolume of objectives 0 and 1 in the box (32, 32), weighted-best row, balanced-best row, least of each objective, sum of the frontier's row numbers }",
+  "organ": {
+    "name": "dense-superoptimizer",
+    "commit": "9852320",
+    "read": ["docs/DESIGN.md", "docs/VERDICT.md", "src/engine/dso_gen.c", "src/engine/dso_archive.c"],
+    "licence": "MIT"
+  },
+  "dependsOn": [],
+  "bridges": []
+}

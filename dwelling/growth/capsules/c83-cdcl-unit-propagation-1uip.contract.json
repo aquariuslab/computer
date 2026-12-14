@@ -1,0 +1,30 @@
+{
+  "id": "c83-cdcl-unit-propagation-1uip",
+  "prefix": "cdl",
+  "cycle": 83,
+  "stratum": 7,
+  "domain": "combinatorial-constraint",
+  "title": "CDCL with Two Watched Literals, First-UIP Learning and a RUP Proof Trace",
+  "lawLine": "Each conflict teaches one clause.",
+  "opticalLaw": "A lens prescription is feasible exactly when its discrete tolerance choices satisfy every clause at once, and each dead end is cut off by one learned clause. The learned clauses, read in order, are a refutation any independent checker can replay when no prescription exists.",
+  "ioSignature": "int cdl_solve(int nvars, int nclauses, const int *off, const int *lits, int conflict_budget, cdl_result *out, int *proof, int proof_cap) -> 0 | -1 bad argument | -2 proof_cap too small ; out->status 10 SAT with model[v] = +1/-1, 20 UNSAT, 0 budget exhausted ; proof = learned clauses in order, each 0-terminated, a lone 0 closes an UNSAT run (nvars at most 128, nclauses at most 1024, not reentrant)",
+  "invariants": [
+    "the verdict equals the truth table on 300 seeded 3-CNF formulas of 6 to 16 variables",
+    "every model returned satisfies every clause with entries +1 or -1",
+    "every learned clause follows by unit propagation from the formula and the clauses learned before it, and an UNSAT trace ends with the empty clause",
+    "pigeonhole 5 into 4 and 6 into 5 are refuted and their traces replay in an independent checker",
+    "a trace whose first lemma is cut to one literal, or whose closing empty clause is removed, is refused",
+    "a conflict budget of 1 on pigeonhole 6 into 5 returns status 0 after exactly one conflict"
+  ],
+  "selfcheck": "cdl_selfcheck",
+  "port": "cdl_port",
+  "portMeaning": "the excitation on a 2^-16 grid draws a 3-CNF of 12 variables and 51 clauses, solved and compared with all 4096 assignments; y = { status, variables, clauses, conflicts, decisions, learned, number of models, model word }",
+  "organ": {
+    "name": "dense-solver",
+    "commit": "4946f39",
+    "read": ["include/dense_solver/solve.h", "include/dense_solver/cnf.h", "src/solve_cdcl.c", "src/cnf.c", "src/verify.c"],
+    "licence": "MIT"
+  },
+  "dependsOn": [],
+  "bridges": []
+}

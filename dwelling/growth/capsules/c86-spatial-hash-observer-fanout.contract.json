@@ -1,0 +1,36 @@
+{
+  "id": "c86-spatial-hash-observer-fanout",
+  "prefix": "shf",
+  "cycle": 86,
+  "stratum": 7,
+  "domain": "spatial-crowds",
+  "title": "Spatial Hash Grid Observer Membership and Shared Fanout Plan",
+  "lawLine": "Observers who cover alike are served once.",
+  "opticalLaw": "A point is lit by every source whose box of cells holds it, and sources that cover the same cells cast one shared pattern. The grid files a coordinate by its floor quotient, so the cells on both sides of zero have equal width and nothing is filed in the wrong cell.",
+  "ioSignature": "int shf_init(shf_world *w, int32_t cell_size) ; int shf_add_entity(shf_world *w, int32_t x, int32_t y) -> index | -1 ; int shf_move_entity(shf_world *w, int e, int32_t x, int32_t y) -> 1 cell changed | 0 | -1 ; int shf_add_observer(shf_world *w, int32_t x, int32_t y, int32_t radius) -> index | -1 ; int shf_visible(const shf_world *w, int o, int32_t *out, int cap) -> count ; int shf_query_box(const shf_world *w, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t *out, int cap) -> count ; int shf_build_plan(const shf_world *w, shf_plan *p) -> 0 | -1 | -2 ; int32_t shf_cell_of(int32_t coord, int32_t cell_size)",
+  "invariants": [
+    "the cell of a coordinate is its floor quotient by the cell size, on both sides of zero",
+    "every observer's visible set equals the set found by asking every observer-entity pair",
+    "the plan's logical deliveries, the sum over groups of entities times subscribers, equal the all-pairs count",
+    "1000 entities and 1000 observers of one coverage form one group of 1000 + 1000 references that stands for 1000000 deliveries",
+    "after any sequence of moves the world equals one built afresh, and only occupied cells hold a slot",
+    "the pairs within a radius found through the grid are the brute-force pairs, and a truncating quotient files negative coordinates in another cell"
+  ],
+  "selfcheck": "shf_selfcheck",
+  "port": "shf_port",
+  "portMeaning": "the excitation on a 2^-16 grid places 64 entities and 8 observers in [-128, 127]^2 on cells of 16; y = { entities, observers, occupied cells, groups, deliveries, plan references, entities seen by observers 0..5 }",
+  "organ": {
+    "name": "libdense",
+    "commit": "cd0d49e",
+    "read": ["README.md", "docs/architecture.md", "docs/grouped-state.md", "docs/modules/libdense_sim.md"],
+    "licence": "LicenseRef-DCSL-1.0"
+  },
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_s3_hilbert_sph_bridge",
+      "sharedInvariant": "The pairs within a radius found by walking the grid cells around each point are exactly the pairs found by testing every pair.",
+      "transferLaw": "A cell no smaller than the interaction radius confines every neighbour search to the cells a box of that radius touches."
+    }
+  ]
+}

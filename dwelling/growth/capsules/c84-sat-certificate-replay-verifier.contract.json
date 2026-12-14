@@ -1,0 +1,41 @@
+{
+  "id": "c84-sat-certificate-replay-verifier",
+  "prefix": "scr",
+  "cycle": 84,
+  "stratum": 7,
+  "domain": "combinatorial-constraint",
+  "title": "Independent SAT Model Check and RUP Refutation Replay Verifier",
+  "lawLine": "A proof is what a stranger can replay.",
+  "opticalLaw": "A verdict about a discrete optical design is accepted only when a second program, holding nothing but the clauses, can replay its certificate. A model is checked clause by clause, a refutation lemma by lemma under unit propagation, and a counting certificate by showing that the demands outnumber the at-most-one groups holding their literals.",
+  "ioSignature": "int scr_check_model(int nvars, int nclauses, const int *off, const int *lits, const signed char *model) -> 0 | k first falsified clause (1-based) | nclauses + v when model[v] is not +-1 | -1 ; int scr_replay_rup(int nvars, int nclauses, const int *off, const int *lits, const int *proof, int proof_len) -> 0 | k lemma k is not RUP | -1 bad argument | -2 no empty clause ; int scr_check_count(int nvars, int nclauses, const int *off, const int *lits, int nd, const int *demands, int ng, const int *goff, const int *glits) -> 0 | 1..5 first failing condition | -1 (nvars at most 128, not reentrant)",
+  "invariants": [
+    "the layered refutation of a 3-CNF on 4 to 10 variables replays with 0 exactly when its truth table has no model (204 seeded formulas)",
+    "a model check returns 0 for a satisfying assignment and the first falsified clause for every assignment with one bit flipped",
+    "a refutation with one altered literal, a dropped lemma, a missing or unsupported empty clause, or claimed for a satisfiable formula is refused at the lemma that does not follow",
+    "the counting certificate of n + 1 pigeons in n holes is accepted for n = 2 to 7 and for the mutilated 4 by 4 and 6 by 6 boards",
+    "a counting certificate is refused with the number of its first failing condition: a repeated demand 1, a shared literal 2, an ungrouped literal 3, a group pair that propagation does not exclude 4, demands that do not outnumber groups 5",
+    "the trace the CDCL capsule writes for four pigeons in three holes replays with 0, and with its first lemma cut to one literal it is refused at lemma 1"
+  ],
+  "selfcheck": "scr_selfcheck",
+  "port": "scr_port",
+  "portMeaning": "the excitation on a 2^-16 grid draws a 3-CNF of 8 variables and 36 clauses; its layered refutation replays exactly when it has no model; y = { status 10 or 20, variables, clauses, proof ints, replay code, number of models }",
+  "organ": {
+    "name": "dense-solver",
+    "commit": "4946f39",
+    "read": [
+      "tests/check_certificate.py",
+      "src/verify.c",
+      "include/dense_solver/reason.h",
+      "tests/families.py"
+    ],
+    "licence": "MIT"
+  },
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c83_cdcl_unit_propagation_1uip",
+      "sharedInvariant": "A learned-clause trace is a refutation exactly when each lemma, assumed false, is contradicted by unit propagation from the clauses before it and the trace ends with the empty clause; the recorded trace of four pigeons in three holes replays here.",
+      "transferLaw": "The proof array cdl_solve writes is the proof array scr_replay_rup reads: lemmas in order, each closed by 0."
+    }
+  ]
+}
