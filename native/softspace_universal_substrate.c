@@ -2450,3 +2450,583 @@ void ss_seal_patch_free(SsSealPatch *p) {
     free(p->entries);
     ss_secure_zero_impl(p, sizeof(*p));
 }
+
+int ss_seal_restore(SsSealVault *v, const SsCarrier16 header[4], const SsCarrier16 *particles,
+                    size_t nbytes, uint32_t domain, uint32_t epoch, const uint8_t key[16]) {
+    if (!v || !header || !particles || !key || !ss_size_valid(nbytes) || v->particles) return 0;
+    SsSealVault next;
+    memset(&next, 0, sizeof(next));
+    uint64_t k0 = 0, k1 = 0;
+    for (int i = 0; i < 8; ++i) {
+        k0 |= (uint64_t)key[i] << (8 * i);
+        k1 |= (uint64_t)key[8 + i] << (8 * i);
+    }
+    next.k[0] = ss_seal_prf(k0, k1, 0x4c414e4530u, domain, 0);
+    next.k[1] = ss_seal_prf(k0, k1, 0x4c414e4531u, domain, 0);
+    next.k[2] = ss_seal_prf(k0, k1, 0x4c414e4532u, domain, 0);
+    next.k[3] = ss_seal_prf(k0, k1, 0x4c414e4533u, domain, 0);
+    next.carrier_key = (uint32_t)ss_seal_prf(k0, k1, 0x43415252u, domain, 0);
+    k0 = k1 = 0;
+
+    next.count = ss_group_count(nbytes);
+    next.nbytes = nbytes;
+    next.domain = domain;
+    next.epoch = epoch;
+    next.particles = malloc(next.count * sizeof(*next.particles));
+    if (!next.particles) {
+        ss_secure_zero_impl(&next, sizeof(next));
+        return 0;
+    }
+    memcpy(next.particles, particles, next.count * sizeof(*next.particles));
+    memcpy(next.header, header, sizeof(next.header));
+
+    uint64_t lo = 0, hi = 0;
+    uint32_t invalid = 0;
+    const size_t count = next.count;
+    const SsCarrier16 *src_p = next.particles;
+    const uint32_t ckey = next.carrier_key;
+    const uint64_t *kk = next.k;
+#ifdef _OPENMP
+#pragma omp parallel for reduction(+:lo, hi) reduction(|:invalid) schedule(static)
+#endif
+    for (size_t i = 0; i < count; ++i) {
+        SsCarrier16 p = src_p[i];
+        invalid |= (uint32_t)ss_valid_carrier(p, 0, (uint32_t)i, ckey) ^ 1u;
+        SsDigest128 t = ss_seal_term(kk, i, p);
+        lo += t.lo;
+        hi += t.hi;
+    }
+    next.sum.lo = lo;
+    next.sum.hi = hi;
+    next.traffic.carrier_read = (count + 4u) * 16u;
+    if (invalid || !ss_seal_header_ok(&next, epoch)) {
+        ss_seal_free(&next);
+        return 0;
+    }
+    *v = next;
+    ss_secure_zero_impl(&next, sizeof(next));
+    return 1;
+}
+
+/* ── 12. Sovereign Overlay Vault (C11 Twin of sovereignOverlayVault.ts) ──── */
+
+static inline uint16_t ss_ov_rd16(const uint8_t *p) {
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static inline uint32_t ss_ov_rd32(const uint8_t *p) {
+    return (uint32_t)p[0]
+        | ((uint32_t)p[1] << 8)
+        | ((uint32_t)p[2] << 16)
+        | ((uint32_t)p[3] << 24);
+}
+
+static inline void ss_ov_wr16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+}
+
+static inline void ss_ov_wr32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+    p[2] = (uint8_t)((v >> 16) & 0xffu);
+    p[3] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+static void ss_ov_write_header(uint8_t dst[SS_OVERLAY_HEADER_BYTES],
+                               uint32_t used, uint32_t live, uint32_t total) {
+    memset(dst, 0, SS_OVERLAY_HEADER_BYTES);
+    ss_ov_wr32(dst + 0, SS_OVERLAY_MAGIC);
+    ss_ov_wr32(dst + 4, SS_OVERLAY_VERSION);
+    ss_ov_wr32(dst + 8, used);
+    ss_ov_wr32(dst + 12, live);
+    ss_ov_wr32(dst + 16, total);
+}
+
+static int ss_ov_utf8_valid(const uint8_t *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        uint8_t b0 = s[i];
+        if (b0 < 0x80u) {
+            ++i;
+        } else if ((b0 & 0xe0u) == 0xc0u) {
+            if (i + 1u >= n) return 0;
+            uint8_t b1 = s[i + 1u];
+            if ((b1 & 0xc0u) != 0x80u) return 0;
+            uint32_t cp = ((uint32_t)(b0 & 0x1fu) << 6) | (uint32_t)(b1 & 0x3fu);
+            if (cp < 0x80u) return 0;
+            i += 2u;
+        } else if ((b0 & 0xf0u) == 0xe0u) {
+            if (i + 2u >= n) return 0;
+            uint8_t b1 = s[i + 1u], b2 = s[i + 2u];
+            if ((b1 & 0xc0u) != 0x80u || (b2 & 0xc0u) != 0x80u) return 0;
+            uint32_t cp = ((uint32_t)(b0 & 0x0fu) << 12)
+                        | ((uint32_t)(b1 & 0x3fu) << 6)
+                        | (uint32_t)(b2 & 0x3fu);
+            if (cp < 0x800u || (cp >= 0xd800u && cp <= 0xdfffu)) return 0;
+            i += 3u;
+        } else if ((b0 & 0xf8u) == 0xf0u) {
+            if (i + 3u >= n) return 0;
+            uint8_t b1 = s[i + 1u], b2 = s[i + 2u], b3 = s[i + 3u];
+            if ((b1 & 0xc0u) != 0x80u || (b2 & 0xc0u) != 0x80u || (b3 & 0xc0u) != 0x80u) return 0;
+            uint32_t cp = ((uint32_t)(b0 & 0x07u) << 18)
+                        | ((uint32_t)(b1 & 0x3fu) << 12)
+                        | ((uint32_t)(b2 & 0x3fu) << 6)
+                        | (uint32_t)(b3 & 0x3fu);
+            if (cp < 0x10000u || cp > 0x10ffffu) return 0;
+            i += 4u;
+        } else {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int ss_ov_slots_reserve(SsOverlayVault *ov, size_t need) {
+    if (need <= ov->slot_cap) return 1;
+    size_t cap = ov->slot_cap ? ov->slot_cap * 2u : 16u;
+    while (cap < need) {
+        if (cap > SIZE_MAX / 2u) return 0;
+        cap *= 2u;
+    }
+    SsOverlaySlot *ns = realloc(ov->slots, cap * sizeof(*ns));
+    if (!ns) return 0;
+    ov->slots = ns;
+    ov->slot_cap = cap;
+    return 1;
+}
+
+static int ss_ov_find_slot(const SsOverlayVault *ov, uint8_t kind,
+                           const char *id, size_t id_len, size_t *idx_out) {
+    for (size_t i = 0; i < ov->slot_count; ++i) {
+        const SsOverlaySlot *s = &ov->slots[i];
+        if (s->kind == kind && (size_t)s->id_len == id_len) {
+            if (id_len == 0 || memcmp(ov->plain + s->offset + 8u, id, id_len) == 0) {
+                if (idx_out) *idx_out = i;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void ss_ov_remove_slot_at(SsOverlayVault *ov, size_t idx) {
+    if (idx >= ov->slot_count) return;
+    if (idx + 1u < ov->slot_count) {
+        memmove(&ov->slots[idx], &ov->slots[idx + 1u],
+                (ov->slot_count - idx - 1u) * sizeof(ov->slots[0]));
+    }
+    --ov->slot_count;
+}
+
+static int ss_ov_insert_slot_sorted(SsOverlayVault *ov, SsOverlaySlot slot) {
+    if (!ss_ov_slots_reserve(ov, ov->slot_count + 1u)) return 0;
+    size_t pos = ov->slot_count;
+    while (pos > 0 && ov->slots[pos - 1u].offset > slot.offset) {
+        ov->slots[pos] = ov->slots[pos - 1u];
+        --pos;
+    }
+    ov->slots[pos] = slot;
+    ++ov->slot_count;
+    return 1;
+}
+
+int ss_overlay_vault_create(SsOverlayVault *ov, const uint8_t key[16], size_t capacity) {
+    if (!ov || !key || capacity < SS_OVERLAY_MIN_CAPACITY || capacity > UINT32_MAX || ov->plain) {
+        return 0;
+    }
+    SsOverlayVault next;
+    memset(&next, 0, sizeof(next));
+    next.plain = calloc(capacity, 1u);
+    if (!next.plain) return 0;
+    ss_ov_write_header(next.plain, SS_OVERLAY_HEADER_BYTES, 0u, 0u);
+    if (!ss_seal_init(&next.vault, next.plain, capacity, SS_OVERLAY_DOMAIN, 1u, key)) {
+        free(next.plain);
+        return 0;
+    }
+    next.capacity = capacity;
+    next.used = SS_OVERLAY_HEADER_BYTES;
+    next.live = 0u;
+    next.total = 0u;
+    *ov = next;
+    return 1;
+}
+
+int ss_overlay_vault_restore(SsOverlayVault *ov, const SsCarrier16 header[4],
+                             const SsCarrier16 *particles, size_t capacity,
+                             uint32_t epoch, const uint8_t key[16]) {
+    if (!ov || !header || !particles || !key || capacity < SS_OVERLAY_MIN_CAPACITY
+        || capacity > UINT32_MAX || ov->plain) {
+        return 0;
+    }
+    SsOverlayVault next;
+    memset(&next, 0, sizeof(next));
+    if (!ss_seal_restore(&next.vault, header, particles, capacity, SS_OVERLAY_DOMAIN, epoch, key)) {
+        return 0;
+    }
+    next.plain = malloc(capacity);
+    if (!next.plain) {
+        ss_seal_free(&next.vault);
+        return 0;
+    }
+    if (!ss_seal_read(&next.vault, epoch, next.plain, capacity)) {
+        ss_overlay_vault_free(&next);
+        return 0;
+    }
+    if (ss_ov_rd32(next.plain + 0) != SS_OVERLAY_MAGIC
+        || ss_ov_rd32(next.plain + 4) != SS_OVERLAY_VERSION) {
+        ss_overlay_vault_free(&next);
+        return 0;
+    }
+    uint32_t h_used = ss_ov_rd32(next.plain + 8);
+    uint32_t h_live = ss_ov_rd32(next.plain + 12);
+    uint32_t h_total = ss_ov_rd32(next.plain + 16);
+    if (h_used < SS_OVERLAY_HEADER_BYTES || (size_t)h_used > capacity) {
+        ss_overlay_vault_free(&next);
+        return 0;
+    }
+    next.capacity = capacity;
+
+    uint32_t live = 0u, total = 0u;
+    uint32_t at = SS_OVERLAY_HEADER_BYTES;
+    while (at < h_used) {
+        if (at + 8u > h_used) { ss_overlay_vault_free(&next); return 0; }
+        uint8_t state = next.plain[at];
+        uint8_t kind = next.plain[at + 1u];
+        uint16_t id_len = ss_ov_rd16(next.plain + at + 2u);
+        uint32_t val_len = ss_ov_rd32(next.plain + at + 4u);
+        uint64_t len64 = 8u + (uint64_t)id_len + (uint64_t)val_len;
+        if ((state != SS_OVERLAY_LIVE && state != SS_OVERLAY_RETIRED)
+            || kind >= SS_OVERLAY_KIND_COUNT
+            || len64 > (uint64_t)(h_used - at)) {
+            ss_overlay_vault_free(&next);
+            return 0;
+        }
+        uint32_t length = (uint32_t)len64;
+        ++total;
+        if (state == SS_OVERLAY_LIVE) {
+            const uint8_t *id_ptr = next.plain + at + 8u;
+            const uint8_t *val_ptr = id_ptr + id_len;
+            if (!ss_ov_utf8_valid(id_ptr, id_len) || !ss_ov_utf8_valid(val_ptr, val_len)) {
+                ss_overlay_vault_free(&next);
+                return 0;
+            }
+            if (ss_ov_find_slot(&next, kind, (const char *)id_ptr, id_len, NULL)) {
+                ss_overlay_vault_free(&next);
+                return 0;
+            }
+            SsOverlaySlot slot = { at, length, val_len, id_len, kind, 0u };
+            if (!ss_ov_insert_slot_sorted(&next, slot)) {
+                ss_overlay_vault_free(&next);
+                return 0;
+            }
+            ++live;
+        }
+        at += length;
+    }
+    if (at != h_used || live != h_live || total != h_total) {
+        ss_overlay_vault_free(&next);
+        return 0;
+    }
+    for (size_t i = h_used; i < capacity; ++i) {
+        if (next.plain[i] != 0u) {
+            ss_overlay_vault_free(&next);
+            return 0;
+        }
+    }
+    next.used = h_used;
+    next.live = h_live;
+    next.total = h_total;
+    *ov = next;
+    return 1;
+}
+
+void ss_overlay_vault_free(SsOverlayVault *ov) {
+    if (!ov) return;
+    ss_seal_free(&ov->vault);
+    if (ov->plain) ss_secure_zero_impl(ov->plain, ov->capacity);
+    free(ov->plain);
+    free(ov->slots);
+    ss_secure_zero_impl(ov, sizeof(*ov));
+}
+
+int ss_overlay_vault_get(const SsOverlayVault *ov, uint8_t kind,
+                         const char *id, size_t id_len,
+                         const uint8_t **val_out, size_t *val_len_out) {
+    if (!ov || !ov->plain || kind >= SS_OVERLAY_KIND_COUNT || (id_len > 0 && !id)) return 0;
+    size_t idx = 0;
+    if (!ss_ov_find_slot(ov, kind, id, id_len, &idx)) return 0;
+    const SsOverlaySlot *s = &ov->slots[idx];
+    if (val_out) *val_out = ov->plain + s->offset + 8u + s->id_len;
+    if (val_len_out) *val_len_out = s->val_len;
+    return 1;
+}
+
+static int ss_ov_transact(SsOverlayVault *ov, int has_retire, size_t retire_idx,
+                          int has_add, uint8_t kind, const char *id, size_t id_len,
+                          const void *val, size_t val_len, SsOverlayTx *tx_out) {
+    if (!ov || !ov->plain) return 0;
+    if (has_add) {
+        if (kind >= SS_OVERLAY_KIND_COUNT || id_len > 0xffffu || val_len > UINT32_MAX - 8u - id_len) {
+            return 0;
+        }
+        if ((id_len > 0 && !id) || (val_len > 0 && !val)) return 0;
+    }
+
+    uint32_t rec_len = has_add ? (uint32_t)(8u + id_len + val_len) : 0u;
+    if (has_add && (uint64_t)ov->used + (uint64_t)rec_len > (uint64_t)ov->capacity) {
+        return 0; /* slab full */
+    }
+
+    uint8_t *rec_buf = NULL;
+    if (has_add) {
+        rec_buf = malloc(rec_len);
+        if (!rec_buf) return 0;
+        rec_buf[0] = (uint8_t)SS_OVERLAY_LIVE;
+        rec_buf[1] = kind;
+        ss_ov_wr16(rec_buf + 2u, (uint16_t)id_len);
+        ss_ov_wr32(rec_buf + 4u, (uint32_t)val_len);
+        if (id_len > 0) memcpy(rec_buf + 8u, id, id_len);
+        if (val_len > 0) memcpy(rec_buf + 8u + id_len, val, val_len);
+    }
+
+    /* Pre-reserve slot capacity so settling cannot fail after seal commits. */
+    if (has_add && !has_retire && !ss_ov_slots_reserve(ov, ov->slot_count + 1u)) {
+        free(rec_buf);
+        return 0;
+    }
+
+    SsOverlayTx tx;
+    memset(&tx, 0, sizeof(tx));
+    tx.from_epoch = ov->vault.epoch;
+    memcpy(tx.header_before, ov->plain, SS_OVERLAY_HEADER_BYTES);
+
+    int ok = 1;
+    uint32_t next_used = ov->used;
+    uint32_t next_live = ov->live;
+    uint32_t next_total = ov->total;
+
+    if (has_retire) {
+        SsOverlaySlot rs = ov->slots[retire_idx];
+        uint8_t retired_byte = (uint8_t)SS_OVERLAY_RETIRED;
+        ok = ss_seal_commit_range(&ov->vault, ov->vault.epoch, ov->vault.epoch + 1u,
+                                  rs.offset, &retired_byte, 1u, &tx.patches[tx.patch_count]);
+        if (ok) {
+            ++tx.patch_count;
+            tx.bytes_written += 1u;
+            tx.has_retired = 1u;
+            tx.retired_slot = rs;
+            --next_live;
+        }
+    }
+
+    if (ok && has_add) {
+        ok = ss_seal_commit_range(&ov->vault, ov->vault.epoch, ov->vault.epoch + 1u,
+                                  next_used, rec_buf, rec_len, &tx.patches[tx.patch_count]);
+        if (ok) {
+            ++tx.patch_count;
+            tx.bytes_written += rec_len;
+            tx.has_added = 1u;
+            tx.added_slot = (SsOverlaySlot){
+                next_used, rec_len, (uint32_t)val_len, (uint16_t)id_len, kind, 0u
+            };
+            next_used += rec_len;
+            ++next_live;
+            ++next_total;
+        }
+    }
+
+    if (ok) {
+        ss_ov_write_header(tx.header_after, next_used, next_live, next_total);
+        ok = ss_seal_commit_range(&ov->vault, ov->vault.epoch, ov->vault.epoch + 1u,
+                                  0u, tx.header_after, SS_OVERLAY_HEADER_BYTES,
+                                  &tx.patches[tx.patch_count]);
+        if (ok) {
+            ++tx.patch_count;
+            tx.bytes_written += SS_OVERLAY_HEADER_BYTES;
+            tx.to_epoch = ov->vault.epoch;
+        }
+    }
+
+    if (!ok) {
+        for (int i = (int)tx.patch_count - 1; i >= 0; --i) {
+            ss_seal_patch_toggle(&ov->vault, &tx.patches[i]);
+        }
+        ss_overlay_tx_free(&tx);
+        free(rec_buf);
+        return 0;
+    }
+
+    /* Settle plain mirror and slot index forward. */
+    if (tx.has_retired) {
+        ov->plain[tx.retired_slot.offset] = (uint8_t)SS_OVERLAY_RETIRED;
+        ss_ov_remove_slot_at(ov, retire_idx);
+    }
+    if (tx.has_added) {
+        memcpy(ov->plain + tx.added_slot.offset, rec_buf, rec_len);
+        (void)ss_ov_insert_slot_sorted(ov, tx.added_slot);
+    }
+    memcpy(ov->plain, tx.header_after, SS_OVERLAY_HEADER_BYTES);
+    ov->used = next_used;
+    ov->live = next_live;
+    ov->total = next_total;
+
+    free(rec_buf);
+    if (tx_out) {
+        *tx_out = tx;
+    } else {
+        ss_overlay_tx_free(&tx);
+    }
+    return 1;
+}
+
+int ss_overlay_vault_put(SsOverlayVault *ov, uint8_t kind,
+                         const char *id, size_t id_len,
+                         const void *val, size_t val_len, SsOverlayTx *tx_out) {
+    if (!ov || !ov->plain || kind >= SS_OVERLAY_KIND_COUNT || (id_len > 0 && !id)
+        || (val_len > 0 && !val)) {
+        return 0;
+    }
+    size_t idx = 0;
+    int held = ss_ov_find_slot(ov, kind, id, id_len, &idx);
+    if (held) {
+        const SsOverlaySlot *s = &ov->slots[idx];
+        if ((size_t)s->val_len == val_len
+            && (val_len == 0 || memcmp(ov->plain + s->offset + 8u + s->id_len, val, val_len) == 0)) {
+            return 2; /* unchanged no-op */
+        }
+    }
+    return ss_ov_transact(ov, held, idx, 1, kind, id, id_len, val, val_len, tx_out);
+}
+
+int ss_overlay_vault_remove(SsOverlayVault *ov, uint8_t kind,
+                            const char *id, size_t id_len, SsOverlayTx *tx_out) {
+    if (!ov || !ov->plain || kind >= SS_OVERLAY_KIND_COUNT || (id_len > 0 && !id)) return 0;
+    size_t idx = 0;
+    if (!ss_ov_find_slot(ov, kind, id, id_len, &idx)) return 2; /* absent no-op */
+    return ss_ov_transact(ov, 1, idx, 0, kind, NULL, 0u, NULL, 0u, tx_out);
+}
+
+int ss_overlay_vault_undo(SsOverlayVault *ov, const SsOverlayTx *tx) {
+    if (!ov || !ov->plain || !tx || ov->vault.epoch != tx->to_epoch) return 0;
+    if (tx->has_retired && !tx->has_added && !ss_ov_slots_reserve(ov, ov->slot_count + 1u)) {
+        return 0;
+    }
+    for (int i = (int)tx->patch_count - 1; i >= 0; --i) {
+        if (!ss_seal_patch_toggle(&ov->vault, &tx->patches[i])) {
+            for (int j = i + 1; j < (int)tx->patch_count; ++j) {
+                ss_seal_patch_toggle(&ov->vault, &tx->patches[j]);
+            }
+            return 0;
+        }
+    }
+    if (tx->has_added) {
+        size_t idx = 0;
+        for (size_t i = 0; i < ov->slot_count; ++i) {
+            if (ov->slots[i].offset == tx->added_slot.offset) { idx = i; break; }
+        }
+        ss_ov_remove_slot_at(ov, idx);
+        memset(ov->plain + tx->added_slot.offset, 0, tx->added_slot.length);
+    }
+    if (tx->has_retired) {
+        ov->plain[tx->retired_slot.offset] = (uint8_t)SS_OVERLAY_LIVE;
+        (void)ss_ov_insert_slot_sorted(ov, tx->retired_slot);
+    }
+    memcpy(ov->plain, tx->header_before, SS_OVERLAY_HEADER_BYTES);
+    ov->used = ss_ov_rd32(tx->header_before + 8u);
+    ov->live = ss_ov_rd32(tx->header_before + 12u);
+    ov->total = ss_ov_rd32(tx->header_before + 16u);
+    return 1;
+}
+
+int ss_overlay_vault_redo(SsOverlayVault *ov, const SsOverlayTx *tx) {
+    if (!ov || !ov->plain || !tx || ov->vault.epoch != tx->from_epoch) return 0;
+    if (tx->has_added && !tx->has_retired && !ss_ov_slots_reserve(ov, ov->slot_count + 1u)) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < tx->patch_count; ++i) {
+        if (!ss_seal_patch_toggle(&ov->vault, &tx->patches[i])) {
+            for (int j = (int)i - 1; j >= 0; --j) {
+                ss_seal_patch_toggle(&ov->vault, &tx->patches[j]);
+            }
+            return 0;
+        }
+    }
+    /* Re-materialize any re-added record directly from the authenticated sealed carriers. */
+    if (tx->has_added) {
+        if (!ss_seal_read_range(&ov->vault, ov->vault.epoch,
+                                tx->added_slot.offset,
+                                ov->plain + tx->added_slot.offset,
+                                tx->added_slot.length)) {
+            return 0;
+        }
+    }
+    if (tx->has_retired) {
+        ov->plain[tx->retired_slot.offset] = (uint8_t)SS_OVERLAY_RETIRED;
+        for (size_t i = 0; i < ov->slot_count; ++i) {
+            if (ov->slots[i].offset == tx->retired_slot.offset) {
+                ss_ov_remove_slot_at(ov, i);
+                break;
+            }
+        }
+    }
+    if (tx->has_added) {
+        (void)ss_ov_insert_slot_sorted(ov, tx->added_slot);
+    }
+    memcpy(ov->plain, tx->header_after, SS_OVERLAY_HEADER_BYTES);
+    ov->used = ss_ov_rd32(tx->header_after + 8u);
+    ov->live = ss_ov_rd32(tx->header_after + 12u);
+    ov->total = ss_ov_rd32(tx->header_after + 16u);
+    return 1;
+}
+
+void ss_overlay_tx_free(SsOverlayTx *tx) {
+    if (!tx) return;
+    for (uint32_t i = 0; i < tx->patch_count && i < 3u; ++i) {
+        ss_seal_patch_free(&tx->patches[i]);
+    }
+    ss_secure_zero_impl(tx, sizeof(*tx));
+}
+
+int ss_overlay_vault_compact(const SsOverlayVault *ov, const uint8_t key[16],
+                             size_t need_bytes, SsOverlayVault *out) {
+    if (!ov || !ov->plain || !key || !out || out->plain) return 0;
+    size_t size = SS_OVERLAY_HEADER_BYTES;
+    for (size_t i = 0; i < ov->slot_count; ++i) {
+        size += ov->slots[i].length;
+    }
+    size_t cap = ov->capacity;
+    while ((double)(size + need_bytes) > (double)cap * 0.75) {
+        if (cap > UINT32_MAX / 2u) return 0;
+        cap *= 2u;
+    }
+    SsOverlayVault next;
+    memset(&next, 0, sizeof(next));
+    next.plain = calloc(cap, 1u);
+    if (!next.plain) return 0;
+    if (ov->slot_count > 0 && !ss_ov_slots_reserve(&next, ov->slot_count)) {
+        free(next.plain);
+        return 0;
+    }
+    uint32_t at = SS_OVERLAY_HEADER_BYTES;
+    for (size_t i = 0; i < ov->slot_count; ++i) {
+        const SsOverlaySlot *s = &ov->slots[i];
+        memcpy(next.plain + at, ov->plain + s->offset, s->length);
+        SsOverlaySlot ns = *s;
+        ns.offset = at;
+        next.slots[next.slot_count++] = ns;
+        at += s->length;
+    }
+    ss_ov_write_header(next.plain, at, (uint32_t)next.slot_count, (uint32_t)next.slot_count);
+    if (!ss_seal_init(&next.vault, next.plain, cap, SS_OVERLAY_DOMAIN, ov->vault.epoch + 1u, key)) {
+        free(next.plain);
+        free(next.slots);
+        return 0;
+    }
+    next.capacity = cap;
+    next.used = at;
+    next.live = (uint32_t)next.slot_count;
+    next.total = (uint32_t)next.slot_count;
+    *out = next;
+    return 1;
+}

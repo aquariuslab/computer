@@ -394,6 +394,108 @@ int ss_seal_commit(SsSealVault *v, uint32_t from_epoch, uint32_t to_epoch,
 int ss_seal_patch_toggle(SsSealVault *v, const SsSealPatch *p);
 void ss_seal_patch_free(SsSealPatch *p);
 
+/* Restores a vault from a resting sealed image (header + particles). Audits every carrier MAC,
+ * the additive digest sum, and the header under the key before returning 1; fails closed (0). */
+int ss_seal_restore(SsSealVault *v, const SsCarrier16 header[4], const SsCarrier16 *particles,
+                    size_t nbytes, uint32_t domain, uint32_t epoch, const uint8_t key[16]);
+
+/* ── 12. Sovereign Overlay Vault (C11 Twin of sovereignOverlayVault.ts) ──── */
+
+#define SS_OVERLAY_DOMAIN           UINT32_C(0x534f564c) /* 'SOVL' */
+#define SS_OVERLAY_MAGIC            UINT32_C(0x4c564f53) /* 'SOVL' LE */
+#define SS_OVERLAY_VERSION          UINT32_C(1)
+#define SS_OVERLAY_HEADER_BYTES     32u
+#define SS_OVERLAY_MIN_CAPACITY     (SS_OVERLAY_HEADER_BYTES + 64u)
+#define SS_OVERLAY_DEFAULT_CAPACITY (1u << 18)
+
+enum {
+    SS_OVERLAY_LIVE    = 1u,
+    SS_OVERLAY_RETIRED = 2u
+};
+
+enum {
+    SS_OVERLAY_KIND_PERSONAL    = 0u,
+    SS_OVERLAY_KIND_PATHWAY     = 1u,
+    SS_OVERLAY_KIND_MODULE      = 2u,
+    SS_OVERLAY_KIND_OPERATOR    = 3u,
+    SS_OVERLAY_KIND_MORPHISM    = 4u,
+    SS_OVERLAY_KIND_TWINNING    = 5u,
+    SS_OVERLAY_KIND_CRITIC      = 6u,
+    SS_OVERLAY_KIND_CRITIC_WORD = 7u,
+    SS_OVERLAY_KIND_COUNT       = 8u
+};
+
+typedef struct {
+    uint32_t offset;
+    uint32_t length;
+    uint32_t val_len;
+    uint16_t id_len;
+    uint8_t  kind;
+    uint8_t  reserved;
+} SsOverlaySlot;
+
+typedef struct {
+    SsSealPatch patches[3]; /* at most: retire (1 B), append record, update 32 B header */
+    uint32_t patch_count;
+    uint32_t from_epoch;
+    uint32_t to_epoch;
+    uint32_t bytes_written;
+    uint32_t has_retired;
+    uint32_t has_added;
+    SsOverlaySlot retired_slot;
+    SsOverlaySlot added_slot;
+    uint8_t header_before[SS_OVERLAY_HEADER_BYTES];
+    uint8_t header_after[SS_OVERLAY_HEADER_BYTES];
+} SsOverlayTx;
+
+typedef struct {
+    SsSealVault vault;
+    uint8_t *plain;
+    size_t capacity;
+    uint32_t used;
+    uint32_t live;
+    uint32_t total;
+    SsOverlaySlot *slots;
+    size_t slot_count;
+    size_t slot_cap;
+} SsOverlayVault;
+
+/* Creates a new empty 'SOVL' overlay slab of `capacity` plain bytes sealed at epoch 1. */
+int ss_overlay_vault_create(SsOverlayVault *ov, const uint8_t key[16], size_t capacity);
+
+/* Fail-closed restore from a resting sealed image: audits the seal, validates the 'SOVL' header,
+ * record framing, UTF-8 text, uniqueness of live keys, counts, and zeroed free tail. */
+int ss_overlay_vault_restore(SsOverlayVault *ov, const SsCarrier16 header[4],
+                             const SsCarrier16 *particles, size_t capacity,
+                             uint32_t epoch, const uint8_t key[16]);
+
+void ss_overlay_vault_free(SsOverlayVault *ov);
+
+/* Looks up a live record by (kind, id). Returns 1 if found, 0 otherwise. */
+int ss_overlay_vault_get(const SsOverlayVault *ov, uint8_t kind,
+                         const char *id, size_t id_len,
+                         const uint8_t **val_out, size_t *val_len_out);
+
+/* Writes or replaces a record in O(record) via ss_seal_commit_range.
+ * Returns 1 on commit (populating tx_out if non-NULL), 2 on unchanged no-op, 0 on error/full. */
+int ss_overlay_vault_put(SsOverlayVault *ov, uint8_t kind,
+                         const char *id, size_t id_len,
+                         const void *val, size_t val_len, SsOverlayTx *tx_out);
+
+/* Retires a live record by flipping 1 byte.
+ * Returns 1 on commit (populating tx_out if non-NULL), 2 if absent (no-op), 0 on error. */
+int ss_overlay_vault_remove(SsOverlayVault *ov, uint8_t kind,
+                            const char *id, size_t id_len, SsOverlayTx *tx_out);
+
+/* Exact sparse involutory undo / redo of the most recent overlay transaction. */
+int ss_overlay_vault_undo(SsOverlayVault *ov, const SsOverlayTx *tx);
+int ss_overlay_vault_redo(SsOverlayVault *ov, const SsOverlayTx *tx);
+void ss_overlay_tx_free(SsOverlayTx *tx);
+
+/* Compacts live records into a fresh vault at epoch + 1 (doubling capacity until 75% headroom). */
+int ss_overlay_vault_compact(const SsOverlayVault *ov, const uint8_t key[16],
+                             size_t need_bytes, SsOverlayVault *out);
+
 #ifdef __cplusplus
 }
 #endif

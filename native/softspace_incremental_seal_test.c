@@ -323,12 +323,155 @@ static void vectors(void) {
     printf("]}\n");
 }
 
+static void overlay_correctness(void) {
+    SsOverlayVault ov;
+    memset(&ov, 0, sizeof(ov));
+    CHECK(ss_overlay_vault_create(&ov, KEY, 512u), "overlay create");
+    CHECK(ov.vault.epoch == 1u && ov.used == SS_OVERLAY_HEADER_BYTES && ov.live == 0u && ov.total == 0u,
+          "overlay initial state");
+
+    SsOverlayTx tx1, tx2, tx3, tx4;
+    memset(&tx1, 0, sizeof(tx1));
+    memset(&tx2, 0, sizeof(tx2));
+    memset(&tx3, 0, sizeof(tx3));
+    memset(&tx4, 0, sizeof(tx4));
+
+    const char *p_val = "{\"monolayers\":7,\"salt\":\"1122334455667788\"}";
+    const char *op1_v1 = "{\"revises\":null,\"value\":{\"law\":\"radix-2\"}}";
+    const char *op1_v2 = "{\"revises\":null,\"value\":{\"law\":\"radix-2-blocked\"}}";
+
+    CHECK(ss_overlay_vault_put(&ov, SS_OVERLAY_KIND_PERSONAL, "", 0u, p_val, strlen(p_val), &tx1) == 1,
+          "overlay put personal");
+    /* Unchanged put is a no-op returning 2 and advancing no epoch. */
+    uint32_t ep_after_1 = ov.vault.epoch;
+    CHECK(ss_overlay_vault_put(&ov, SS_OVERLAY_KIND_PERSONAL, "", 0u, p_val, strlen(p_val), NULL) == 2
+          && ov.vault.epoch == ep_after_1, "overlay unchanged put is no-op");
+
+    CHECK(ss_overlay_vault_put(&ov, SS_OVERLAY_KIND_OPERATOR, "op-fft", 6u, op1_v1, strlen(op1_v1), &tx2) == 1,
+          "overlay put operator");
+    CHECK(ss_overlay_vault_put(&ov, SS_OVERLAY_KIND_OPERATOR, "op-fft", 6u, op1_v2, strlen(op1_v2), &tx3) == 1,
+          "overlay update operator retires prior slot");
+    CHECK(ov.live == 2u && ov.total == 3u, "overlay live/total counts after replace");
+
+    const uint8_t *got = NULL;
+    size_t got_len = 0;
+    CHECK(ss_overlay_vault_get(&ov, SS_OVERLAY_KIND_OPERATOR, "op-fft", 6u, &got, &got_len)
+          && got_len == strlen(op1_v2) && memcmp(got, op1_v2, got_len) == 0,
+          "overlay get returns updated value");
+
+    /* Exact undo & redo of update transaction */
+    SsDigest128 sum_after_3 = ov.vault.sum;
+    SsCarrier16 hdr_after_3[4];
+    memcpy(hdr_after_3, ov.vault.header, sizeof(hdr_after_3));
+    CHECK(ss_overlay_vault_undo(&ov, &tx3), "overlay undo update");
+    CHECK(ss_overlay_vault_get(&ov, SS_OVERLAY_KIND_OPERATOR, "op-fft", 6u, &got, &got_len)
+          && got_len == strlen(op1_v1) && memcmp(got, op1_v1, got_len) == 0,
+          "overlay undo restores prior record");
+    CHECK(ss_overlay_vault_redo(&ov, &tx3), "overlay redo update");
+    CHECK(ov.vault.sum.lo == sum_after_3.lo && ov.vault.sum.hi == sum_after_3.hi
+          && memcmp(ov.vault.header, hdr_after_3, sizeof(hdr_after_3)) == 0,
+          "overlay redo restores seal bit for bit");
+
+    /* Remove & undo/redo */
+    CHECK(ss_overlay_vault_remove(&ov, SS_OVERLAY_KIND_OPERATOR, "op-fft", 6u, &tx4) == 1, "overlay remove");
+    CHECK(ov.live == 1u && !ss_overlay_vault_get(&ov, SS_OVERLAY_KIND_OPERATOR, "op-fft", 6u, &got, &got_len),
+          "overlay removed record absent");
+    CHECK(ss_overlay_vault_undo(&ov, &tx4), "overlay undo remove");
+    CHECK(ov.live == 2u && ss_overlay_vault_get(&ov, SS_OVERLAY_KIND_OPERATOR, "op-fft", 6u, &got, &got_len)
+          && got_len == strlen(op1_v2), "overlay undo remove restores record");
+
+    /* Full fail-closed restore from resting sealed image */
+    SsOverlayVault restored;
+    memset(&restored, 0, sizeof(restored));
+    CHECK(ss_overlay_vault_restore(&restored, ov.vault.header, ov.vault.particles,
+                                   ov.capacity, ov.vault.epoch, KEY),
+          "overlay restore from sealed image");
+    CHECK(restored.used == ov.used && restored.live == ov.live && restored.total == ov.total
+          && memcmp(restored.plain, ov.plain, ov.capacity) == 0,
+          "overlay restored plain matches bit for bit");
+
+    /* Negative control: altered carrier rejected on restore */
+    ov.vault.particles[0].w[1] ^= 8u;
+    SsOverlayVault bad;
+    memset(&bad, 0, sizeof(bad));
+    CHECK(!ss_overlay_vault_restore(&bad, ov.vault.header, ov.vault.particles,
+                                    ov.capacity, ov.vault.epoch, KEY),
+          "negative_control: altered overlay image refused");
+    ov.vault.particles[0].w[1] ^= 8u;
+
+    /* Compaction drops retired records and preserves live ones */
+    SsOverlayVault compacted;
+    memset(&compacted, 0, sizeof(compacted));
+    CHECK(ss_overlay_vault_compact(&ov, KEY, 0u, &compacted), "overlay compact");
+    CHECK(compacted.live == 2u && compacted.total == 2u && compacted.used < ov.used
+          && compacted.vault.epoch == ov.vault.epoch + 1u,
+          "overlay compact shrinks retired slots");
+    CHECK(ss_overlay_vault_get(&compacted, SS_OVERLAY_KIND_OPERATOR, "op-fft", 6u, &got, &got_len)
+          && got_len == strlen(op1_v2) && memcmp(got, op1_v2, got_len) == 0,
+          "overlay compact preserves live operator");
+
+    /* 512 KiB overlay create + verify latency sanity */
+    SsOverlayVault big;
+    memset(&big, 0, sizeof(big));
+    double t0 = now_sec();
+    int big_ok = ss_overlay_vault_create(&big, KEY, 512u * 1024u);
+    double t_create_ms = (now_sec() - t0) * 1e3;
+    double t1 = now_sec();
+    big_ok &= ss_seal_verify(&big.vault, big.vault.epoch);
+    double t_verify_ms = (now_sec() - t1) * 1e3;
+    CHECK(big_ok, "overlay 512 KiB create+verify");
+    printf("overlay 512 KiB C11: create=%.2f ms, verify=%.2f ms\n", t_create_ms, t_verify_ms);
+
+    ss_overlay_vault_free(&big);
+    ss_overlay_vault_free(&compacted);
+    ss_overlay_vault_free(&restored);
+    ss_overlay_tx_free(&tx4);
+    ss_overlay_tx_free(&tx3);
+    ss_overlay_tx_free(&tx2);
+    ss_overlay_tx_free(&tx1);
+    ss_overlay_vault_free(&ov);
+}
+
+static void overlay_vectors(void) {
+    /* Deterministic overlay scenario for bit-exact parity check with TypeScript SovereignOverlayVault */
+    SsOverlayVault ov;
+    memset(&ov, 0, sizeof(ov));
+    if (!ss_overlay_vault_create(&ov, KEY, 256u)) exit(1);
+    SsOverlayTx tx1 = {0}, tx2 = {0}, tx3 = {0};
+    const char *p0 = "{\"monolayers\":3}";
+    const char *o1 = "{\"law\":\"fft\"}";
+    const char *o2 = "{\"law\":\"fft-v2\"}";
+    if (ss_overlay_vault_put(&ov, SS_OVERLAY_KIND_PERSONAL, "", 0u, p0, strlen(p0), &tx1) != 1) exit(1);
+    if (ss_overlay_vault_put(&ov, SS_OVERLAY_KIND_OPERATOR, "op-fft", 6u, o1, strlen(o1), &tx2) != 1) exit(1);
+    if (ss_overlay_vault_put(&ov, SS_OVERLAY_KIND_OPERATOR, "op-fft", 6u, o2, strlen(o2), &tx3) != 1) exit(1);
+    printf("{\"schema\":\"aquarius.softspace.overlay-vault.vectors.v1\",\"capacity\":256,\"key\":\"");
+    for (int i = 0; i < 16; ++i) printf("%02x", KEY[i]);
+    printf("\",\"afterPut3\":");
+    print_state(&ov.vault, ",\"afterUndo3\":");
+    if (!ss_overlay_vault_undo(&ov, &tx3)) exit(1);
+    print_state(&ov.vault, ",\"afterCompact\":");
+    if (!ss_overlay_vault_redo(&ov, &tx3)) exit(1);
+    SsOverlayVault comp = {0};
+    if (!ss_overlay_vault_compact(&ov, KEY, 0u, &comp)) exit(1);
+    print_state(&comp.vault, "}\n");
+    ss_overlay_vault_free(&comp);
+    ss_overlay_tx_free(&tx3);
+    ss_overlay_tx_free(&tx2);
+    ss_overlay_tx_free(&tx1);
+    ss_overlay_vault_free(&ov);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--vectors")) {
         vectors();
         return 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "--overlay-vectors")) {
+        overlay_vectors();
+        return 0;
+    }
     correctness();
+    overlay_correctness();
     printf("correctness: %d checks, %d failures\n", checks, failures);
     timing(argc > 1 ? (size_t)strtoul(argv[1], NULL, 10) : 64u);
     return failures ? 1 : 0;

@@ -15,6 +15,15 @@ ifeq ($(STRICT),1)
   CFLAGS   += -Werror
 endif
 
+# `OPENMP=1` enables parallel incremental-seal & verify paths in libaquarius and seal-test.
+ifeq ($(OPENMP),1)
+  CFLAGS   += -fopenmp
+  CXXFLAGS += -fopenmp
+  OMP_LINK := -fopenmp
+else
+  OMP_LINK :=
+endif
+
 ifeq ($(UNAME_S),Darwin)
   SHARED_LIB   := $(LIB_DIR)/libaquarius.dylib
   SHARED_FLAGS := -dynamiclib -install_name @rpath/libaquarius.dylib
@@ -62,7 +71,7 @@ $(OPTICS_OBJ): softspace_optics_wasm.c $(INC_DIR)/softspace_optics_wasm.h
 
 $(SHARED_LIB): aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(INC_DIR)/aquarius.h $(INC_DIR)/softspace_universal_substrate.h $(INC_DIR)/softspace_optics_wasm.h
 	@mkdir -p $(LIB_DIR)
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) -o $(SHARED_LIB)
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(OMP_LINK) -o $(SHARED_LIB)
 
 $(EXAMPLE_BIN): ../examples/native_c_app.c $(SHARED_LIB) $(INC_DIR)/aquarius.h
 	@mkdir -p $(BIN_DIR)
@@ -72,7 +81,7 @@ $(EXAMPLE_BIN): ../examples/native_c_app.c $(SHARED_LIB) $(INC_DIR)/aquarius.h
 # Add OPENMP=1 for the parallel seal/verify paths.
 seal-test: softspace_incremental_seal_test.c softspace_universal_substrate.c $(INC_DIR)/softspace_universal_substrate.h
 	@mkdir -p $(BIN_DIR)
-	$(CC) $(CFLAGS) $(if $(OPENMP),-fopenmp) softspace_incremental_seal_test.c softspace_universal_substrate.c -lm -o $(BIN_DIR)/seal_test
+	$(CC) $(CFLAGS) softspace_incremental_seal_test.c softspace_universal_substrate.c $(OMP_LINK) -lm -o $(BIN_DIR)/seal_test
 	$(BIN_DIR)/seal_test
 
 clean:
