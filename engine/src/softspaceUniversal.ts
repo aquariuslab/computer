@@ -2106,3 +2106,72 @@ export function runUniversalSubstrateSelfAudit(population = 1_000_000_000_000_00
     },
   };
 }
+
+// ── 11. L1d/L2 Linear-Memory Crystal Operator Slab Contract (N3a / N6 / N2) ──
+
+export const CRYSTAL_SLAB_ROOFLINE_CONTRACT = {
+  entryBytes: 64,
+  particleBytes: 16,
+  l1dHotTileMaxBytes: 16384,
+  nRoofMaxHypotheses: 64,
+  h32Modes: 32,
+  m15Cells: 15,
+  maxPeakRssRatio: 1.05,
+} as const;
+
+/** Maps operator verification state to its 0 B N3a status trit embedded in Particle16. */
+export function classifyN3aTrit(eligible: boolean, execVerified: boolean): 0 | 1 | 2 {
+  if (!eligible) return 0;
+  return execVerified ? 2 : 1;
+}
+
+/**
+ * Canonicalizes a 32-mode H_32 spectrum under Z_2 sign symmetry (N6 quotienting)
+ * into a preallocated `Float64Array` with exact `symmetry_l1 == 0.0` (IEEE-754 sign flip only).
+ */
+export function canonicalizeH32SpectrumN6(spec: ArrayLike<number>, out: Float64Array): 1 | -1 {
+  let sign: 1 | -1 = 1;
+  const n = Math.min(32, spec.length);
+  for (let k = 0; k < n; k++) {
+    const v = spec[k];
+    if (v > 0) { sign = 1; break; }
+    if (v < 0) { sign = -1; break; }
+  }
+  for (let k = 0; k < 32; k++) {
+    const v = k < n ? spec[k] : 0;
+    const sv = sign * (Number.isFinite(v) ? v : 0);
+    out[k] = sv === 0 ? 0 : sv;
+  }
+  return sign;
+}
+
+/**
+ * Measures the exact N6 canonical symmetry quotient residual L1 error between a query spectrum,
+ * its conjugate (-q), and canonical orbit representatives (must equal 0.0 bit-for-bit).
+ */
+export function computeN6SymmetryL1(
+  qSpec: ArrayLike<number>,
+  spectra: Float64Array,
+  orbitReps: Uint16Array,
+  eligibleMask: Uint8Array,
+  opCount: number,
+): number {
+  let l1 = 0;
+  for (let i = 0; i < opCount; i++) {
+    if (!eligibleMask[i]) continue;
+    const rep = orbitReps[i];
+    const baseI = i * 32;
+    const baseR = rep * 32;
+    let dDirect = 0;
+    let dQuot = 0;
+    let dConj = 0;
+    for (let k = 0; k < 32; k++) {
+      const qk = qSpec[k] || 0;
+      dDirect += qk * spectra[baseI + k];
+      dQuot += qk * spectra[baseR + k];
+      dConj += -qk * spectra[baseI + k];
+    }
+    l1 += Math.abs(Math.abs(dDirect) - Math.abs(dQuot)) + Math.abs(Math.abs(dDirect) - Math.abs(dConj));
+  }
+  return l1;
+}

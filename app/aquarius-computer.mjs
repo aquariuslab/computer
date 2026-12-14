@@ -18,7 +18,8 @@
 // crystal is looked for; default https://computer.aquariuslab.org).
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { homedir, platform, tmpdir } from 'node:os';
@@ -82,6 +83,8 @@ function parseArgs(argv) {
     browser: process.env.AQUARIUS_COMPUTER_BROWSER || '',
     data: '',
     upstream: process.env.AQUARIUS_CANONICAL_UPSTREAM || DEFAULT_UPSTREAM,
+    legacyIdentity: process.env.AQUARIUS_LEGACY_IDENTITY_PATH || '',
+    flushJsonOnShutdown: process.env.AQUARIUS_FLUSH_JSON_ON_SHUTDOWN === '1',
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -102,6 +105,8 @@ function parseArgs(argv) {
     else if (a === '--browser') opts.browser = next();
     else if (a === '--data') opts.data = resolve(next());
     else if (a === '--upstream') opts.upstream = next();
+    else if (a === '--legacy-identity') opts.legacyIdentity = resolve(next());
+    else if (a === '--flush-json-on-shutdown') opts.flushJsonOnShutdown = true;
     else if (a === '--version') {
       console.log(APP_VERSION);
       process.exit(0);
@@ -230,6 +235,7 @@ function createComponentsBridge() {
 
 function createDwellingBridge(sovereign) {
   let modPromise = null;
+  let ramFallbackIdentity = null;
   const load = async () => {
     if (!modPromise) {
       const entry = join(REPO_DIR, 'dwelling', 'core.mjs');
@@ -240,6 +246,23 @@ function createDwellingBridge(sovereign) {
       }
     }
     return modPromise;
+  };
+  const readCachedIdentity = async (mMod) => {
+    const store = sovereign ? await sovereign() : null;
+    if (store) return store.monadIdentity();
+    if (!ramFallbackIdentity) {
+      ramFallbackIdentity = mMod.createFoundingMonadIdentity('plato-local-monad');
+    }
+    return ramFallbackIdentity;
+  };
+  const commitCachedIdentity = async (nextId) => {
+    const store = sovereign ? await sovereign() : null;
+    if (store) {
+      const committed = store.commitIdentity(nextId);
+      return committed.identity;
+    }
+    ramFallbackIdentity = nextId;
+    return nextId;
   };
   return {
     async handle(method, pathname, body) {
@@ -405,16 +428,15 @@ function createDwellingBridge(sovereign) {
       }
       if (pathname === '/api/dwelling/identity' && method === 'GET') {
         const mMod = await import(new URL('../engine/dist/monadPathways.js', import.meta.url));
-        const idPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'dwelling', 'monad-identity.json');
-        let id = null;
-        if (existsSync(idPath)) {
-          try { id = JSON.parse(readFileSync(idPath, 'utf8')); } catch {}
-        }
-        if (!id || id.schema !== 'plato.monad.identity.v1') {
-          id = mMod.createFoundingMonadIdentity('plato-local-monad');
-          writeFileSync(idPath, JSON.stringify(id, null, 2) + '\n', 'utf8');
-        }
+        const id = await readCachedIdentity(mMod);
         return { status: 200, body: id };
+      }
+      if (pathname === '/api/dwelling/identity/export' && method === 'POST') {
+        const store = sovereign ? await sovereign() : null;
+        if (!store) return { status: 503, body: { ok: false, error: 'sovereign_store_unavailable' } };
+        const exportPath = join(store.dataDir, 'monad-identity.export.json');
+        const exported = store.exportIdentityJson(exportPath);
+        return { status: 200, body: { ok: true, schema: 'plato.monad.identity.export.v1', epoch: exported.epoch, vaultSealHex: exported.vaultSealHex } };
       }
       if (pathname === '/api/dwelling/evaluate' && method === 'GET') {
         const fdMod = await import(new URL('../engine/dist/frontierDemonstration.js', import.meta.url));
@@ -424,8 +446,7 @@ function createDwellingBridge(sovereign) {
       if (pathname === '/api/dwelling/evaluate' && method === 'POST') {
         const fdMod = await import(new URL('../engine/dist/frontierDemonstration.js', import.meta.url));
         const mMod = await import(new URL('../engine/dist/monadPathways.js', import.meta.url));
-        const idPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'dwelling', 'monad-identity.json');
-        let id = existsSync(idPath) ? JSON.parse(readFileSync(idPath, 'utf8')) : mMod.createFoundingMonadIdentity('plato-local-monad');
+        const id = await readCachedIdentity(mMod);
         const responseText = typeof body?.response === 'string' ? body.response.trim() : '';
         if (!responseText) return { status: 400, body: { ok: false, error: 'response_required' } };
         const res = fdMod.processEvaluationSubmission(id, {
@@ -434,15 +455,13 @@ function createDwellingBridge(sovereign) {
           codeArtifact: typeof body?.codeArtifact === 'string' ? body.codeArtifact : undefined,
           visitorModel: typeof body?.model === 'string' ? body.model : 'frontier-candidate',
         });
-        writeFileSync(idPath, JSON.stringify(res.identity, null, 2) + '\n', 'utf8');
+        await commitCachedIdentity(res.identity);
         return { status: 200, body: res.publicReceipt };
       }
       if (pathname === '/api/dwelling/coordinate' && method === 'POST') {
         const cmMod = await import(new URL('../engine/dist/crystalMorphology.js', import.meta.url));
         const mMod = await import(new URL('../engine/dist/monadPathways.js', import.meta.url));
-        const idPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'dwelling', 'monad-identity.json');
-        let id = existsSync(idPath) ? JSON.parse(readFileSync(idPath, 'utf8')) : mMod.createFoundingMonadIdentity('plato-local-monad');
-        id = cmMod.ensurePersonalCrystalState(id);
+        const id = cmMod.ensurePersonalCrystalState(await readCachedIdentity(mMod));
         if (typeof body?.coordinateB64 === 'string') {
           const bytes = new Uint8Array(Buffer.from(body.coordinateB64, 'base64'));
           const unpacked = cmMod.unpackScreenCoordinate(bytes);
@@ -481,13 +500,11 @@ function createDwellingBridge(sovereign) {
       if (pathname === '/api/dwelling/crystallize' && method === 'POST') {
         const cmMod = await import(new URL('../engine/dist/crystalMorphology.js', import.meta.url));
         const mMod = await import(new URL('../engine/dist/monadPathways.js', import.meta.url));
-        const idPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'dwelling', 'monad-identity.json');
-        let id = existsSync(idPath) ? JSON.parse(readFileSync(idPath, 'utf8')) : mMod.createFoundingMonadIdentity('plato-local-monad');
-        id = cmMod.ensurePersonalCrystalState(id);
+        const id = cmMod.ensurePersonalCrystalState(await readCachedIdentity(mMod));
         if (body?.autopoiesis === true) {
           const grown = cmMod.growCrystalAutopoieticallyN5(id, 48);
-          writeFileSync(idPath, JSON.stringify(grown.identity, null, 2) + '\n', 'utf8');
-          return { status: 200, body: { ok: true, newMonolayers: grown.emergentPathway ? 1 : 0, branchesTested: grown.branchesEvaluated, unfolds: grown.nestedUnfolds, habit: cmMod.projectCrystalHabit(grown.identity) } };
+          const committed = await commitCachedIdentity(grown.identity);
+          return { status: 200, body: { ok: true, newMonolayers: grown.emergentPathway ? 1 : 0, branchesTested: grown.branchesEvaluated, unfolds: grown.nestedUnfolds, habit: cmMod.projectCrystalHabit(committed) } };
         }
         const turn = cmMod.crystallizeWorkshopTurn(id, {
           visitorModel: typeof body?.visitorModel === 'string' ? body.visitorModel : 'frontier-visitor',
@@ -496,38 +513,23 @@ function createDwellingBridge(sovereign) {
           response: String(body?.response || ''),
           codeArtifact: typeof body?.codeArtifact === 'string' ? body.codeArtifact : undefined,
         });
-        writeFileSync(idPath, JSON.stringify(turn.identity, null, 2) + '\n', 'utf8');
-        return { status: 200, body: { ok: true, pathway: turn.pathway, habit: cmMod.projectCrystalHabit(turn.identity), vaultSealHex: turn.identity.vaultSealHex } };
+        const committed = await commitCachedIdentity(turn.identity);
+        return { status: 200, body: { ok: true, pathway: turn.pathway, habit: cmMod.projectCrystalHabit(committed), vaultSealHex: committed.vaultSealHex } };
       }
       if (pathname === '/api/dwelling/crystal' && method === 'GET') {
         const mMod = await import(new URL('../engine/dist/monadPathways.js', import.meta.url));
-        const idPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'dwelling', 'monad-identity.json');
-        let id = null;
-        if (existsSync(idPath)) {
-          try { id = JSON.parse(readFileSync(idPath, 'utf8')); } catch {}
-        }
-        if (!id || id.schema !== 'plato.monad.identity.v1') {
-          id = mMod.createFoundingMonadIdentity('plato-local-monad');
-          writeFileSync(idPath, JSON.stringify(id, null, 2) + '\n', 'utf8');
-        }
+        const id = await readCachedIdentity(mMod);
         const crystal = mMod.packIdentityCrystal(id);
         return { status: 200, rawBytes: Buffer.from(crystal.buffer, crystal.byteOffset, crystal.byteLength) };
       }
       if (pathname === '/api/dwelling/crystal' && method === 'POST') {
         const mMod = await import(new URL('../engine/dist/monadPathways.js', import.meta.url));
-        const idPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'dwelling', 'monad-identity.json');
         const raw = body?.__rawBytes instanceof Uint8Array ? body.__rawBytes : null;
         const imported = raw ? mMod.unpackIdentityCrystal(raw) : null;
         if (!imported) {
           return { status: 400, body: { ok: false, error: 'crystal_seal_invalid' } };
         }
-        let current = null;
-        if (existsSync(idPath)) {
-          try { current = JSON.parse(readFileSync(idPath, 'utf8')); } catch {}
-        }
-        if (!current || current.schema !== 'plato.monad.identity.v1') {
-          current = mMod.createFoundingMonadIdentity('plato-local-monad');
-        }
+        const current = await readCachedIdentity(mMod);
         const pMap = new Map();
         for (const p of current.pathways || []) pMap.set(p.id, p);
         for (const rp of imported.pathways || []) {
@@ -562,50 +564,48 @@ function createDwellingBridge(sovereign) {
           internetAbsorptions: Math.max(current.internetAbsorptions || 0, imported.internetAbsorptions || 0),
           pathways,
           ...(savedModules.length > 0 ? { savedModules } : {}),
+          ...(current.crystal ? { crystal: current.crystal } : {}),
         };
         const merged = { ...nextBase, vaultSealHex: mMod.computeIdentityVaultSeal(nextBase) };
-        writeFileSync(idPath, JSON.stringify(merged, null, 2) + '\n', 'utf8');
+        const committed = await commitCachedIdentity(merged);
         return {
           status: 200,
           body: {
             ok: true,
             schema: 'plato.monad.crystal.import.v1',
             importedPathways: imported.pathways.length,
-            totalPathways: merged.pathways.length,
+            totalPathways: committed.pathways.length,
             savedModules: savedModules.length,
-            epoch: merged.epoch,
-            vaultSealHex: merged.vaultSealHex,
+            epoch: committed.epoch,
+            vaultSealHex: committed.vaultSealHex,
           },
         };
       }
       if (pathname === '/api/dwelling/immerse' && method === 'GET') {
         const mMod = await import(new URL('../engine/dist/monadPathways.js', import.meta.url));
-        const idPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'dwelling', 'monad-identity.json');
-        let id = existsSync(idPath) ? JSON.parse(readFileSync(idPath, 'utf8')) : mMod.createFoundingMonadIdentity('plato-local-monad');
+        const id = await readCachedIdentity(mMod);
         const idx = Number.parseInt(String(body?.__index || '0'), 10) || 0;
         const { publicPrompt } = mMod.nextImmersionActivity(id, idx);
         return { status: 200, body: { schema: 'aquarius.studio.activity.v1', ...publicPrompt } };
       }
       if (pathname === '/api/dwelling/immerse' && method === 'POST') {
         const mMod = await import(new URL('../engine/dist/monadPathways.js', import.meta.url));
-        const idPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'dwelling', 'monad-identity.json');
-        let id = existsSync(idPath) ? JSON.parse(readFileSync(idPath, 'utf8')) : mMod.createFoundingMonadIdentity('plato-local-monad');
+        const id = await readCachedIdentity(mMod);
         const activityId = typeof body?.activityId === 'string' ? body.activityId.trim() : 'studio-form-01';
         const responseText = typeof body?.response === 'string' ? body.response.trim() : '';
         const sessionIndex = typeof body?.sessionIndex === 'number' ? Math.floor(body.sessionIndex) : 0;
         if (!responseText) return { status: 400, body: { ok: false, error: 'response_required' } };
         const turn = mMod.absorbImmersionTurn(id, activityId, responseText, sessionIndex);
-        writeFileSync(idPath, JSON.stringify(turn.identity, null, 2) + '\n', 'utf8');
+        await commitCachedIdentity(turn.identity);
         return { status: 200, body: { ok: true, schema: 'aquarius.studio.activity.v1', accepted: true, nextActivity: turn.nextPublicActivity } };
       }
       if (pathname === '/api/dwelling/learn' && method === 'POST') {
         const mMod = await import(new URL('../engine/dist/monadPathways.js', import.meta.url));
-        const idPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'dwelling', 'monad-identity.json');
-        let id = existsSync(idPath) ? JSON.parse(readFileSync(idPath, 'utf8')) : mMod.createFoundingMonadIdentity('plato-local-monad');
+        const id = await readCachedIdentity(mMod);
         const topic = typeof body?.topic === 'string' ? body.topic.trim() : typeof body?.prompt === 'string' ? body.prompt.trim() : '';
         if (!topic) return { status: 400, body: { ok: false, error: 'topic_required' } };
         const trained = mMod.selfTrainPathwayN5(id, topic, '', 'self_train', undefined, 256);
-        writeFileSync(idPath, JSON.stringify(trained.identity, null, 2) + '\n', 'utf8');
+        const committed = await commitCachedIdentity(trained.identity);
         return {
           status: 200,
           body: {
@@ -617,8 +617,8 @@ function createDwellingBridge(sovereign) {
             elapsedMs: trained.elapsedMs,
             answer: trained.answer,
             pathway: trained.pathway,
-            stageProgress: trained.identity.stageProgress,
-            vaultSealHex: trained.identity.vaultSealHex,
+            stageProgress: committed.stageProgress,
+            vaultSealHex: committed.vaultSealHex,
           },
         };
       }
@@ -628,7 +628,7 @@ function createDwellingBridge(sovereign) {
         const source = typeof body?.source === 'string' ? body.source : typeof body?.prompt === 'string' ? body.prompt : '';
         if (!source.trim()) return { status: 400, body: { ok: false, error: 'source_or_prompt_required' } };
         if (body?.agentic === true) {
-          const id = mMod.createFoundingMonadIdentity('plato-local-monad');
+          const id = await readCachedIdentity(mMod);
           const res = tcMod.runAgenticSoftspaceTask(id, source, {
             sourceCode: typeof body?.sourceCode === 'string' ? body.sourceCode : undefined,
             targetLanguage: typeof body?.targetLanguage === 'string' ? body.targetLanguage : undefined,
@@ -658,8 +658,7 @@ function createDwellingBridge(sovereign) {
       if (pathname === '/api/dwelling/transcompile' && method === 'POST') {
         const tcMod = await import(new URL('../engine/dist/softspaceTranscompiler.js', import.meta.url));
         const mMod = await import(new URL('../engine/dist/monadPathways.js', import.meta.url));
-        const idPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'dwelling', 'monad-identity.json');
-        let id = existsSync(idPath) ? JSON.parse(readFileSync(idPath, 'utf8')) : mMod.createFoundingMonadIdentity('plato-local-monad');
+        const id = await readCachedIdentity(mMod);
         const action = typeof body?.action === 'string' ? body.action : 'agent';
         if (action === 'compile') {
           const ir = tcMod.compileLegacyToSoftspace(String(body?.sourceCode || body?.source || ''));
@@ -673,7 +672,7 @@ function createDwellingBridge(sovereign) {
           sourceCode: typeof body?.sourceCode === 'string' ? body.sourceCode : undefined,
           targetLanguage: typeof body?.targetLanguage === 'string' ? body.targetLanguage : undefined,
         });
-        writeFileSync(idPath, JSON.stringify(out.identity, null, 2) + '\n', 'utf8');
+        const committed = await commitCachedIdentity(out.identity);
         return {
           status: 200,
           body: {
@@ -684,7 +683,7 @@ function createDwellingBridge(sovereign) {
             ir: out.ir,
             exported: out.exported,
             pathway: out.pathway,
-            vaultSealHex: out.identity.vaultSealHex,
+            vaultSealHex: committed.vaultSealHex,
           },
         };
       }
@@ -761,6 +760,252 @@ function createDwellingBridge(sovereign) {
   };
 }
 
+// ── binary HWM1-SL2 + T-N2 local sovereign bridge (zero JSON) ────────────────
+
+const HWM1_BRIDGE_CAVITY_PARTICLES = 4096; // 64 KiB L1d/L2-resident sovereign cavity (4096 x 16 B)
+const HWM1_BRIDGE_OP_PROBE = 1;
+const HWM1_BRIDGE_OP_XOR_PARTICLE = 2;
+const HWM1_BRIDGE_OP_STEP_SL2 = 3;
+const HWM1_FAIL_BYTES = Uint8Array.from([0x46, 0x41, 0x49, 0x4c]); // 'FAIL'
+
+function sha256Bytes32(data) {
+  const digest = createHash('sha256').update(data).digest();
+  return new Uint8Array(digest.buffer, digest.byteOffset, digest.byteLength);
+}
+
+function createHwm1BinaryBridge(sovereign) {
+  let statePromise = null;
+  let metrics = {
+    cavityParticles: HWM1_BRIDGE_CAVITY_PARTICLES,
+    cavityEpoch: 0n,
+    framesAccepted: 0,
+    framesRejected: 0,
+    deltasApplied: 0,
+    jsonSerializationCalls: 0,
+    coreBackend: 'js-fallback',
+  };
+
+  const init = () => {
+    if (!statePromise) {
+      statePromise = (async () => {
+        const [hw, coreWasmMod] = await Promise.all([
+          import(new URL('../engine/dist/highwayman.js', import.meta.url)),
+          import(new URL('../engine/dist/softspaceCoreWasm.js', import.meta.url)).catch(() => null),
+        ]);
+        const core = coreWasmMod
+          ? await coreWasmMod.loadSoftspaceCoreWasm().catch(() => null)
+          : null;
+        const useWasm = Boolean(core && core.backend === 'wasm');
+        metrics.coreBackend = useWasm ? 'wasm' : 'js-fallback';
+        const store = sovereign ? await sovereign() : null;
+        const vaultKey = store && typeof store.vaultKey === 'function' ? store.vaultKey() : null;
+        const seedKey = vaultKey && vaultKey.length === 16 ? vaultKey : new Uint8Array(randomBytes(16));
+        const sipDigest = createHash('sha256').update('softspace:hwm1-bridge:sip:v1:').update(seedKey).digest();
+        const sipKey = new Uint8Array(sipDigest.buffer, sipDigest.byteOffset, 16).slice();
+        const arxDigest = createHash('sha256').update('softspace:hwm1-bridge:arx:v1:').update(seedKey).digest();
+        const arxView = new DataView(arxDigest.buffer, arxDigest.byteOffset, arxDigest.byteLength);
+        const k0 = arxView.getBigUint64(0, true);
+        const k1 = arxView.getBigUint64(8, true);
+
+        const cavitySlab = new Uint8Array(HWM1_BRIDGE_CAVITY_PARTICLES * 16);
+        const id = store ? store.monadIdentity() : null;
+        const sealSeed = id && typeof id.vaultSealHex === 'string' ? id.vaultSealHex : 'plato-local-cavity';
+        const seedBlock = sha256Bytes32(Buffer.from(`softspace:cavity:v1:${sealSeed}`, 'utf8'));
+        for (let off = 0; off < cavitySlab.length; off += 32) {
+          const blk = createHash('sha256')
+            .update(seedBlock)
+            .update(Buffer.from([off & 0xff, (off >>> 8) & 0xff, (off >>> 16) & 0xff, (off >>> 24) & 0xff]))
+            .digest();
+          cavitySlab.set(blk.subarray(0, Math.min(32, cavitySlab.length - off)), off);
+        }
+
+        const cavityRoot = useWasm ? core.sha256(cavitySlab) : sha256Bytes32(cavitySlab);
+        const envOpts = {
+          signedEpoch: 0,
+          sl2Q: 1234,
+          sl2P: 5678,
+          sl2A: 2,
+          sl2B: 1,
+          sl2C: 3,
+          sl2D: 2,
+          policyU64: 0x00534f4654535031n,
+          waveId: 1n,
+          stateRoot: cavityRoot,
+        };
+        const waveEnv = (useWasm ? core.hwm1Sl2Init(envOpts, sipKey, k0, k1) : null) || hw.initHwm1Sl2(envOpts, sipKey, k0, k1);
+        return { hw, core: useWasm ? core : null, sipKey, k0, k1, cavitySlab, waveEnv };
+      })();
+    }
+    return statePromise;
+  };
+
+  const reject = (reason) => {
+    metrics.framesRejected += 1;
+    return {
+      status: 400,
+      rawBytes: HWM1_FAIL_BYTES,
+      headers: { 'x-softspace-bridge': 'hwm1-sl2-daat20', 'x-softspace-error': reason },
+    };
+  };
+
+  return {
+    /** Pure binary 136 B session descriptor (zero JSON). */
+    async sessionDescriptor() {
+      const s = await init();
+      const out = new Uint8Array(48 + s.hw.HWM1_SL2_BYTES);
+      const dv = new DataView(out.buffer);
+      dv.setUint32(0, s.hw.MAGIC_HWM1, true);
+      dv.setUint32(4, HWM1_BRIDGE_CAVITY_PARTICLES, true);
+      out.set(s.sipKey, 8);
+      dv.setBigUint64(24, s.k0, true);
+      dv.setBigUint64(32, s.k1, true);
+      dv.setBigUint64(40, metrics.cavityEpoch, true);
+      out.set(s.waveEnv, 48);
+      return {
+        status: 200,
+        rawBytes: out,
+        headers: { 'x-softspace-bridge': 'hwm1-sl2-daat20' },
+      };
+    },
+
+    /** Zero-JSON binary execution of an HWM1-SL2 + T-N2 or op frame against the in-RAM sovereign cavity. */
+    async execute(raw, contentType) {
+      if (!contentType || !contentType.toLowerCase().startsWith('application/octet-stream')) {
+        return reject('content_type_required');
+      }
+      const s = await init();
+      const { hw, core, sipKey, k0, k1, cavitySlab } = s;
+      if (!(raw instanceof Uint8Array) || raw.length < hw.HWM1_SL2_BYTES + 16) {
+        return reject('frame_too_short');
+      }
+      const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+      const magic = dv.getUint32(0, true);
+
+      // Mode A: Canonical T-N2 sparse XOR delta packet (32 B hdr + 24*k deltas + 20 B Da'at-20 + 88 B HWM1-SL2)
+      if (magic === hw.MAGIC_TUNNEL_N2) {
+        const hdrFlags = dv.getUint32(4, true);
+        if ((hdrFlags & ~1) !== 0) return reject('invalid_tn2_flags');
+        let deltaCount = 0;
+        if (core && raw.length <= core.auxCap) {
+          const applied = core.tunnelN2Apply(raw, cavitySlab, sipKey, k0, k1);
+          if (!applied.ok) return reject('hwm1_tn2_altered');
+          deltaCount = dv.getUint32(20, true);
+        } else {
+          const applied = hw.applyTunnelN2(raw, cavitySlab, sipKey, k0, k1);
+          if (!applied.ok) return reject('hwm1_tn2_altered');
+          deltaCount = applied.deltaCount;
+        }
+        const shardId = dv.getUint32(24, true);
+        const reqEnv = raw.subarray(raw.length - hw.HWM1_SL2_BYTES);
+        const forward = (hdrFlags & 1) === 0;
+        const cavityRoot = core ? core.sha256(cavitySlab) : sha256Bytes32(cavitySlab);
+        s.waveEnv = (core ? core.hwm1Sl2Step(reqEnv, forward, sipKey, k0, k1, cavityRoot) : null)
+          || hw.stepHwm1Sl2(reqEnv, forward, sipKey, k0, k1, cavityRoot);
+        const nextFields = hw.readHwm1Sl2(s.waveEnv);
+        metrics.cavityEpoch += 1n;
+        metrics.framesAccepted += 1;
+        metrics.deltasApplied += deltaCount;
+        const daatFields = {
+          tag: 2,
+          arity: 1,
+          refId: shardId >>> 0,
+          epoch: (nextFields ? nextFields.signedEpoch : 0) >>> 0,
+          relCode: deltaCount >>> 0,
+        };
+        const daat = core ? core.daat20Seal(daatFields, k0, k1) : hw.sealDaat20(daatFields, k0, k1);
+        const resp = new Uint8Array(hw.HWM1_SL2_BYTES + hw.DAAT20_BYTES);
+        resp.set(s.waveEnv, 0);
+        resp.set(daat, hw.HWM1_SL2_BYTES);
+        return {
+          status: 200,
+          rawBytes: resp,
+          headers: { 'x-softspace-bridge': 'hwm1-sl2-daat20' },
+        };
+      }
+
+      // Mode B: Direct 88 B SsHwm1Sl2_88 + binary operation frame (stateRoot === sha256(opPayload))
+      if (magic === hw.MAGIC_HWM1) {
+        const envSlice = raw.subarray(0, hw.HWM1_SL2_BYTES);
+        const opPayload = raw.subarray(hw.HWM1_SL2_BYTES);
+        const envOk = core ? core.hwm1Sl2Verify(envSlice, sipKey, k0, k1) : hw.verifyHwm1Sl2(envSlice, sipKey, k0, k1);
+        if (!envOk) return reject('hwm1_sl2_altered');
+        const reqFields = hw.readHwm1Sl2(envSlice);
+        if (!reqFields) return reject('hwm1_sl2_unreadable');
+        const payloadDigest = core && opPayload.length <= core.ioCap ? core.sha256(opPayload) : sha256Bytes32(opPayload);
+        if (!timingSafeEqual(payloadDigest, reqFields.stateRoot)) return reject('hwm1_payload_altered');
+
+        const ov = new DataView(opPayload.buffer, opPayload.byteOffset, opPayload.byteLength);
+        const opCode = ov.getUint32(0, true);
+        const flags = ov.getUint32(4, true);
+        const arg0 = ov.getUint32(8, true);
+        const arg1 = ov.getUint32(12, true);
+        if ((flags & ~1) !== 0) return reject('invalid_op_flags');
+
+        let forward = (flags & 1) === 0;
+        let refId = arg0 >>> 0;
+        let relCode = arg1 >>> 0;
+
+        if (opCode === HWM1_BRIDGE_OP_PROBE) {
+          if (opPayload.length !== 16 || flags !== 0) return reject('invalid_probe_op');
+          forward = true;
+          relCode = Number(metrics.cavityEpoch & 0xffffffffn) >>> 0;
+        } else if (opCode === HWM1_BRIDGE_OP_XOR_PARTICLE) {
+          if (opPayload.length !== 32 || arg0 >= HWM1_BRIDGE_CAVITY_PARTICLES) return reject('invalid_xor_op');
+          const dlo = ov.getBigUint64(16, true);
+          const dhi = ov.getBigUint64(24, true);
+          const sv = new DataView(cavitySlab.buffer, cavitySlab.byteOffset, cavitySlab.byteLength);
+          const so = arg0 * 16;
+          sv.setBigUint64(so, sv.getBigUint64(so, true) ^ dlo, true);
+          sv.setBigUint64(so + 8, sv.getBigUint64(so + 8, true) ^ dhi, true);
+          metrics.deltasApplied += 1;
+          relCode = 1;
+        } else if (opCode === HWM1_BRIDGE_OP_STEP_SL2) {
+          if (opPayload.length !== 16) return reject('invalid_step_op');
+        } else {
+          return reject('unknown_op_code');
+        }
+
+        const cavityRoot = core ? core.sha256(cavitySlab) : sha256Bytes32(cavitySlab);
+        s.waveEnv = (core ? core.hwm1Sl2Step(envSlice, forward, sipKey, k0, k1, cavityRoot) : null)
+          || hw.stepHwm1Sl2(envSlice, forward, sipKey, k0, k1, cavityRoot);
+        const nextFields = hw.readHwm1Sl2(s.waveEnv);
+        metrics.cavityEpoch += 1n;
+        metrics.framesAccepted += 1;
+        const daatFields = {
+          tag: opCode & 0xff,
+          arity: 1,
+          refId,
+          epoch: (nextFields ? nextFields.signedEpoch : 0) >>> 0,
+          relCode,
+        };
+        const daat = core ? core.daat20Seal(daatFields, k0, k1) : hw.sealDaat20(daatFields, k0, k1);
+        const resp = new Uint8Array(hw.HWM1_SL2_BYTES + hw.DAAT20_BYTES);
+        resp.set(s.waveEnv, 0);
+        resp.set(daat, hw.HWM1_SL2_BYTES);
+        return {
+          status: 200,
+          rawBytes: resp,
+          headers: { 'x-softspace-bridge': 'hwm1-sl2-daat20' },
+        };
+      }
+
+      return reject('unknown_frame_magic');
+    },
+
+    stats() {
+      return {
+        cavityParticles: metrics.cavityParticles,
+        cavityEpoch: metrics.cavityEpoch.toString(),
+        framesAccepted: metrics.framesAccepted,
+        framesRejected: metrics.framesRejected,
+        deltasApplied: metrics.deltasApplied,
+        jsonSerializationCalls: metrics.jsonSerializationCalls,
+        coreBackend: metrics.coreBackend,
+      };
+    },
+  };
+}
+
 // ── HTTP server ──────────────────────────────────────────────────────────────
 
 function sendJson(res, status, body, extra = {}) {
@@ -823,7 +1068,7 @@ function cacheControlFor(pathname) {
   return 'no-cache';
 }
 
-function createAppServer({ webDir, engine, components, dwelling, sovereign }) {
+function createAppServer({ webDir, engine, components, dwelling, sovereign, hwm1 }) {
   return createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const { pathname } = url;
@@ -871,6 +1116,39 @@ function createAppServer({ webDir, engine, components, dwelling, sovereign }) {
       }
       if (pathname === '/api/local-softspace/instance') {
         return sendJson(res, 200, { app: APP_NAME, version: APP_VERSION, pid: process.pid });
+      }
+      if (pathname === '/api/local-softspace/bridge-status' && req.method === 'GET') {
+        const store = await sovereign();
+        return sendJson(res, 200, {
+          ok: true,
+          schema: 'softspace.desktop.bridge.status.v1',
+          persistence: store && typeof store.persistenceStats === 'function' ? store.persistenceStats() : null,
+          hwm1: hwm1 ? hwm1.stats() : null,
+        });
+      }
+      if (pathname === '/api/local-softspace/hwm1') {
+        if (!hwm1) {
+          res.writeHead(503, { ...ISOLATION_HEADERS, 'content-type': 'application/octet-stream', 'content-length': '4', 'cache-control': 'no-store' });
+          return res.end(HWM1_FAIL_BYTES);
+        }
+        let out;
+        if (req.method === 'GET') {
+          out = await hwm1.sessionDescriptor();
+        } else if (req.method === 'POST') {
+          const raw = await readRawBody(req, 4 << 20);
+          out = await hwm1.execute(raw, req.headers['content-type'] || '');
+        } else {
+          res.writeHead(405, { ...ISOLATION_HEADERS, 'content-type': 'application/octet-stream', 'content-length': '4', 'cache-control': 'no-store', allow: 'GET, POST' });
+          return res.end(HWM1_FAIL_BYTES);
+        }
+        res.writeHead(out.status, {
+          ...ISOLATION_HEADERS,
+          'content-type': 'application/octet-stream',
+          'content-length': String(out.rawBytes.length),
+          'cache-control': 'no-store',
+          ...(out.headers || {}),
+        });
+        return res.end(out.rawBytes);
       }
       if (pathname.startsWith('/api/local-softspace/') || pathname === '/api/local-softspace') {
         const sub = pathname.replace(/^\/api\/local-softspace\/?/, '') || 'health';
@@ -1213,6 +1491,69 @@ async function selfTest(base, webDir, engine) {
     expect(status.ok === true && status.composition && status.composition.withheld === 0, JSON.stringify(status.composition));
     return `epoch ${body.vault.epoch} · ${body.vault.live} live records · ${body.vault.used}/${body.vault.capacity} B · sealed on this machine`;
   });
+  await check('sovereign bridge: zero full-JSON rewrites on hot turns', async () => {
+    const turnRes = await get('/api/dwelling/crystallize', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        visitorModel: 'self-test',
+        domain: 'physics',
+        prompt: 'sparse overlay verification turn',
+        response: 'reversible lattice conservation across local overlay commits',
+      }),
+    });
+    expect(turnRes.res.status === 200 && JSON.parse(turnRes.text).ok === true, turnRes.text.slice(0, 200));
+    const st = JSON.parse((await get('/api/local-softspace/bridge-status')).text);
+    expect(st.ok === true && st.persistence.fullJsonRewrites === 0 && st.persistence.sparseCommits >= 1, JSON.stringify(st.persistence));
+    return `fullJsonRewrites=${st.persistence.fullJsonRewrites} · sparseCommits=${st.persistence.sparseCommits} · ${st.persistence.sparseBytesWritten} B positional`;
+  });
+  await check('binary HWM1 loopback (/api/local-softspace/hwm1)', async () => {
+    const hw = await import(new URL('../engine/dist/highwayman.js', import.meta.url));
+    const sessRes = await fetch(`${base}/api/local-softspace/hwm1`);
+    expect(sessRes.status === 200 && sessRes.headers.get('content-type') === 'application/octet-stream', `session status ${sessRes.status}`);
+    const sess = new Uint8Array(await sessRes.arrayBuffer());
+    expect(sess.length === 48 + hw.HWM1_SL2_BYTES, `session length ${sess.length}`);
+    const dv = new DataView(sess.buffer, sess.byteOffset, sess.byteLength);
+    const particles = dv.getUint32(4, true);
+    const sipKey = sess.slice(8, 24);
+    const k0 = dv.getBigUint64(24, true);
+    const k1 = dv.getBigUint64(32, true);
+    const waveEnv0 = sess.slice(48, 48 + hw.HWM1_SL2_BYTES);
+    expect(hw.verifyHwm1Sl2(waveEnv0, sipKey, k0, k1), 'initial waveEnv invalid');
+    const baseSlab = new Uint8Array(particles * 16);
+    const curSlab = baseSlab.slice();
+    curSlab[0] ^= 0x5a;
+    curSlab[17] ^= 0xa5;
+    const { packet } = hw.packTunnelN2(baseSlab, curSlab, 0n, 7, waveEnv0, sipKey, k0, k1);
+    const okRes = await fetch(`${base}/api/local-softspace/hwm1`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: packet,
+    });
+    expect(okRes.status === 200 && okRes.headers.get('content-type') === 'application/octet-stream', `hwm1 post status ${okRes.status}`);
+    const reply = new Uint8Array(await okRes.arrayBuffer());
+    expect(reply.length === hw.HWM1_SL2_BYTES + hw.DAAT20_BYTES, `reply length ${reply.length}`);
+    expect(hw.verifyHwm1Sl2(reply.subarray(0, hw.HWM1_SL2_BYTES), sipKey, k0, k1), 'reply HWM1-SL2 invalid');
+    expect(hw.verifyDaat20(reply.subarray(hw.HWM1_SL2_BYTES), k0, k1), 'reply Da\'at-20 invalid');
+    // negative_control: single-bit altered packet rejected fail-closed with 400
+    const altered = packet.slice();
+    altered[altered.length - 1] ^= 0x01;
+    const badRes = await fetch(`${base}/api/local-softspace/hwm1`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: altered,
+    });
+    expect(badRes.status === 400, `altered frame expected 400, got ${badRes.status}`);
+    return `108 B signed reply (88 B HWM1-SL2 + 20 B Da'at-20) · altered -> 400 fail-closed · 0 JSON`;
+  });
+  await check('softspace_core.wasm live acceleration (overlay vault + HWM1 bridge)', async () => {
+    const st = JSON.parse((await get('/api/local-softspace/bridge-status')).text);
+    expect(st.ok === true, 'bridge-status not ok');
+    expect(st.persistence && st.persistence.accelBackend === 'wasm', `expected overlay accelBackend=wasm, got ${st.persistence?.accelBackend}`);
+    expect(st.persistence.wasmImportCount === 0, `expected 0 wasm imports, got ${st.persistence.wasmImportCount}`);
+    expect(st.hwm1 && st.hwm1.coreBackend === 'wasm', `expected hwm1 coreBackend=wasm, got ${st.hwm1?.coreBackend}`);
+    return `overlay=${st.persistence.accelBackend} (0 imports) · hwm1=${st.hwm1.coreBackend} · fullJsonRewrites=${st.persistence.fullJsonRewrites}`;
+  });
 
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  ·  ${r.detail}` : ''}`);
   const failed = results.filter((r) => !r.ok).length;
@@ -1234,18 +1575,38 @@ async function main() {
   // A self-test verifies the vessel on a store of its own and leaves the person's overlay alone.
   const selfTestData = opts.selfTest && !opts.data ? mkdtempSync(join(tmpdir(), 'aquarius-computer-self-test-')) : '';
   const sovereignDataDir = opts.data || selfTestData || defaultDataDir();
+  const dataLegacyPath = join(sovereignDataDir, 'monad-identity.json');
+  const repoLegacyPath = join(REPO_DIR, 'dwelling', 'monad-identity.json');
+  const legacyIdentityPath =
+    opts.legacyIdentity ||
+    (existsSync(dataLegacyPath)
+      ? dataLegacyPath
+      : !opts.data && !opts.selfTest && existsSync(repoLegacyPath)
+        ? repoLegacyPath
+        : dataLegacyPath);
   let storePromise = null;
   const sovereign = () => {
     if (!storePromise) {
       storePromise = (async () => {
         try {
           const dist = (name) => import(new URL(`../engine/dist/${name}.js`, import.meta.url));
-          const [morphology, pathways, vaultFile] = await Promise.all([dist('crystalMorphology'), dist('monadPathways'), dist('sovereignVaultFile')]);
+          const [morphology, pathways, vaultFile, overlayVault] = await Promise.all([
+            dist('crystalMorphology'),
+            dist('monadPathways'),
+            dist('sovereignVaultFile'),
+            dist('sovereignOverlayVault'),
+          ]);
+          const overlayCore = typeof overlayVault.initOverlayCoreWasm === 'function'
+            ? await overlayVault.initOverlayCoreWasm().catch(() => null)
+            : null;
           return createSovereignStore({
             dataDir: sovereignDataDir,
             webDir,
             upstream: opts.selfTest ? 'off' : opts.upstream,
             engine: { morphology, pathways, vaultFile },
+            legacyIdentityPath,
+            overlayCore,
+            nativeLibDir: join(REPO_DIR, 'lib'),
           });
         } catch (err) {
           console.error(`${APP_NAME}: sovereign store unavailable: ${err instanceof Error ? err.message : String(err)}`);
@@ -1256,6 +1617,7 @@ async function main() {
     return storePromise;
   };
   const dwelling = createDwellingBridge(sovereign);
+  const hwm1 = createHwm1BinaryBridge(sovereign);
   if (!opts.selfTest && opts.port !== 0 && (await probeExisting(opts.host, opts.port))) {
     // Already running: bring up another window on the live instance and leave it serving.
     const existing = `http://${opts.host}:${opts.port}${opts.space ? '/space/' : '/'}`;
@@ -1263,7 +1625,7 @@ async function main() {
     if (opts.open) openAppWindow(existing, opts.browser);
     return;
   }
-  const server = createAppServer({ webDir, engine, components, dwelling, sovereign });
+  const server = createAppServer({ webDir, engine, components, dwelling, sovereign, hwm1 });
   const port = await listenPreferred(server, opts.host, opts.selfTest ? 0 : opts.port);
   const baseOrigin = `http://${opts.host === '0.0.0.0' ? '127.0.0.1' : opts.host}:${port}`;
   const url = `${baseOrigin}${opts.space ? '/space/' : '/'}`;
@@ -1287,8 +1649,22 @@ async function main() {
     setInterval(look, 6 * 60 * 60 * 1000).unref();
   });
   const shutdown = () => {
-    server.close();
-    process.exit(0);
+    const finish = () => {
+      server.close();
+      process.exit(0);
+    };
+    if (opts.flushJsonOnShutdown && storePromise) {
+      void storePromise
+        .then((store) => {
+          if (store && typeof store.exportIdentityJson === 'function') {
+            store.exportIdentityJson(opts.legacyIdentity || dataLegacyPath);
+          }
+        })
+        .catch(() => {})
+        .finally(finish);
+      return;
+    }
+    finish();
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
