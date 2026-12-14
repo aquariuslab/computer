@@ -53,10 +53,37 @@ WASM_EXPORTS := ss_opt_uniforms_ptr ss_opt_entities_ptr ss_opt_lattice_ptr ss_op
 WASM_FLAGS   := --target=wasm32 -O3 -std=c11 -msimd128 -mbulk-memory -fno-builtin -nostdlib \
                 -Wall -Wextra -Werror -Wl,--no-entry -Wl,--strip-all
 
-.PHONY: all lib app clean wasm seal-test tunnel-test
+# `make core-wasm` builds the freestanding wasm32-simd128 softspace core (0 imports, no libc, no malloc).
+CORE_WASM_OUT     ?= ../app/web/space/softspace_core.wasm
+CORE_WASM_EXPORTS := ss_core_io_ptr ss_core_io_cap ss_core_aux_ptr ss_core_aux_cap \
+                     ss_core_slab_ptr ss_core_slab_cap ss_core_header_ptr ss_core_key_ptr \
+                     ss_core_patch_ptr ss_core_patch_cap ss_core_frame_ptr \
+                     ss_core_seal_init ss_core_seal_restore ss_core_seal_commit_range \
+                     ss_core_seal_verify ss_core_seal_read ss_core_seal_read_range \
+                     ss_core_seal_patch_count ss_core_seal_patch_toggle \
+                     ss_core_seal_epoch ss_core_seal_nbytes ss_core_seal_count \
+                     ss_core_overlay_create ss_core_overlay_put ss_core_overlay_get \
+                     ss_core_overlay_remove ss_core_overlay_verify \
+                     ss_core_siphash24_128 ss_core_siphash24_128_batch \
+                     ss_core_sha256 ss_core_merkle16_sha256 ss_core_dk_chain_advance \
+                     ss_core_daat20_seal ss_core_daat20_verify \
+                     ss_core_hwm1_sl2_seal ss_core_hwm1_sl2_step ss_core_hwm1_sl2_verify \
+                     ss_core_oracle160_seal ss_core_oracle160_verify \
+                     ss_core_ssz2_finalize ss_core_ssz2_verify \
+                     ss_core_freelist_init ss_core_freelist_alloc ss_core_freelist_free \
+                     ss_core_freelist_fragments ss_core_freelist_allocated \
+                     ss_core_n5_init ss_core_n5_apply ss_core_n5_unfold ss_core_n5_count \
+                     ss_core_tunnel_n2_pack ss_core_tunnel_n2_apply \
+                     ss_core_n3a_pack_carrier ss_core_n3a_get_trit ss_core_n3a_verify_carrier
+
+.PHONY: all lib app clean wasm core-wasm seal-test tunnel-test
 
 wasm: softspace_optics_wasm.c $(INC_DIR)/softspace_optics_wasm.h
 	$(WASM_CC) $(WASM_FLAGS) $(foreach f,$(WASM_EXPORTS),-Wl,--export=$(f)) -o $(WASM_OUT) softspace_optics_wasm.c
+
+core-wasm: softspace_core_wasm.c $(INC_DIR)/softspace_core_wasm.h $(INC_DIR)/softspace_ct.h
+	@mkdir -p $(dir $(CORE_WASM_OUT))
+	$(WASM_CC) $(WASM_FLAGS) $(foreach f,$(CORE_WASM_EXPORTS),-Wl,--export=$(f)) -o $(CORE_WASM_OUT) softspace_core_wasm.c
 
 all: lib app
 
