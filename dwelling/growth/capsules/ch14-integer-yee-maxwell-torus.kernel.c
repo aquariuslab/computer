@@ -120,7 +120,7 @@ int yee_step_int(int nx, int ny, int nz, int64_t p, int64_t q, int dir, int64_t 
   if (nx < 2 || ny < 2 || nz < 2 || N > YEE_MAX_N || p <= 0 || q <= 0 || !E || !B) return -1;
   if (dir != 1 && dir != -1) return -1;
 
-  int64_t scaled[3 * YEE_MAX_N], curl[3 * YEE_MAX_N];
+  int64_t scaled[3 * YEE_MAX_N] = {0}, curl[3 * YEE_MAX_N] = {0};
   if (dir == 1) {
     for (int m = 0; m < 3 * N; m++) scaled[m] = yee_round_rat(E[m], p, q);
     yee_curl_e_int(nx, ny, nz, scaled, curl);
