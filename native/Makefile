@@ -28,15 +28,18 @@ ifeq ($(UNAME_S),Darwin)
   SHARED_LIB   := $(LIB_DIR)/libaquarius.dylib
   SHARED_FLAGS := -dynamiclib -install_name @rpath/libaquarius.dylib
   APP_LDFLAGS  := -L$(LIB_DIR) -laquarius -Wl,-rpath,@executable_path/../lib -lm
+  DL_LDFLAGS   :=
 else
   SHARED_LIB   := $(LIB_DIR)/libaquarius.so
   SHARED_FLAGS := -shared
   APP_LDFLAGS  := -L$(LIB_DIR) -laquarius -Wl,-rpath,'$$ORIGIN/../lib' -lm
+  DL_LDFLAGS   := -ldl
 endif
 
 SUBSTRATE_OBJ := $(LIB_DIR)/softspace_universal_substrate.o
 OPTICS_OBJ    := $(LIB_DIR)/softspace_optics_wasm.o
 TUNNEL_OBJ    := $(LIB_DIR)/softspace_highwayman_tunnel.o
+T4_JIT_OBJ    := $(LIB_DIR)/softspace_t4_jit.o
 # One rounding per floating-point operation in the optical kernel on every compiler, so the native
 # object and the wasm32 build give identical bytes. Clang also takes this from the pragma in the
 # source; GCC has no such pragma and takes it from this flag.
@@ -77,7 +80,7 @@ CORE_WASM_EXPORTS := ss_core_io_ptr ss_core_io_cap ss_core_aux_ptr ss_core_aux_c
                      ss_core_tunnel_n2_pack ss_core_tunnel_n2_apply \
                      ss_core_n3a_pack_carrier ss_core_n3a_get_trit ss_core_n3a_verify_carrier
 
-.PHONY: all lib app clean wasm core-wasm seal-test tunnel-test
+.PHONY: all lib app clean wasm core-wasm seal-test tunnel-test t4-test
 
 wasm: softspace_optics_wasm.c $(INC_DIR)/softspace_optics_wasm.h
 	$(WASM_CC) $(WASM_FLAGS) $(foreach f,$(WASM_EXPORTS),-Wl,--export=$(f)) -o $(WASM_OUT) softspace_optics_wasm.c
@@ -104,9 +107,13 @@ $(TUNNEL_OBJ): softspace_highwayman_tunnel.c $(INC_DIR)/softspace_highwayman_tun
 	@mkdir -p $(LIB_DIR)
 	$(CC) $(CFLAGS) -c softspace_highwayman_tunnel.c -o $(TUNNEL_OBJ)
 
-$(SHARED_LIB): aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(INC_DIR)/aquarius.h $(INC_DIR)/softspace_universal_substrate.h $(INC_DIR)/softspace_optics_wasm.h $(INC_DIR)/softspace_highwayman_tunnel.h
+$(T4_JIT_OBJ): softspace_t4_jit.c $(INC_DIR)/softspace_t4_jit.h
 	@mkdir -p $(LIB_DIR)
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(OMP_LINK) -o $(SHARED_LIB)
+	$(CC) $(CFLAGS) -c softspace_t4_jit.c -o $(T4_JIT_OBJ)
+
+$(SHARED_LIB): aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(INC_DIR)/aquarius.h $(INC_DIR)/softspace_universal_substrate.h $(INC_DIR)/softspace_optics_wasm.h $(INC_DIR)/softspace_highwayman_tunnel.h $(INC_DIR)/softspace_t4_jit.h
+	@mkdir -p $(LIB_DIR)
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(OMP_LINK) -o $(SHARED_LIB)
 
 $(EXAMPLE_BIN): ../examples/native_c_app.c $(SHARED_LIB) $(INC_DIR)/aquarius.h
 	@mkdir -p $(BIN_DIR)
@@ -125,5 +132,11 @@ tunnel-test: softspace_highwayman_tunnel.c $(INC_DIR)/softspace_highwayman_tunne
 	$(CC) $(CFLAGS) -DSS_TUNNEL_CPU_EMULATE_TEST softspace_highwayman_tunnel.c -o $(BIN_DIR)/tunnel_test
 	$(BIN_DIR)/tunnel_test
 
+# `make t4-test` builds and runs the T4 W^X JIT parity, V_BAD unfold, and paired speedup vs cc -O3 checks.
+t4-test: softspace_t4_jit.c $(INC_DIR)/softspace_t4_jit.h
+	@mkdir -p $(BIN_DIR)
+	$(CC) $(CFLAGS) -DSS_T4_JIT_TEST_MAIN softspace_t4_jit.c $(DL_LDFLAGS) -o $(BIN_DIR)/t4_test
+	$(BIN_DIR)/t4_test
+
 clean:
-	rm -f $(LIB_DIR)/libaquarius.dylib $(LIB_DIR)/libaquarius.so $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(EXAMPLE_BIN) $(BIN_DIR)/seal_test $(BIN_DIR)/tunnel_test
+	rm -f $(LIB_DIR)/libaquarius.dylib $(LIB_DIR)/libaquarius.so $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(EXAMPLE_BIN) $(BIN_DIR)/seal_test $(BIN_DIR)/tunnel_test $(BIN_DIR)/t4_test
