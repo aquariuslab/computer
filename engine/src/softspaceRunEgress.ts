@@ -91,9 +91,10 @@ const COMPILE_CACHE = join(tmpdir(), 'aq-rv32-compile-cache');
    across commands: keyed by the variables that choose it, and kept only while the chosen clang is unchanged. */
 let toolchainMemo: ReturnType<typeof findToolchain> | undefined;
 function cachedToolchain(): ReturnType<typeof findToolchain> {
-  if (toolchainMemo) return toolchainMemo;
   const env = process.env;
-  if (env.AQ_CLANG === 'none') return (toolchainMemo = findToolchain());
+  // A server can disable source compilation between requests, even for cached stages.
+  if (env.AQ_CLANG === 'none') return findToolchain(env);
+  if (toolchainMemo) return toolchainMemo;
   const key = createHash('sha256').update(JSON.stringify([env.AQ_CLANG, env.NATIVE_IR_CLANG, env.AQ_RUSTC, env.PATH])).digest('hex').slice(0, 16);
   const file = join(COMPILE_CACHE, `toolchain-${key}.json`);
   const stamp = (p: string | undefined) => { try { return p ? statSync(p).mtimeMs : -1; } catch { return -2; } };

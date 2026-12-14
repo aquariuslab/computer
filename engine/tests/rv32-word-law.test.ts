@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LinkError, linkRv32, type LinkedImage } from '../src/rv32Link.js';
 import { linkInVaults } from '../src/softspaceLink.js';
 import { MapMemory, ParticleCore, ParticleLawMemory, Rv32Fault, Rv32WordLaw, decodeRv32, decodeRv32ByLifts, type LawMemory } from '../src/rv32WordLaw.js';
-import { createParticleLawMemory, runRv32HexUnderLaw, runRv32Objects, runSoftspace } from '../src/softspaceRun.js';
+import { compileToRv32Objects, createParticleLawMemory, runRv32HexUnderLaw, runRv32Objects, runSoftspace } from '../src/softspaceRun.js';
 import { parseLlvmModule } from '../src/llvmFrontend.js';
 import type * as Reference from '../runtime/src/reference.ts';
 
@@ -458,7 +458,8 @@ describe('rv32 word law: RV32IM machine code under the softspace law', () => {
   });
 
   it('reachable from aq softspace run --isa rv32 and aq run --rv32-hex --law word', async () => {
-    const r = await runRv32Objects([obj('stageb_egress.rv32.o'), obj('stageb_lib.rv32.o')], { entry: 'greet' }); // output leaves through the egress
+    const objects = compileToRv32Objects([join(FIX, 'stageb_egress.rv32.o'), join(FIX, 'stageb_lib.rv32.o')]);
+    const r = await runRv32Objects(objects, { entry: 'greet', law: 'word' });
     assert.equal(new TextDecoder().decode(r.output), 'stageb_lib: stage b\n');
     assert.ok(r.ledger.rewind.exact && /ParticleMemory/.test(r.ledger.memory) && /junction evaluations per word read/.test(r.ledger.assumedPrimitives[0]));
     // li a0,5 ; add a0,a0,a0 ; lui a1,0x10000 ; li a2,'A' ; sb a2,0(a1) ; j .
