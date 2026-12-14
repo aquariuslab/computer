@@ -44,6 +44,24 @@ import { ALL_GENERATORS, arsCoordinates, endPieces, startPieces, executeExact, t
 import type { LinkObject } from './rv32Link.ts';
 import { FIELD_PRELUDE_C, GENERATOR_ORDER, MODE_CONSTRUCT, MODE_RUN_WORD, OUTSIDE_DOMAIN_REQUEST, OUTSIDE_DOMAIN_RUN, WORD_MODES_C, element, kernelMain, readWordReport, runRequests, sparse, wordWords, type RequestRun } from './softspaceIntention.ts';
 import { compileRv32SourcesCached } from './softspaceRun.ts';
+import {
+  SS_CSLAB_BATCH_HDR_BYTES,
+  SS_CSLAB_H32_MODES,
+  SS_CSLAB_HIT_VIA_TWIN,
+  SS_CSLAB_LANG_ANY,
+  SS_CSLAB_LANG_C11,
+  SS_CSLAB_LANG_PY,
+  SS_CSLAB_LANG_TS,
+  SS_CSLAB_MAX_QUERY_GROUPS,
+  SS_CSLAB_N_ROOF,
+  SS_CSLAB_QFLAG_COMPUTE_HILBERT,
+  SS_CSLAB_QFLAG_N6_VERIFY,
+  SS_CSLAB_QUERY_HDR_BYTES,
+  SS_CSLAB_RESULT_HDR_BYTES,
+  loadSoftspaceCoreWasmSync,
+  type CrystalSlabQueryHeaderOut,
+  type SoftspaceCore,
+} from './softspaceCoreWasm.ts';
 
 /** Shared by every field kernel program: comparisons, the field product, verdict lines. */
 const FIELD_KERNEL_COMMON_C = FIELD_PRELUDE_C + String.raw`
@@ -598,19 +616,40 @@ export interface RunFigures {
 }
 
 export function runFigures(runs: readonly KernelRun[]): RunFigures {
+  let instructions = 0;
+  let peakHistoryBits = 0;
+  let rewindExact = true;
+  let forwardMsSum = 0;
+  let verified = true;
+  let frames = 0;
+  let frameBytes = 0;
+  let payloadBytes = 0;
+  let intermediateEgressBytes = 0;
+  for (let i = 0; i < runs.length; i++) {
+    const r = runs[i];
+    instructions += r.instructions;
+    if (r.peakHistoryBits > peakHistoryBits) peakHistoryBits = r.peakHistoryBits;
+    if (!r.rewindExact) rewindExact = false;
+    forwardMsSum += r.forwardMs;
+    if (!r.verified) verified = false;
+    if (r.frameBytes > 0) frames++;
+    frameBytes += r.frameBytes;
+    payloadBytes += r.payloadBytes;
+    intermediateEgressBytes += r.intermediateEgressBytes;
+  }
   return {
     runs: runs.length,
-    instructions: runs.reduce((s, r) => s + r.instructions, 0),
-    peakHistoryBits: runs.reduce((s, r) => Math.max(s, r.peakHistoryBits), 0),
-    rewindExact: runs.every((r) => r.rewindExact),
+    instructions,
+    peakHistoryBits,
+    rewindExact,
     memory: runs[0]?.memory ?? '',
-    forwardMs: Math.round(runs.reduce((s, r) => s + r.forwardMs, 0)),
+    forwardMs: Math.round(forwardMsSum),
     egress: {
-      verified: runs.every((r) => r.verified),
-      frames: runs.filter((r) => r.frameBytes > 0).length,
-      frameBytes: runs.reduce((s, r) => s + r.frameBytes, 0),
-      payloadBytes: runs.reduce((s, r) => s + r.payloadBytes, 0),
-      intermediateEgressBytes: runs.reduce((s, r) => s + r.intermediateEgressBytes, 0),
+      verified,
+      frames,
+      frameBytes,
+      payloadBytes,
+      intermediateEgressBytes,
     },
   };
 }
@@ -783,10 +822,25 @@ const REFUSAL_REASON: Readonly<Record<number, string>> = {
 };
 
 function evidence(outputs: readonly KernelOutput[], accepted: boolean, reason: string): SoftspaceEvidence {
-  const carriedBy = [...new Set(outputs.flatMap((o) => (o.run ? [o.run] : [])))];
-  const unverified = carriedBy.find((r) => !r.verified);
-  const outside = outputs.find((o) => o.q === -2);
-  const refusal = outputs.find((o) => o.q < 0 && o.q !== -2);
+  const carriedBy: KernelRun[] = [];
+  let unverified: KernelRun | undefined;
+  let outside: KernelOutput | undefined;
+  let refusal: KernelOutput | undefined;
+  for (let i = 0; i < outputs.length; i++) {
+    const o = outputs[i];
+    if (o.run) {
+      let seen = false;
+      for (let j = 0; j < carriedBy.length; j++) {
+        if (carriedBy[j] === o.run) { seen = true; break; }
+      }
+      if (!seen) {
+        carriedBy.push(o.run);
+        if (!unverified && !o.run.verified) unverified = o.run;
+      }
+    }
+    if (!outside && o.q === -2) outside = o;
+    if (!refusal && o.q < 0 && o.q !== -2) refusal = o;
+  }
   return {
     verdict: unverified || refusal ? 'refused' : outside ? 'outside_domain' : accepted ? 'accepted' : 'refused',
     reason: unverified
@@ -811,13 +865,38 @@ function predicateWords(p: StatePredicate, at: K): bigint[] {
   if (p.kind === 'any_of') return fixedWords(arsCoordinates(p.values.find((v) => v.eq(at)) ?? p.values[0]));
   return fixedWords(p.fixed);
 }
+const FIXED_SCRATCH: Q[] = [Q.ZERO, Q.ZERO, Q.ZERO, Q.ZERO, Q.ZERO, Q.ZERO, Q.ZERO, Q.ZERO];
 /** A mask of the coordinates that are fixed, then their values as an element (a fixed zero costs nothing more). */
-const fixedWords = (fixed: readonly (Q | null)[]): bigint[] => [
-  BigInt(fixed.reduce((m, f, i) => (f === null ? m : m | (1 << i)), 0)),
-  ...sparse(fixed.map((f) => f ?? Q.ZERO)),
-];
+function fixedWords(fixed: readonly (Q | null)[]): bigint[] {
+  let mask = 0;
+  for (let i = 0; i < fixed.length; i++) {
+    const f = fixed[i];
+    if (f !== null) {
+      mask |= 1 << i;
+      FIXED_SCRATCH[i] = f;
+    } else {
+      FIXED_SCRATCH[i] = Q.ZERO;
+    }
+  }
+  const sp = sparse(fixed.length === 8 ? FIXED_SCRATCH : fixed.map((f) => f ?? Q.ZERO));
+  const out = new Array<bigint>(sp.length + 1);
+  out[0] = BigInt(mask);
+  for (let i = 0; i < sp.length; i++) out[i + 1] = sp[i];
+  return out;
+}
 
-const generatorMask = (gens: readonly Generator[]): number => gens.reduce((m, g) => m | (1 << GENERATOR_ORDER.indexOf(g)), 0);
+const GENERATOR_BIT: Readonly<Record<Generator, number>> = {
+  sqrt2: 1 << GENERATOR_ORDER.indexOf('sqrt2'),
+  sqrt3: 1 << GENERATOR_ORDER.indexOf('sqrt3'),
+  phi: 1 << GENERATOR_ORDER.indexOf('phi'),
+  '4/3': 1 << GENERATOR_ORDER.indexOf('4/3'),
+  '3/2': 1 << GENERATOR_ORDER.indexOf('3/2'),
+};
+function generatorMask(gens: readonly Generator[]): number {
+  let m = 0;
+  for (let i = 0; i < gens.length; i++) m |= GENERATOR_BIT[gens[i]] ?? 0;
+  return m;
+}
 
 /** Mode 1: run the word from x₀ in softspace; the kernel decides all of ℑ = (P, Q, 𝒜, B) and the return through the inverse word. */
 export function checkRealizationInSoftspace(intention: Intention, x0: K, program: readonly Instruction[], where: Where = 'particle'): Promise<SoftspaceEvidence & { returnedToStart: boolean }> {
@@ -1002,15 +1081,255 @@ export function affineDomainInSoftspace(maxModulus: number, where: Where = 'part
 
 /** Join the evidence of several checks into one: accepted only when every part is. A run that carried several parts is counted once. */
 export function joinEvidence(parts: readonly SoftspaceEvidence[], reason: string): SoftspaceEvidence {
-  const refused = parts.find((p) => p.verdict === 'refused') ?? parts.find((p) => p.verdict === 'outside_domain');
-  const carriedBy = [...new Set(parts.flatMap((p) => p.carriedBy))];
-  const inPass = parts.filter((p) => p.pass);
+  let refused: SoftspaceEvidence | undefined;
+  let outside: SoftspaceEvidence | undefined;
+  const carriedBy: KernelRun[] = [];
+  let requests = 0;
+  let passCases = 0;
+  let passElements = 0;
+  let hasPass = false;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!refused && p.verdict === 'refused') refused = p;
+    if (!outside && p.verdict === 'outside_domain') outside = p;
+    requests += p.requests;
+    if (p.pass) {
+      hasPass = true;
+      passCases += p.pass.cases;
+      passElements += p.pass.elements;
+    }
+    for (let j = 0; j < p.carriedBy.length; j++) {
+      const r = p.carriedBy[j];
+      let seen = false;
+      for (let k = 0; k < carriedBy.length; k++) {
+        if (carriedBy[k] === r) { seen = true; break; }
+      }
+      if (!seen) carriedBy.push(r);
+    }
+  }
+  const failing = refused ?? outside;
   return {
-    ...(inPass.length > 0 ? { pass: { cases: inPass.reduce((s, p) => s + p.pass!.cases, 0), elements: inPass.reduce((s, p) => s + p.pass!.elements, 0) } } : {}),
-    verdict: refused ? refused.verdict : 'accepted',
-    reason: refused ? refused.reason : reason,
-    requests: parts.reduce((s, p) => s + p.requests, 0),
+    ...(hasPass ? { pass: { cases: passCases, elements: passElements } } : {}),
+    verdict: failing ? failing.verdict : 'accepted',
+    reason: failing ? failing.reason : reason,
+    requests,
     carriedBy,
     ...runFigures(carriedBy),
   };
+}
+
+/**
+ * Flat `Int32Array` request-tape encoder for intention-kernel batching (zero nested array spreads
+ * on the 32-bit word tape; fails closed with `null` if any value falls outside signed 32-bit range).
+ */
+export function encodeIntentionRequestSlab(requests: readonly (readonly (bigint | number)[])[]): Int32Array | null {
+  let totalWords = 1; // leading request count
+  for (let i = 0; i < requests.length; i++) totalWords += requests[i].length;
+  const slab = new Int32Array(totalWords);
+  slab[0] = requests.length;
+  let cursor = 1;
+  for (let i = 0; i < requests.length; i++) {
+    const req = requests[i];
+    for (let j = 0; j < req.length; j++) {
+      const v = typeof req[j] === 'bigint' ? Number(req[j]) : (req[j] as number);
+      if (!Number.isInteger(v) || v < -2147483648 || v > 2147483647) return null;
+      slab[cursor++] = v | 0;
+    }
+  }
+  return slab;
+}
+
+export interface IntentionSlabIndexTarget<TNode = unknown> {
+  readonly nodes: readonly TNode[];
+  readonly slab?: {
+    readonly slabId: number;
+    readonly eligibleCount: number;
+    readonly n6OrbitCount: number;
+    readonly hasHilbertBalance: boolean;
+    readonly wireBytes: Uint8Array;
+    readonly sortedVocab: readonly string[];
+    readonly vocabToId: ReadonlyMap<string, number>;
+    readonly domainToId: ReadonlyMap<string, number>;
+  };
+}
+
+export interface IntentionSlabBatchResult<TNode = unknown> {
+  readonly backend: 'wasm' | 'js-fallback';
+  readonly slabCopies: 0;
+  readonly nRoof: number;
+  readonly hypotheses: Array<{
+    readonly header: CrystalSlabQueryHeaderOut;
+    readonly hits: Array<{ node: TNode; score: number; viaTwin: boolean }>;
+  }>;
+}
+
+let intentionSlabCore: SoftspaceCore | null = null;
+let intentionSlabActiveId = -1;
+const INTENTION_PREFIX_SCRATCH: number[] = [];
+const INTENTION_SPEC_SCRATCH = new Float64Array(SS_CSLAB_H32_MODES);
+
+function intentionFnv1a32(str: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function fillIntentionQuerySpectrum(query: string, out: Float64Array): void {
+  out.fill(0);
+  const words = query.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+  if (words.length === 0) {
+    const h = intentionFnv1a32(query || 'intention');
+    for (let k = 0; k < SS_CSLAB_H32_MODES; k++) {
+      out[k] = Math.cos((((h >>> (k & 15)) & 0xff) * Math.PI * 2) / 256 + k * 0.37);
+    }
+  } else {
+    for (let t = 0; t < words.length; t++) {
+      const tok = words[t];
+      const h1 = intentionFnv1a32(tok);
+      const h2 = intentionFnv1a32(`ng:${tok}`);
+      for (let k = 0; k < SS_CSLAB_H32_MODES; k++) {
+        const bit = ((h1 >>> (k & 31)) ^ (h2 >>> ((k * 7) & 31))) & 1;
+        const angle = (((h1 + Math.imul(k, 2654435761)) >>> 24) / 255) * Math.PI * 2;
+        out[k] += (bit ? 1 : -1) * 0.65 + Math.cos(angle) * 0.35;
+      }
+    }
+  }
+  for (let len = 1; len < SS_CSLAB_H32_MODES; len <<= 1) {
+    for (let i = 0; i < SS_CSLAB_H32_MODES; i += len << 1) {
+      for (let j = 0; j < len; j++) {
+        const u = out[i + j];
+        const v = out[i + j + len];
+        out[i + j] = u + v;
+        out[i + j + len] = u - v;
+      }
+    }
+  }
+  let norm = 0;
+  for (let k = 0; k < SS_CSLAB_H32_MODES; k++) norm += out[k] * out[k];
+  const inv = norm > 1e-12 ? 1 / Math.sqrt(norm) : 1 / Math.sqrt(SS_CSLAB_H32_MODES);
+  for (let k = 0; k < SS_CSLAB_H32_MODES; k++) out[k] = Number((out[k] * inv).toFixed(5));
+}
+
+/**
+ * Evaluates parallel intention-operator hypotheses against the L1d/L2 linear-memory crystal slab
+ * (`N3a` 0 B trit triage -> `N6` canonical symmetry quotienting -> `N2` zero-copy shared-slab
+ * batch scoring below `N_roof`, zero `crystalCore` circular import).
+ */
+export function rankIntentionHypothesesSlab<TNode>(
+  index: IntentionSlabIndexTarget<TNode>,
+  queries: readonly string[],
+  options: {
+    readonly preferredLang?: 'c11' | 'typescript' | 'python' | null;
+    readonly execVerifiedOnly?: boolean;
+    readonly topK?: number;
+    readonly verifyN6?: boolean;
+  } = {},
+): IntentionSlabBatchResult<TNode> {
+  const slab = index.slab;
+  const hCount = Math.min(queries.length, SS_CSLAB_N_ROOF);
+  if (!slab || hCount === 0) {
+    return { backend: 'js-fallback', slabCopies: 0, nRoof: SS_CSLAB_N_ROOF, hypotheses: [] };
+  }
+  if (!intentionSlabCore) {
+    intentionSlabCore = loadSoftspaceCoreWasmSync();
+    intentionSlabActiveId = -1;
+  }
+  const core = intentionSlabCore;
+  if (intentionSlabActiveId !== slab.slabId) {
+    if (!core.crystalSlabInit(slab.wireBytes, 0)) {
+      return { backend: core.backend, slabCopies: 0, nRoof: SS_CSLAB_N_ROOF, hypotheses: [] };
+    }
+    intentionSlabActiveId = slab.slabId;
+  }
+
+  const ioDV = new DataView(core.ioView.buffer, core.ioView.byteOffset, core.ioView.byteLength);
+  const auxDV = new DataView(core.auxView.buffer, core.auxView.byteOffset, core.auxView.byteLength);
+  const langCode =
+    options.preferredLang === 'c11'
+      ? SS_CSLAB_LANG_C11
+      : options.preferredLang === 'typescript'
+        ? SS_CSLAB_LANG_TS
+        : options.preferredLang === 'python'
+          ? SS_CSLAB_LANG_PY
+          : SS_CSLAB_LANG_ANY;
+  const minTrit = options.execVerifiedOnly ? 2 : 1;
+  const qFlags =
+    (slab.hasHilbertBalance ? SS_CSLAB_QFLAG_COMPUTE_HILBERT : 0) |
+    (options.verifyN6 ? SS_CSLAB_QFLAG_N6_VERIFY : 0);
+
+  const tblBytes = ((hCount + 1) * 4 + 7) & ~7;
+  let cursor = tblBytes;
+  const { sortedVocab, vocabToId } = slab;
+  const vLen = sortedVocab.length;
+
+  for (let h = 0; h < hCount; h++) {
+    ioDV.setUint32(h * 4, cursor, true);
+    const q = queries[h];
+    fillIntentionQuerySpectrum(q, INTENTION_SPEC_SCRATCH);
+    for (let k = 0; k < SS_CSLAB_H32_MODES; k++) {
+      ioDV.setFloat64(cursor + k * 8, INTENTION_SPEC_SCRATCH[k], true);
+    }
+    const rawToks = q.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter((w) => w.length >= 2);
+    const uniq: string[] = [];
+    for (let i = 0; i < rawToks.length && uniq.length < SS_CSLAB_MAX_QUERY_GROUPS; i++) {
+      if (!uniq.includes(rawToks[i])) uniq.push(rawToks[i]);
+    }
+    const payBase = cursor + SS_CSLAB_QUERY_HDR_BYTES;
+    let u16Pos = 0;
+    for (let g = 0; g < uniq.length; g++) {
+      const qt = uniq[g];
+      const exactId = vocabToId.get(qt);
+      INTENTION_PREFIX_SCRATCH.length = 0;
+      if (qt.length >= 4) {
+        let lo = 0, hi = vLen;
+        while (lo < hi) { const mid = (lo + hi) >>> 1; if (sortedVocab[mid] < qt) lo = mid + 1; else hi = mid; }
+        for (let k = lo; k < vLen && sortedVocab[k].startsWith(qt); k++) {
+          if (sortedVocab[k].length > qt.length) INTENTION_PREFIX_SCRATCH.push(k);
+        }
+        for (let L = 2; L < qt.length; L++) {
+          const pid = vocabToId.get(qt.slice(0, L));
+          if (pid !== undefined) INTENTION_PREFIX_SCRATCH.push(pid);
+        }
+      }
+      ioDV.setUint16(payBase + (u16Pos + 0) * 2, exactId !== undefined ? exactId : 0xffff, true);
+      ioDV.setUint16(payBase + (u16Pos + 1) * 2, INTENTION_PREFIX_SCRATCH.length, true);
+      ioDV.setUint16(payBase + (u16Pos + 2) * 2, 0, true);
+      u16Pos += 3;
+      for (let k = 0; k < INTENTION_PREFIX_SCRATCH.length; k++) {
+        ioDV.setUint16(payBase + (u16Pos++) * 2, INTENTION_PREFIX_SCRATCH[k], true);
+      }
+    }
+    ioDV.setUint32(cursor + 256, 0, true);
+    ioDV.setInt32(cursor + 260, langCode, true);
+    ioDV.setUint32(cursor + 264, 0xffffffff, true);
+    ioDV.setUint32(cursor + 268, 0xffffffff, true);
+    ioDV.setUint32(cursor + 272, minTrit, true);
+    ioDV.setUint32(cursor + 276, uniq.length, true);
+    ioDV.setUint32(cursor + 280, u16Pos, true);
+    ioDV.setUint32(cursor + 284, qFlags >>> 0, true);
+    cursor += (SS_CSLAB_QUERY_HDR_BYTES + u16Pos * 2 + 7) & ~7;
+  }
+  ioDV.setUint32(hCount * 4, cursor, true);
+
+  const topK = options.topK ?? 5;
+  const done = core.crystalSlabQueryBatchInPlace(cursor, hCount, topK, 0);
+  const stride = auxDV.getUint32(24, true);
+  const hypotheses: IntentionSlabBatchResult<TNode>['hypotheses'] = new Array(done);
+  for (let h = 0; h < done; h++) {
+    const hBase = SS_CSLAB_BATCH_HDR_BYTES + h * stride;
+    const header = core.readCrystalSlabResultHeader(hBase);
+    const hits: Array<{ node: TNode; score: number; viaTwin: boolean }> = new Array(header.resultCount);
+    for (let k = 0; k < header.resultCount; k++) {
+      const off = hBase + SS_CSLAB_RESULT_HDR_BYTES + k * 16;
+      const score = auxDV.getFloat64(off, true);
+      const opIdx = auxDV.getUint32(off + 8, true);
+      const hflags = auxDV.getUint32(off + 12, true);
+      hits[k] = { node: index.nodes[opIdx], score, viaTwin: (hflags & SS_CSLAB_HIT_VIA_TWIN) !== 0 };
+    }
+    hypotheses[h] = { header, hits };
+  }
+  return { backend: core.backend, slabCopies: 0, nRoof: SS_CSLAB_N_ROOF, hypotheses };
 }

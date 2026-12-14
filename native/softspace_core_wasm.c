@@ -1560,3 +1560,42 @@ uint32_t ss_core_n3a_verify_carrier(uint32_t idx, uint32_t expected_trit, uint32
     if (idx >= SS_CORE_SLAB_MAX_CARRIERS || expected_trit > 2u) return 0u;
     return ss_valid_carrier(g_carrier_slab[idx], expected_trit, idx, key);
 }
+
+/* ============================================================================
+ * 9. L1d/L2 Linear-Memory Crystal Operator Slab (N3a / N6 / N2 Roofline)
+ * ============================================================================ */
+
+#define SS_CRYSTAL_SLAB_EMBEDDED 1
+#include "softspace_crystal_slab.c"
+
+static _Alignas(64) SsCrystalL1dTile g_crystal_tile;
+static _Alignas(64) SsCrystalSlab    g_crystal_slab;
+
+uint32_t ss_core_crystal_slab_init(uint32_t wire_len, uint32_t flags) {
+    if (wire_len < 64u || wire_len > SS_CORE_IO_CAP) return 0u;
+    return ss_crystal_slab_init_wire(&g_crystal_slab, &g_crystal_tile,
+                                     g_io_buf, wire_len, flags);
+}
+
+uint32_t ss_core_crystal_slab_verify(uint32_t wire_len) {
+    if (wire_len == 0u) {
+        return ss_crystal_slab_verify_resident(&g_crystal_slab);
+    }
+    if (wire_len < 64u || wire_len > SS_CORE_IO_CAP) return 0u;
+    return ss_crystal_slab_verify_wire(g_io_buf, wire_len);
+}
+
+uint32_t ss_core_crystal_slab_query(uint32_t query_len, uint32_t top_k, uint32_t flags) {
+    if (query_len < SS_CSLAB_QUERY_HDR_BYTES || query_len > SS_CORE_IO_CAP) return 0u;
+    return ss_crystal_slab_query_wire(&g_crystal_slab, &g_crystal_tile,
+                                      g_io_buf, query_len, top_k, flags,
+                                      g_aux_buf, SS_CORE_AUX_CAP);
+}
+
+uint32_t ss_core_crystal_slab_query_batch(uint32_t batch_len, uint32_t hypothesis_count,
+                                          uint32_t top_k, uint32_t flags) {
+    if (batch_len == 0u || batch_len > SS_CORE_IO_CAP) return 0u;
+    return ss_crystal_slab_query_batch_wire(&g_crystal_slab, &g_crystal_tile,
+                                            g_io_buf, batch_len, hypothesis_count,
+                                            top_k, flags, g_aux_buf, SS_CORE_AUX_CAP);
+}

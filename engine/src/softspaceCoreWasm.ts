@@ -21,6 +21,54 @@ export const SS_CORE_N3A_BASE = 0;
 export const SS_CORE_N3A_PROPOSED = 1;
 export const SS_CORE_N3A_VERIFIED = 2;
 
+export const SS_CSLAB_MAGIC = 0x424c5343; // "CSLB" LE
+export const SS_CSLAB_VERSION = 1;
+export const SS_CSLAB_H32_MODES = 32;
+export const SS_CSLAB_M15_CELLS = 15;
+export const SS_CSLAB_MAX_OPS = 1024;
+export const SS_CSLAB_MAX_VOCAB = 16384;
+export const SS_CSLAB_MAX_POSTINGS = 131072;
+export const SS_CSLAB_MAX_TWINS = 16384;
+export const SS_CSLAB_N_ROOF = 64;
+export const SS_CSLAB_MAX_QUERY_GROUPS = 64;
+export const SS_CSLAB_QUERY_HDR_BYTES = 288;
+export const SS_CSLAB_RESULT_HDR_BYTES = 32;
+export const SS_CSLAB_BATCH_HDR_BYTES = 32;
+
+export const SS_CSLAB_TRIT_INELIGIBLE = 0;
+export const SS_CSLAB_TRIT_SILICON = 1;
+export const SS_CSLAB_TRIT_EXEC = 2;
+
+export const SS_CSLAB_LANG_C11 = 0;
+export const SS_CSLAB_LANG_TS = 1;
+export const SS_CSLAB_LANG_PY = 2;
+export const SS_CSLAB_LANG_ANY = -1;
+
+export const SS_CSLAB_OP_ELIGIBLE = 1 << 0;
+export const SS_CSLAB_OP_EXEC_VERIFIED = 1 << 1;
+export const SS_CSLAB_OP_SILICON_VERIFIED = 1 << 2;
+export const SS_CSLAB_OP_HAS_SYMBOLS = 1 << 3;
+export const SS_CSLAB_OP_N6_NEGATED = 1 << 4;
+export const SS_CSLAB_OP_M15_DATA_CUBE = 1 << 5;
+
+export const SS_CSLAB_SFLAG_HAS_HILBERT = 1 << 0;
+
+export const SS_CSLAB_QFLAG_COMPUTE_HILBERT = 1 << 0;
+export const SS_CSLAB_QFLAG_M15_WEIGHTED = 1 << 1;
+export const SS_CSLAB_QFLAG_N6_VERIFY = 1 << 2;
+
+export const SS_CSLAB_HIT_VIA_TWIN = 1 << 0;
+
+export interface CrystalSlabQueryHeaderOut {
+  readonly resultCount: number;
+  readonly eligibleCount: number;
+  readonly triagedIn: number;
+  readonly n6OrbitEvals: number;
+  readonly n6OrbitReused: number;
+  readonly computedQHilbert: number;
+  readonly symmetryL1: number;
+}
+
 export interface CoreDaat20Fields {
   readonly tag: number;
   readonly arity: number;
@@ -183,6 +231,15 @@ export interface SoftspaceCore {
   n3aPackCarrier(idx: number, bitsLo: number, bitsHi24: number, trit: number, key: number): boolean;
   n3aGetTrit(idx: number): number;
   n3aVerifyCarrier(idx: number, expectedTrit: number, key: number): boolean;
+
+  // L1d/L2 Linear-Memory Crystal Operator Slab (N3a / N6 / N2 Roofline)
+  crystalSlabInitInPlace(wireLen: number, flags?: number): boolean;
+  crystalSlabInit(wire: Uint8Array, flags?: number): boolean;
+  crystalSlabVerifyResident(): boolean;
+  crystalSlabVerifyWire(wire: Uint8Array): boolean;
+  crystalSlabQueryInPlace(queryLen: number, topK: number, flags?: number): number;
+  crystalSlabQueryBatchInPlace(batchLen: number, hypothesisCount: number, topK: number, flags?: number): number;
+  readCrystalSlabResultHeader(byteOff?: number): CrystalSlabQueryHeaderOut;
 }
 
 interface RawCoreWasmExports {
@@ -250,6 +307,11 @@ interface RawCoreWasmExports {
   ss_core_n3a_pack_carrier(idx: number, bitsLo: number, bitsHi24: number, trit: number, key: number): number;
   ss_core_n3a_get_trit(idx: number): number;
   ss_core_n3a_verify_carrier(idx: number, expectedTrit: number, key: number): number;
+
+  ss_core_crystal_slab_init(wireLen: number, flags: number): number;
+  ss_core_crystal_slab_verify(wireLen: number): number;
+  ss_core_crystal_slab_query(queryLen: number, topK: number, flags: number): number;
+  ss_core_crystal_slab_query_batch(batchLen: number, hypothesisCount: number, topK: number, flags: number): number;
 }
 
 const MASK64 = 0xffffffffffffffffn;
@@ -290,6 +352,7 @@ function wrapExports(
   } = views;
   const keyDV = new DataView(keyView.buffer, keyView.byteOffset, keyView.byteLength);
   const frameDV = new DataView(frameView.buffer, frameView.byteOffset, frameView.byteLength);
+  const auxDV = new DataView(auxView.buffer, auxView.byteOffset, auxView.byteLength);
 
   const setSipKey = (key16: Uint8Array): void => {
     if (key16.length !== 16) throw new RangeError('sipKey must be 16 bytes');
@@ -663,6 +726,44 @@ function wrapExports(
     n3aVerifyCarrier(idx, expectedTrit, key) {
       return ex.ss_core_n3a_verify_carrier(idx >>> 0, expectedTrit >>> 0, key >>> 0) === 1;
     },
+
+    // ── L1d/L2 Linear-Memory Crystal Operator Slab ──────────────────────────
+    crystalSlabInitInPlace(wireLen, flags = 0) {
+      if (wireLen < 64 || wireLen > ioCap) return false;
+      return ex.ss_core_crystal_slab_init(wireLen >>> 0, flags >>> 0) === 1;
+    },
+    crystalSlabInit(wire, flags = 0) {
+      if (wire.length < 64 || wire.length > ioCap) return false;
+      ioView.set(wire, 0);
+      return ex.ss_core_crystal_slab_init(wire.length >>> 0, flags >>> 0) === 1;
+    },
+    crystalSlabVerifyResident() {
+      return ex.ss_core_crystal_slab_verify(0) === 1;
+    },
+    crystalSlabVerifyWire(wire) {
+      if (wire.length < 64 || wire.length > ioCap) return false;
+      ioView.set(wire, 0);
+      return ex.ss_core_crystal_slab_verify(wire.length >>> 0) === 1;
+    },
+    crystalSlabQueryInPlace(queryLen, topK, flags = 0) {
+      if (queryLen < SS_CSLAB_QUERY_HDR_BYTES || queryLen > ioCap) return 0;
+      return ex.ss_core_crystal_slab_query(queryLen >>> 0, topK >>> 0, flags >>> 0) >>> 0;
+    },
+    crystalSlabQueryBatchInPlace(batchLen, hypothesisCount, topK, flags = 0) {
+      if (batchLen <= 0 || batchLen > ioCap || hypothesisCount <= 0 || hypothesisCount > SS_CSLAB_N_ROOF) return 0;
+      return ex.ss_core_crystal_slab_query_batch(batchLen >>> 0, hypothesisCount >>> 0, topK >>> 0, flags >>> 0) >>> 0;
+    },
+    readCrystalSlabResultHeader(byteOff = 0) {
+      return {
+        resultCount: auxDV.getUint32(byteOff + 0, true),
+        eligibleCount: auxDV.getUint32(byteOff + 4, true),
+        triagedIn: auxDV.getUint32(byteOff + 8, true),
+        n6OrbitEvals: auxDV.getUint32(byteOff + 12, true),
+        n6OrbitReused: auxDV.getUint32(byteOff + 16, true),
+        computedQHilbert: auxDV.getUint32(byteOff + 20, true),
+        symmetryL1: auxDV.getFloat64(byteOff + 24, true),
+      };
+    },
   };
 }
 
@@ -789,6 +890,112 @@ function jsSiphash24_128Into(
   rounds(2);
   v0l = (v0l ^ ll) >>> 0; v0h = (v0h ^ lh) >>> 0;
   const odv = new DataView(out.buffer, out.byteOffset + outOff, 16);
+  v2l = (v2l ^ 0xee) >>> 0;
+  rounds(4);
+  odv.setUint32(0, (v0l ^ v1l ^ v2l ^ v3l) >>> 0, true);
+  odv.setUint32(4, (v0h ^ v1h ^ v2h ^ v3h) >>> 0, true);
+  v1l = (v1l ^ 0xdd) >>> 0;
+  rounds(4);
+  odv.setUint32(8, (v0l ^ v1l ^ v2l ^ v3l) >>> 0, true);
+  odv.setUint32(12, (v0h ^ v1h ^ v2h ^ v3h) >>> 0, true);
+}
+
+/**
+ * Packs one 16 B Pass-H Particle16 carrier with 0 B embedded N3a trit (byte-exact with C11
+ * `ss_cslab_pack_carrier` / `ss_pack_carrier`) directly into `dst[wordOff..wordOff+3]`.
+ */
+export function packCrystalSlabCarrier(
+  dst: Uint32Array,
+  wordOff: number,
+  bitsLo: number,
+  bitsHi24: number,
+  trit: number,
+  idx: number,
+  key: number,
+): void {
+  const PREFIX = 0x3f000000 >>> 0;
+  const MANTISSA = 0x007fffff >>> 0;
+  const lo = ((bitsLo >>> 0) ^ ((Math.imul(idx, 2654435761) + 0x9e3779b9) >>> 0)) >>> 0;
+  const hi = ((bitsHi24 & 0xffffff) ^ ((Math.imul(idx, 2246822519) + 0x85ebca6b) >>> 0)) & 0xffffff;
+  const t = trit & 3;
+  const parity = (lo ^ hi ^ Math.imul(t, 0x5a5)) & 0x7ff;
+  const a = lo & MANTISSA;
+  const b = ((lo >>> 23) | ((hi & 0x3fff) << 9)) >>> 0;
+  const c = ((hi >>> 14) | (t << 10) | (parity << 12)) >>> 0;
+  let ma = (a ^ ((key + 0x9e3779b9) >>> 0)) >>> 0;
+  let mb = (b ^ ((Math.imul(idx, 2654435761) + 0x85ebca6b) >>> 0)) >>> 0;
+  let mc = (c ^ ((Math.imul((key ^ idx) >>> 0, 2246822519) + 0xc2b2ae35) >>> 0)) >>> 0;
+  ma = (ma + mb) >>> 0; mc = ror32((mc ^ ma) >>> 0, 13);
+  mb = (mb + mc) >>> 0; ma = ror32((ma ^ mb) >>> 0, 7);
+  mc = (mc + ma) >>> 0; mb = ror32((mb ^ mc) >>> 0, 17);
+  ma = (ma + mb) >>> 0; mc = ror32((mc ^ ma) >>> 0, 11);
+  dst[wordOff] = (PREFIX | a) >>> 0;
+  dst[wordOff + 1] = (PREFIX | b) >>> 0;
+  dst[wordOff + 2] = (PREFIX | c) >>> 0;
+  dst[wordOff + 3] = Math.imul((ma ^ mb ^ mc) >>> 0, 0x27d4eb2f) >>> 0;
+}
+
+/**
+ * Computes the 128-bit SipHash-2-4-128 slab integrity tag over `wire[0..48) || wire[64..totalBytes)`
+ * (byte-exact with C11 `ss_cslab_wire_checksum`, zero intermediate buffer allocation).
+ */
+export function computeCrystalSlabWireChecksum(
+  wire: Uint8Array,
+  totalBytes: number,
+  carrierKey: number,
+  out16: Uint8Array,
+  outOff = 0,
+): void {
+  const ck = carrierKey >>> 0;
+  // k0 = 0x535343534c414231 ^ ck, k1 = 0x4d31355733324e36 ^ (ck << 32)
+  const k0l = (0x4c414231 ^ ck) >>> 0;
+  const k0h = 0x53534353 >>> 0;
+  const k1l = 0x33324e36 >>> 0;
+  const k1h = (0x4d313557 ^ ck) >>> 0;
+  let v0l = (0x70736575 ^ k0l) >>> 0, v0h = (0x736f6d65 ^ k0h) >>> 0;
+  let v1l = (0x6e646f6d ^ k1l ^ 0xee) >>> 0, v1h = (0x646f7261 ^ k1h) >>> 0;
+  let v2l = (0x6e657261 ^ k0l) >>> 0, v2h = (0x6c796765 ^ k0h) >>> 0;
+  let v3l = (0x79746573 ^ k1l) >>> 0, v3h = (0x74656462 ^ k1h) >>> 0;
+  let t = 0, u = 0;
+  const rounds = (n: number): void => {
+    for (let r = 0; r < n; r++) {
+      t = (v0l + v1l) >>> 0; v0h = (v0h + v1h + (t < v0l ? 1 : 0)) >>> 0; v0l = t;
+      t = ((v1l << 13) | (v1h >>> 19)) >>> 0; u = ((v1h << 13) | (v1l >>> 19)) >>> 0; v1l = (t ^ v0l) >>> 0; v1h = (u ^ v0h) >>> 0;
+      t = v0l; v0l = v0h; v0h = t;
+      t = (v2l + v3l) >>> 0; v2h = (v2h + v3h + (t < v2l ? 1 : 0)) >>> 0; v2l = t;
+      t = ((v3l << 16) | (v3h >>> 16)) >>> 0; u = ((v3h << 16) | (v3l >>> 16)) >>> 0; v3l = (t ^ v2l) >>> 0; v3h = (u ^ v2h) >>> 0;
+      t = (v0l + v3l) >>> 0; v0h = (v0h + v3h + (t < v0l ? 1 : 0)) >>> 0; v0l = t;
+      t = ((v3l << 21) | (v3h >>> 11)) >>> 0; u = ((v3h << 21) | (v3l >>> 11)) >>> 0; v3l = (t ^ v0l) >>> 0; v3h = (u ^ v0h) >>> 0;
+      t = (v2l + v1l) >>> 0; v2h = (v2h + v1h + (t < v2l ? 1 : 0)) >>> 0; v2l = t;
+      t = ((v1l << 17) | (v1h >>> 15)) >>> 0; u = ((v1h << 17) | (v1l >>> 15)) >>> 0; v1l = (t ^ v2l) >>> 0; v1h = (u ^ v2h) >>> 0;
+      t = v2l; v2l = v2h; v2h = t;
+    }
+  };
+  const absorbBlock = (p: number): void => {
+    const ml = (wire[p] | (wire[p + 1] << 8) | (wire[p + 2] << 16) | (wire[p + 3] << 24)) >>> 0;
+    const mh = (wire[p + 4] | (wire[p + 5] << 8) | (wire[p + 6] << 16) | (wire[p + 7] << 24)) >>> 0;
+    v3l = (v3l ^ ml) >>> 0; v3h = (v3h ^ mh) >>> 0;
+    rounds(2);
+    v0l = (v0l ^ ml) >>> 0; v0h = (v0h ^ mh) >>> 0;
+  };
+  const msgLen = totalBytes >= 64 ? totalBytes - 16 : 0;
+  if (totalBytes >= 64) {
+    for (let p = 0; p < 48; p += 8) absorbBlock(p);
+    const tailStart = 64 + (((totalBytes - 64) & ~7) >>> 0);
+    for (let p = 64; p < tailStart; p += 8) absorbBlock(p);
+    let ll = 0, lh = ((msgLen & 0xff) << 24) >>> 0;
+    for (let p = tailStart; p < totalBytes; p++) {
+      const k = p - tailStart;
+      if (k < 4) ll = (ll | (wire[p] << (8 * k))) >>> 0;
+      else lh = (lh | (wire[p] << (8 * (k - 4)))) >>> 0;
+    }
+    v3l = (v3l ^ ll) >>> 0; v3h = (v3h ^ lh) >>> 0;
+    rounds(2);
+    v0l = (v0l ^ ll) >>> 0; v0h = (v0h ^ lh) >>> 0;
+  } else {
+    rounds(2);
+  }
+  const odv = new DataView(out16.buffer, out16.byteOffset + outOff, 16);
   v2l = (v2l ^ 0xee) >>> 0;
   rounds(4);
   odv.setUint32(0, (v0l ^ v1l ^ v2l ^ v3l) >>> 0, true);
@@ -1013,6 +1220,409 @@ function createJsFallbackCore(): SoftspaceCore {
   let n5Active = false;
   const n5Idx: number[] = [];
   const n5Deltas: [number, number, number, number][] = [];
+
+  // Crystal Operator Slab fallback state (flat TypedArrays, bit-exact with softspace_crystal_slab.c)
+  let cslabActive = false;
+  let cslabResidentWire: Uint8Array | null = null;
+  let cslabOpCount = 0;
+  let cslabVocabCount = 0;
+  let cslabPostingCount = 0;
+  let cslabTwinEdgeCount = 0;
+  let cslabFlags = 0;
+  let cslabEligibleCount = 0;
+  const cslabHilbertKey = new Uint32Array(SS_CSLAB_MAX_OPS);
+  const cslabDomainId = new Uint16Array(SS_CSLAB_MAX_OPS);
+  const cslabTwinOff = new Uint16Array(SS_CSLAB_MAX_OPS);
+  const cslabTwinCnt = new Uint16Array(SS_CSLAB_MAX_OPS);
+  const cslabLang = new Uint8Array(SS_CSLAB_MAX_OPS);
+  const cslabOpFlags = new Uint8Array(SS_CSLAB_MAX_OPS);
+  const cslabTrit = new Uint8Array(SS_CSLAB_MAX_OPS);
+  const cslabM15Cell = new Uint8Array(SS_CSLAB_MAX_OPS);
+  const cslabHBucket = new Uint8Array(SS_CSLAB_MAX_OPS);
+  const cslabM15Weight = new Float32Array(SS_CSLAB_MAX_OPS);
+  const cslabN6Rep = new Uint16Array(SS_CSLAB_MAX_OPS);
+  const cslabSpectra = new Float64Array(SS_CSLAB_MAX_OPS * SS_CSLAB_H32_MODES);
+  const cslabCenter = new Float64Array(SS_CSLAB_H32_MODES);
+  const cslabSortedKeys = new Uint32Array(SS_CSLAB_MAX_OPS);
+  const cslabVocabOff = new Uint32Array(SS_CSLAB_MAX_VOCAB + 1);
+  const cslabPostings = new Uint16Array(SS_CSLAB_MAX_POSTINGS);
+  const cslabTwins = new Uint16Array(SS_CSLAB_MAX_TWINS);
+  // Hot L1d tile scratch (reused across queries, zero per-query allocation)
+  const tileRawScores = new Float64Array(SS_CSLAB_MAX_OPS);
+  const tileExactHits = new Uint8Array(SS_CSLAB_MAX_OPS);
+  const tilePrefixHits = new Uint8Array(SS_CSLAB_MAX_OPS);
+  const tileAliasHits = new Uint8Array(SS_CSLAB_MAX_OPS);
+  const tileSeenStamp = new Uint8Array(SS_CSLAB_MAX_OPS);
+  const tileTriage = new Uint8Array(SS_CSLAB_MAX_OPS);
+  const tileOrbitDone = new Uint8Array(SS_CSLAB_MAX_OPS);
+  const tileQSpec = new Float64Array(SS_CSLAB_H32_MODES);
+  const tileH32 = new Float64Array(SS_CSLAB_H32_MODES);
+  const tileTopIdx = new Uint32Array(SS_CSLAB_MAX_OPS);
+  const tileTopScore = new Float64Array(SS_CSLAB_MAX_OPS);
+  const tileTopTwin = new Uint8Array(SS_CSLAB_MAX_OPS);
+  const cslabTmpCarrier = new Uint32Array(4);
+  const cslabTmpTag = new Uint8Array(16);
+
+  const cslabExpectedBytes = (opCount: number, vocabCount: number, postingCount: number, twinCount: number): [number, number] => {
+    const unpadded = 64 + opCount * 64 + opCount * 256 + 256 + opCount * 4 + (vocabCount + 1) * 4 + postingCount * 2 + twinCount * 2;
+    const padded = (unpadded + 7) & ~7;
+    return [unpadded, padded];
+  };
+  const cslabExpectedTrit = (fl: number): number =>
+    (fl & SS_CSLAB_OP_ELIGIBLE) === 0 ? SS_CSLAB_TRIT_INELIGIBLE : (fl & SS_CSLAB_OP_EXEC_VERIFIED) !== 0 ? SS_CSLAB_TRIT_EXEC : SS_CSLAB_TRIT_SILICON;
+
+  const cslabVerifyWire = (buf: Uint8Array, len: number): boolean => {
+    if (len < 64) return false;
+    const dv = new DataView(buf.buffer, buf.byteOffset, len);
+    const magic = dv.getUint32(0, true);
+    const ver = dv.getUint32(4, true);
+    const opCount = dv.getUint32(8, true);
+    const vocabCount = dv.getUint32(12, true);
+    const postingCount = dv.getUint32(16, true);
+    const twinCount = dv.getUint32(20, true);
+    const carrierKey = dv.getUint32(24, true);
+    const flags = dv.getUint32(28, true);
+    const eligHdr = dv.getUint32(36, true);
+    const totalBytes = dv.getUint32(40, true);
+    const reserved0 = dv.getUint32(44, true);
+    if (magic !== SS_CSLAB_MAGIC || ver !== SS_CSLAB_VERSION || reserved0 !== 0) return false;
+    if (opCount > SS_CSLAB_MAX_OPS || vocabCount > SS_CSLAB_MAX_VOCAB || postingCount > SS_CSLAB_MAX_POSTINGS || twinCount > SS_CSLAB_MAX_TWINS) return false;
+    const [unpadded, expectedTotal] = cslabExpectedBytes(opCount, vocabCount, postingCount, twinCount);
+    if (totalBytes !== expectedTotal || len < expectedTotal) return false;
+    for (let p = unpadded; p < expectedTotal; p++) if (buf[p] !== 0) return false;
+    computeCrystalSlabWireChecksum(buf, expectedTotal, carrierKey, cslabTmpTag, 0);
+    if (!ctMemEq(cslabTmpTag, 0, buf, 48, 16)) return false;
+
+    const offEntries = 64;
+    const offSpectra = offEntries + opCount * 64;
+    const offCenter = offSpectra + opCount * 256;
+    const offSorted = offCenter + 256;
+    const offVoff = offSorted + opCount * 4;
+    const offPost = offVoff + (vocabCount + 1) * 4;
+    const offTwins = offPost + postingCount * 2;
+    let elig = 0;
+    for (let i = 0; i < opCount; i++) {
+      const eo = offEntries + i * 64;
+      cslabTmpCarrier[0] = dv.getUint32(eo, true);
+      cslabTmpCarrier[1] = dv.getUint32(eo + 4, true);
+      cslabTmpCarrier[2] = dv.getUint32(eo + 8, true);
+      cslabTmpCarrier[3] = dv.getUint32(eo + 12, true);
+      const tOff = dv.getUint16(eo + 34, true);
+      const tCnt = dv.getUint16(eo + 36, true);
+      const lang = buf[eo + 42];
+      const opFl = buf[eo + 43];
+      const m15 = buf[eo + 44];
+      const hb = buf[eo + 45];
+      if (!validCarrier(cslabTmpCarrier, 0, cslabExpectedTrit(opFl), i, carrierKey)) return false;
+      if (lang > 2 || m15 >= SS_CSLAB_M15_CELLS || hb >= 32) return false;
+      if (tOff + tCnt > twinCount) return false;
+      if ((opFl & SS_CSLAB_OP_ELIGIBLE) !== 0) elig++;
+    }
+    if (elig !== eligHdr) return false;
+    if ((flags & SS_CSLAB_SFLAG_HAS_HILBERT) !== 0) {
+      let prev = 0;
+      for (let i = 0; i < opCount; i++) {
+        const cur = dv.getUint32(offSorted + i * 4, true);
+        if (i > 0 && cur < prev) return false;
+        prev = cur;
+      }
+    }
+    let prevOff = 0;
+    for (let v = 0; v <= vocabCount; v++) {
+      const curOff = dv.getUint32(offVoff + v * 4, true);
+      if (v === 0 && curOff !== 0) return false;
+      if (curOff < prevOff || curOff > postingCount) return false;
+      prevOff = curOff;
+    }
+    if (prevOff !== postingCount) return false;
+    for (let p = 0; p < postingCount; p++) if (dv.getUint16(offPost + p * 2, true) >= opCount) return false;
+    for (let t = 0; t < twinCount; t++) if (dv.getUint16(offTwins + t * 2, true) >= opCount) return false;
+    return true;
+  };
+
+  const cslabLoadWire = (buf: Uint8Array, len: number): void => {
+    const dv = new DataView(buf.buffer, buf.byteOffset, len);
+    cslabOpCount = dv.getUint32(8, true);
+    cslabVocabCount = dv.getUint32(12, true);
+    cslabPostingCount = dv.getUint32(16, true);
+    cslabTwinEdgeCount = dv.getUint32(20, true);
+    cslabFlags = dv.getUint32(28, true);
+    cslabEligibleCount = dv.getUint32(36, true);
+    const totalBytes = dv.getUint32(40, true);
+    cslabResidentWire = buf.slice(0, totalBytes);
+
+    const offEntries = 64;
+    const offSpectra = offEntries + cslabOpCount * 64;
+    const offCenter = offSpectra + cslabOpCount * 256;
+    const offSorted = offCenter + 256;
+    const offVoff = offSorted + cslabOpCount * 4;
+    const offPost = offVoff + (cslabVocabCount + 1) * 4;
+    const offTwins = offPost + cslabPostingCount * 2;
+
+    for (let i = 0; i < cslabOpCount; i++) {
+      const eo = offEntries + i * 64;
+      cslabTrit[i] = (dv.getUint32(eo + 8, true) >>> 10) & 3;
+      cslabHilbertKey[i] = dv.getUint32(eo + 24, true);
+      cslabDomainId[i] = dv.getUint16(eo + 32, true);
+      cslabTwinOff[i] = dv.getUint16(eo + 34, true);
+      cslabTwinCnt[i] = dv.getUint16(eo + 36, true);
+      cslabLang[i] = buf[eo + 42];
+      cslabOpFlags[i] = buf[eo + 43];
+      cslabM15Cell[i] = buf[eo + 44];
+      cslabHBucket[i] = buf[eo + 45];
+      cslabM15Weight[i] = dv.getFloat32(eo + 56, true);
+      const so = offSpectra + i * 256;
+      const dstBase = i * 32;
+      for (let k = 0; k < 32; k++) cslabSpectra[dstBase + k] = dv.getFloat64(so + k * 8, true);
+    }
+    for (let k = 0; k < 32; k++) cslabCenter[k] = dv.getFloat64(offCenter + k * 8, true);
+    for (let i = 0; i < cslabOpCount; i++) cslabSortedKeys[i] = dv.getUint32(offSorted + i * 4, true);
+    for (let v = 0; v <= cslabVocabCount; v++) cslabVocabOff[v] = dv.getUint32(offVoff + v * 4, true);
+    for (let p = 0; p < cslabPostingCount; p++) cslabPostings[p] = dv.getUint16(offPost + p * 2, true);
+    for (let t = 0; t < cslabTwinEdgeCount; t++) cslabTwins[t] = dv.getUint16(offTwins + t * 2, true);
+
+    // Build N6 canonical Z_2 symmetry orbits
+    const repMap = new Map<string, number>();
+    for (let i = 0; i < cslabOpCount; i++) {
+      cslabN6Rep[i] = i;
+      if (cslabTrit[i] === 0) continue;
+      const base = i * 32;
+      let sign = 1;
+      for (let k = 0; k < 32; k++) {
+        if (cslabSpectra[base + k] > 0) { sign = 1; break; }
+        if (cslabSpectra[base + k] < 0) { sign = -1; break; }
+      }
+      let keyStr = '';
+      for (let k = 0; k < 32; k++) {
+        const v = sign * cslabSpectra[base + k];
+        keyStr += (v === 0 ? 0 : v) + ',';
+      }
+      const existing = repMap.get(keyStr);
+      if (existing !== undefined) cslabN6Rep[i] = existing;
+      else repMap.set(keyStr, i);
+    }
+    cslabActive = true;
+  };
+
+  const cslabBalancedHilbert = (qSpec: Float64Array): number => {
+    const H32_NORM = 1 / Math.sqrt(32);
+    for (let k = 0; k < 32; k++) {
+      const v = qSpec[k];
+      tileH32[k] = Number.isFinite(v) ? v : 0;
+    }
+    for (let len = 1; len < 32; len <<= 1) {
+      for (let i = 0; i < 32; i += len << 1) {
+        for (let j = 0; j < len; j++) {
+          const u = tileH32[i + j], v = tileH32[i + j + len];
+          tileH32[i + j] = u + v;
+          tileH32[i + j + len] = u - v;
+        }
+      }
+    }
+    for (let k = 0; k < 32; k++) tileH32[k] *= H32_NORM;
+    let x = 0, y = 0;
+    for (let k = 0; k < 32; k++) {
+      const bit = tileH32[k] - cslabCenter[k] >= 0 ? 1 : 0;
+      if ((k & 1) === 0) x = (x << 1) | bit;
+      else y = (y << 1) | bit;
+    }
+    x &= 0xffff; y &= 0xffff;
+    let d = 0;
+    for (let s = 1 << 15; s > 0; s >>= 1) {
+      const rx = (x & s) > 0 ? 1 : 0;
+      const ry = (y & s) > 0 ? 1 : 0;
+      d = (d + s * s * ((3 * rx) ^ ry)) >>> 0;
+      if (ry === 0) {
+        if (rx === 1) { x = (s - 1 - x) & 0xffff; y = (s - 1 - y) & 0xffff; }
+        const t = x; x = y; y = t;
+      }
+    }
+    if (cslabOpCount === 0 || (cslabFlags & SS_CSLAB_SFLAG_HAS_HILBERT) === 0) return d >>> 0;
+    let lo = 0, hi = cslabOpCount;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (cslabSortedKeys[mid] < d) lo = mid + 1; else hi = mid; }
+    const lower = lo;
+    hi = cslabOpCount;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (cslabSortedKeys[mid] <= d) lo = mid + 1; else hi = mid; }
+    const upper = lo;
+    return Math.min(4294967295, Math.floor(((lower + upper) * 0.5 * 4294967296) / cslabOpCount)) >>> 0;
+  };
+
+  const cslabAbsDot32 = (q: Float64Array, opIdx: number): number => {
+    const base = opIdx * 32;
+    let dot = 0;
+    for (let k = 0; k < 32; k++) dot += q[k] * cslabSpectra[base + k];
+    return Math.abs(dot);
+  };
+
+  const cslabQuery = (
+    qBuf: Uint8Array, qOff: number, qLen: number, topK: number, extraFlags: number,
+    oBuf: Uint8Array, oOff: number, oCap: number,
+  ): number => {
+    if (!cslabActive || qLen < SS_CSLAB_QUERY_HDR_BYTES || oCap < SS_CSLAB_RESULT_HDR_BYTES) return 0;
+    const qdv = new DataView(qBuf.buffer, qBuf.byteOffset + qOff, qLen);
+    const odv = new DataView(oBuf.buffer, oBuf.byteOffset + oOff, oCap);
+    for (let k = 0; k < 32; k++) tileQSpec[k] = qdv.getFloat64(k * 8, true);
+    let qHilbert = qdv.getUint32(256, true);
+    const prefLang = qdv.getInt32(260, true);
+    const hBucketMask = qdv.getUint32(264, true);
+    const domFilter = qdv.getUint32(268, true);
+    const minTrit = Math.max(1, qdv.getUint32(272, true));
+    const qGroupCount = qdv.getUint32(276, true);
+    const payU16Count = qdv.getUint32(280, true);
+    const qFlags = (qdv.getUint32(284, true) | extraFlags) >>> 0;
+    if (qGroupCount > SS_CSLAB_MAX_QUERY_GROUPS || SS_CSLAB_QUERY_HDR_BYTES + payU16Count * 2 > qLen) return 0;
+    if ((qFlags & SS_CSLAB_QFLAG_COMPUTE_HILBERT) !== 0) qHilbert = cslabBalancedHilbert(tileQSpec);
+
+    let triagedIn = 0;
+    for (let i = 0; i < cslabOpCount; i++) {
+      tileExactHits[i] = 0; tilePrefixHits[i] = 0; tileAliasHits[i] = 0; tileSeenStamp[i] = 0; tileOrbitDone[i] = 0;
+      const ok = cslabTrit[i] >= minTrit &&
+        (domFilter === 0xffffffff || cslabDomainId[i] === domFilter) &&
+        ((hBucketMask >>> cslabHBucket[i]) & 1) !== 0;
+      tileTriage[i] = ok ? 1 : 0;
+      if (ok) triagedIn++;
+    }
+
+    let qpos = 0;
+    for (let g = 0; g < qGroupCount; g++) {
+      if (qpos + 3 > payU16Count) return 0;
+      const exactTok = qdv.getUint16(SS_CSLAB_QUERY_HDR_BYTES + (qpos + 0) * 2, true);
+      const pCnt = qdv.getUint16(SS_CSLAB_QUERY_HDR_BYTES + (qpos + 1) * 2, true);
+      const aCnt = qdv.getUint16(SS_CSLAB_QUERY_HDR_BYTES + (qpos + 2) * 2, true);
+      qpos += 3;
+      if (qpos + pCnt + aCnt > payU16Count) return 0;
+      const sg = (g + 1) & 0x3f;
+      if (exactTok !== 0xffff && exactTok < cslabVocabCount) {
+        const p0 = cslabVocabOff[exactTok], p1 = cslabVocabOff[exactTok + 1];
+        for (let p = p0; p < p1; p++) {
+          const op = cslabPostings[p];
+          if (tileExactHits[op] < 255) tileExactHits[op]++;
+          tileSeenStamp[op] = sg | 0x80;
+        }
+      }
+      for (let k = 0; k < pCnt; k++) {
+        const pt = qdv.getUint16(SS_CSLAB_QUERY_HDR_BYTES + (qpos + k) * 2, true);
+        if (pt >= cslabVocabCount) continue;
+        const p0 = cslabVocabOff[pt], p1 = cslabVocabOff[pt + 1];
+        for (let p = p0; p < p1; p++) {
+          const op = cslabPostings[p];
+          if ((tileSeenStamp[op] & 0x3f) !== sg) {
+            if (tilePrefixHits[op] < 255) tilePrefixHits[op]++;
+            tileSeenStamp[op] = sg | 0x40;
+          }
+        }
+      }
+      qpos += pCnt;
+      if (aCnt > 0) {
+        const sa = sg | 0xc0;
+        for (let k = 0; k < aCnt; k++) {
+          const at = qdv.getUint16(SS_CSLAB_QUERY_HDR_BYTES + (qpos + k) * 2, true);
+          if (at >= cslabVocabCount) continue;
+          const p0 = cslabVocabOff[at], p1 = cslabVocabOff[at + 1];
+          for (let p = p0; p < p1; p++) {
+            const op = cslabPostings[p];
+            if (tileSeenStamp[op] !== sa) {
+              if (tileAliasHits[op] < 255) tileAliasHits[op]++;
+              tileSeenStamp[op] = sa;
+            }
+          }
+        }
+        qpos += aCnt;
+      }
+    }
+
+    let n6Evals = 0, n6Reused = 0;
+    for (let i = 0; i < cslabOpCount; i++) {
+      if (!tileTriage[i]) continue;
+      const rep = cslabN6Rep[i];
+      if (!tileOrbitDone[rep]) {
+        tileRawScores[rep] = cslabAbsDot32(tileQSpec, rep);
+        tileOrbitDone[rep] = 1;
+        n6Evals++;
+      } else {
+        n6Reused++;
+      }
+      if (i !== rep) tileRawScores[i] = tileRawScores[rep];
+    }
+
+    const hasPrefLang = prefLang >= 0 && prefLang <= 2;
+    const useM15 = (qFlags & SS_CSLAB_QFLAG_M15_WEIGHTED) !== 0;
+    for (let i = 0; i < cslabOpCount; i++) {
+      if (!tileTriage[i]) continue;
+      const cosVal = tileRawScores[i];
+      const hDist = Math.abs(cslabHilbertKey[i] - qHilbert) / 0xffffffff;
+      const langBonus = hasPrefLang ? (cslabLang[i] === prefLang ? 0.85 : -0.35) : 0;
+      const fl = cslabOpFlags[i];
+      const execBonus = (fl & SS_CSLAB_OP_EXEC_VERIFIED) !== 0 ? 1.15 : (fl & SS_CSLAB_OP_SILICON_VERIFIED) !== 0 ? 0.35 : 0;
+      const symBonus = (fl & SS_CSLAB_OP_HAS_SYMBOLS) !== 0 ? 0.2 : 0;
+      let pAcc = 0;
+      for (let pk = 0; pk < tilePrefixHits[i]; pk++) pAcc += 0.55;
+      let sc = tileExactHits[i] * 1.35 + tileAliasHits[i] * 1.35 + pAcc * 0.75 + cosVal * 0.65 + (1 - hDist) * 0.20 + langBonus + execBonus + symBonus;
+      if (useM15) sc += cslabM15Weight[i] * 0.05;
+      tileRawScores[i] = sc;
+    }
+
+    const maxOut = Math.floor((oCap - SS_CSLAB_RESULT_HDR_BYTES) / 16);
+    const effK = Math.min(topK, triagedIn, maxOut);
+    let kept = 0;
+    for (let i = 0; i < cslabOpCount; i++) {
+      if (!tileTriage[i]) continue;
+      const base = tileRawScores[i];
+      let twinBoost = 0;
+      const t0 = cslabTwinOff[i], t1 = t0 + cslabTwinCnt[i];
+      for (let t = t0; t < t1; t++) {
+        const nb = cslabTwins[t];
+        if (tileTriage[nb]) {
+          const nbSc = tileRawScores[nb];
+          if (nbSc > 2.4) twinBoost = Math.max(twinBoost, (nbSc - 2.0) * 0.14);
+        }
+      }
+      const fin = base + twinBoost;
+      const vt = twinBoost > 0.05 ? 1 : 0;
+      if (effK === 0) continue;
+      if (kept === effK && (fin < tileTopScore[kept - 1] || (fin === tileTopScore[kept - 1] && i > tileTopIdx[kept - 1]))) continue;
+      let pos = kept < effK ? kept++ : effK - 1;
+      while (pos > 0 && (fin > tileTopScore[pos - 1] || (fin === tileTopScore[pos - 1] && i < tileTopIdx[pos - 1]))) {
+        tileTopScore[pos] = tileTopScore[pos - 1];
+        tileTopIdx[pos] = tileTopIdx[pos - 1];
+        tileTopTwin[pos] = tileTopTwin[pos - 1];
+        pos--;
+      }
+      tileTopScore[pos] = fin;
+      tileTopIdx[pos] = i;
+      tileTopTwin[pos] = vt;
+    }
+
+    for (let k = 0; k < kept; k++) {
+      const op = tileTopIdx[k];
+      const hOff = SS_CSLAB_RESULT_HDR_BYTES + k * 16;
+      odv.setFloat64(hOff, tileTopScore[k], true);
+      odv.setUint32(hOff + 8, op, true);
+      odv.setUint32(hOff + 12, (tileTopTwin[k] | (cslabTrit[op] << 1) | (cslabM15Cell[op] << 8)) >>> 0, true);
+    }
+
+    let symL1 = 0;
+    if ((qFlags & SS_CSLAB_QFLAG_N6_VERIFY) !== 0) {
+      const negQ = new Float64Array(32);
+      for (let k = 0; k < 32; k++) negQ[k] = -tileQSpec[k];
+      for (let i = 0; i < cslabOpCount; i++) {
+        if (cslabTrit[i] === 0) continue;
+        const d0 = cslabAbsDot32(tileQSpec, i);
+        const dq = cslabAbsDot32(tileQSpec, cslabN6Rep[i]);
+        const dc = cslabAbsDot32(negQ, i);
+        symL1 += Math.abs(d0 - dq) + Math.abs(d0 - dc);
+      }
+    }
+
+    odv.setUint32(0, kept, true);
+    odv.setUint32(4, cslabEligibleCount, true);
+    odv.setUint32(8, triagedIn, true);
+    odv.setUint32(12, n6Evals, true);
+    odv.setUint32(16, n6Reused, true);
+    odv.setUint32(20, qHilbert >>> 0, true);
+    odv.setFloat64(24, symL1, true);
+    return kept;
+  };
 
   const sl2Det = (a: number, b: number, c: number, d: number): number =>
     (((a * d) % SS_CORE_SL2_PRIME) + SS_CORE_SL2_PRIME - ((b * c) % SS_CORE_SL2_PRIME)) % SS_CORE_SL2_PRIME;
@@ -1512,6 +2122,63 @@ function createJsFallbackCore(): SoftspaceCore {
       if (idx >= SS_CORE_SLAB_MAX_CARRIERS || expectedTrit > 2) return 0;
       return validCarrier(slabView, idx << 2, expectedTrit, idx, key >>> 0) ? 1 : 0;
     },
+
+    // ── L1d/L2 Linear-Memory Crystal Operator Slab (JS Fallback Parity) ─────
+    ss_core_crystal_slab_init(wireLen, _flags) {
+      if (wireLen < 64 || wireLen > SS_CORE_IO_CAP) {
+        cslabActive = false;
+        return 0;
+      }
+      if (!cslabVerifyWire(ioView, wireLen)) {
+        cslabActive = false;
+        return 0;
+      }
+      cslabLoadWire(ioView, wireLen);
+      return 1;
+    },
+    ss_core_crystal_slab_verify(wireLen) {
+      if (wireLen === 0) {
+        return cslabActive && cslabResidentWire !== null && cslabVerifyWire(cslabResidentWire, cslabResidentWire.length) ? 1 : 0;
+      }
+      if (wireLen < 64 || wireLen > SS_CORE_IO_CAP) return 0;
+      return cslabVerifyWire(ioView, wireLen) ? 1 : 0;
+    },
+    ss_core_crystal_slab_query(queryLen, topK, flags) {
+      if (!cslabActive || queryLen < SS_CSLAB_QUERY_HDR_BYTES || queryLen > SS_CORE_IO_CAP) return 0;
+      return cslabQuery(ioView, 0, queryLen, topK >>> 0, flags >>> 0, auxView, 0, SS_CORE_AUX_CAP);
+    },
+    ss_core_crystal_slab_query_batch(batchLen, hypothesisCount, topK, flags) {
+      if (!cslabActive || batchLen <= 0 || batchLen > SS_CORE_IO_CAP) return 0;
+      if (hypothesisCount <= 0 || hypothesisCount > SS_CSLAB_N_ROOF) return 0;
+      const tblBytes = (hypothesisCount + 1) * 4;
+      if (tblBytes > batchLen) return 0;
+      const ioDV = new DataView(ioView.buffer, ioView.byteOffset, ioView.byteLength);
+      const auxDV = new DataView(auxView.buffer, auxView.byteOffset, auxView.byteLength);
+      const effK = Math.min(topK >>> 0, SS_CSLAB_MAX_OPS);
+      const stride = SS_CSLAB_RESULT_HDR_BYTES + effK * 16;
+      if (SS_CSLAB_BATCH_HDR_BYTES + hypothesisCount * stride > SS_CORE_AUX_CAP) return 0;
+      let totalRes = 0, totalTri = 0, totalN6E = 0, totalN6R = 0;
+      for (let h = 0; h < hypothesisCount; h++) {
+        const qOff = ioDV.getUint32(h * 4, true);
+        const qEnd = ioDV.getUint32((h + 1) * 4, true);
+        if (qOff < tblBytes || qEnd < qOff || qEnd > batchLen) return 0;
+        const hOutOff = SS_CSLAB_BATCH_HDR_BYTES + h * stride;
+        const got = cslabQuery(ioView, qOff, qEnd - qOff, effK, flags >>> 0, auxView, hOutOff, stride);
+        totalRes += got;
+        totalTri += auxDV.getUint32(hOutOff + 8, true);
+        totalN6E += auxDV.getUint32(hOutOff + 12, true);
+        totalN6R += auxDV.getUint32(hOutOff + 16, true);
+      }
+      auxDV.setUint32(0, hypothesisCount, true);
+      auxDV.setUint32(4, totalRes, true);
+      auxDV.setUint32(8, totalTri, true);
+      auxDV.setUint32(12, totalN6E, true);
+      auxDV.setUint32(16, totalN6R, true);
+      auxDV.setUint32(20, 0, true);
+      auxDV.setUint32(24, stride, true);
+      auxDV.setUint32(28, SS_CSLAB_N_ROOF, true);
+      return hypothesisCount;
+    },
   };
 
   return wrapExports(raw, 'js-fallback', 0, null, {
@@ -1592,6 +2259,94 @@ export async function loadSoftspaceCoreWasm(
       throw new Error(`softspace_core.wasm must have 0 imports, found ${importCount}`);
     }
     const inst = await WebAssembly.instantiate(mod, {});
+    const ex = inst.exports as unknown as RawCoreWasmExports;
+    const buf = ex.memory.buffer;
+    const ioCap = ex.ss_core_io_cap() >>> 0;
+    const auxCap = ex.ss_core_aux_cap() >>> 0;
+    const slabCapCarriers = ex.ss_core_slab_cap() >>> 0;
+    const patchCap = ex.ss_core_patch_cap() >>> 0;
+    const slabPtr = ex.ss_core_slab_ptr() >>> 0;
+
+    return wrapExports(ex, 'wasm', importCount, ex.memory, {
+      ioView: new Uint8Array(buf, ex.ss_core_io_ptr() >>> 0, ioCap),
+      auxView: new Uint8Array(buf, ex.ss_core_aux_ptr() >>> 0, auxCap),
+      slabView: new Uint32Array(buf, slabPtr, slabCapCarriers * 4),
+      slabBytesView: new Uint8Array(buf, slabPtr, slabCapCarriers * 16),
+      headerView: new Uint32Array(buf, ex.ss_core_header_ptr() >>> 0, 16),
+      keyView: new Uint8Array(buf, ex.ss_core_key_ptr() >>> 0, SS_CORE_KEY_CAP),
+      frameView: new Uint8Array(buf, ex.ss_core_frame_ptr() >>> 0, SS_CORE_FRAME_CAP),
+      patchView: new Uint32Array(buf, ex.ss_core_patch_ptr() >>> 0, patchCap * 5),
+      ioCap,
+      auxCap,
+      slabCapCarriers,
+      patchCap,
+    });
+  } catch {
+    return createJsFallbackCore();
+  }
+}
+
+let cachedSyncWasmModule: WebAssembly.Module | null = null;
+
+function resolveDefaultWasmBytesSync(): Uint8Array | null {
+  const proc = typeof process !== 'undefined'
+    ? (process as unknown as {
+        versions?: { node?: string };
+        getBuiltinModule?: (name: string) => { readFileSync?: (url: URL) => Uint8Array } | undefined;
+      })
+    : null;
+  if (!proc?.versions?.node || typeof proc.getBuiltinModule !== 'function') return null;
+  const fsMod = proc.getBuiltinModule('node:fs');
+  if (!fsMod?.readFileSync) return null;
+  const candidates = [
+    new URL('../../app/web/space/softspace_core.wasm', import.meta.url),
+    new URL('../../../app/web/space/softspace_core.wasm', import.meta.url),
+  ];
+  for (const url of candidates) {
+    try {
+      const buf = fsMod.readFileSync(url);
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    } catch {
+      // try next layout
+    }
+  }
+  return null;
+}
+
+/**
+ * Synchronous loader for freestanding `softspace_core.wasm` (0 imports, cached compiled module).
+ * Used by synchronous hot paths (`crystalCore.ts`, `intentionKernel.ts`) in Node; falls back
+ * transparently to the flat TypedArray JS backend when synchronous WASM bytes are unavailable.
+ */
+export function loadSoftspaceCoreWasmSync(
+  options: Omit<LoadSoftspaceCoreOptions, 'wasmUrl'> = {},
+): SoftspaceCore {
+  if (options.forceFallback || typeof WebAssembly === 'undefined') {
+    return createJsFallbackCore();
+  }
+  try {
+    let mod: WebAssembly.Module | null = options.wasmModule ?? null;
+    if (!mod && options.wasmBytes) {
+      const rawBytes = options.wasmBytes instanceof Uint8Array ? options.wasmBytes : new Uint8Array(options.wasmBytes);
+      const copy = new Uint8Array(rawBytes.byteLength);
+      copy.set(rawBytes);
+      mod = new WebAssembly.Module(copy);
+    }
+    if (!mod) {
+      if (!cachedSyncWasmModule) {
+        const rawBytes = resolveDefaultWasmBytesSync();
+        if (!rawBytes || rawBytes.byteLength === 0) return createJsFallbackCore();
+        const copy = new Uint8Array(rawBytes.byteLength);
+        copy.set(rawBytes);
+        cachedSyncWasmModule = new WebAssembly.Module(copy);
+      }
+      mod = cachedSyncWasmModule;
+    }
+    const importCount = WebAssembly.Module.imports(mod).length;
+    if (importCount !== 0) {
+      throw new Error(`softspace_core.wasm must have 0 imports, found ${importCount}`);
+    }
+    const inst = new WebAssembly.Instance(mod, {});
     const ex = inst.exports as unknown as RawCoreWasmExports;
     const buf = ex.memory.buffer;
     const ioCap = ex.ss_core_io_cap() >>> 0;
