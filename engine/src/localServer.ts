@@ -24,6 +24,8 @@ import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { SS_CORE_IO_CAP, SS_CORE_SLAB_MAX_CARRIERS } from "./softspaceCoreWasm.js";
+import { getOverlayCoreWasm, initOverlayCoreWasm } from "./sovereignOverlayVault.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -463,6 +465,21 @@ export function resolveEngineRoot(runtimeDir: string): string {
   return resolve(runtimeDir, "..");
 }
 
+function probeNativeAquariusLib(runtimeDir: string): { available: boolean; libraryName: string | null } {
+  const libName = process.platform === "darwin" ? "libaquarius.dylib" : "libaquarius.so";
+  const engineRoot = resolveEngineRoot(runtimeDir);
+  const candidates = [
+    join(engineRoot, "..", "lib", libName),
+    join(engineRoot, "lib", libName),
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) {
+      return { available: true, libraryName: libName };
+    }
+  }
+  return { available: false, libraryName: null };
+}
+
 export function resolveAquariusMarkModulePath(runtimeDir: string): string {
   const candidates = [
     join(runtimeDir, "src", "aquariusMark.ts"), // integrated runtime/src
@@ -625,7 +642,11 @@ export async function createLocalEngineSession(
   opts: LocalEngineSessionOptions = {}
 ): Promise<LocalEngineSession> {
   const runtimeDir = resolveRuntimeDir(opts.runtimeDir);
-  const mods = await loadRuntimeModules(runtimeDir);
+  const [mods] = await Promise.all([
+    loadRuntimeModules(runtimeDir),
+    initOverlayCoreWasm().catch(() => null),
+  ]);
+  const nativeLibProbe = probeNativeAquariusLib(runtimeDir);
 
   const probeAvailableBackends = (): string[] => {
     const metalProbe = mods.MetalParticleRv32Adapter.probeMetalAvailable({ runtimeDir });
@@ -1007,6 +1028,17 @@ export async function createLocalEngineSession(
           supportedModes: ["coordinate", "packed-coordinate-roundtrip", "bit-sliced-reference"],
           metalAvailableInProcess: metalProbe.available,
           cudaAvailableInProcess: cudaProbe.available,
+          softspaceCoreAccel: (() => {
+            const core = getOverlayCoreWasm();
+            return {
+              backend: core ? core.backend : "js-fallback",
+              importCount: core ? core.importCount : 0,
+              ioCap: core ? core.ioCap : SS_CORE_IO_CAP,
+              slabCapCarriers: core ? core.slabCapCarriers : SS_CORE_SLAB_MAX_CARRIERS,
+              nativeLibAvailable: nativeLibProbe.available,
+              nativeLibName: nativeLibProbe.libraryName,
+            };
+          })(),
         },
         runtime: obs,
         metalProbe,
@@ -2234,6 +2266,7 @@ export async function dispatchLocalApiRequest(
           backend: obs.backend,
           actualMode: obs.actualMode,
           bootPhase: obs.bootPhase,
+          softspaceCoreBackend: getOverlayCoreWasm()?.backend ?? "js-fallback",
         }),
       };
     }

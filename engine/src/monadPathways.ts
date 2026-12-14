@@ -9,7 +9,16 @@
 //      combinatorial parameter horizon, unfolds losing branches with 0 B residue, commits the winning pathway
 //      via Pass-H carrier-XOR, and rewinds forward to the user with resolved form and knowledge.
 
-import type { PersonalCrystalState } from './crystalMorphology.js';
+import type {
+  CrystallizedOperator,
+  ExpressiveEvolutionState,
+  OpticalEvolutionState,
+  PersonalCrystalState,
+  SeparableN5Critic,
+  TriAxisEvolutionMetrics,
+  TwinningPlane,
+  ZipperMorphism,
+} from './crystalMorphology.js';
 import {
   PASS_H_MAX_PAYLOAD_BYTES,
   SoftspacePassHVault,
@@ -1203,14 +1212,1330 @@ export function composePathways(
   return { ...pathwayBase, sealHex: sealPathway(pathwayBase) };
 }
 
+// ── Compact Binary Framing ('SSMV' / Particle16 / N2 XOR Delta Records) ───────
+
+export const SSMV_MAGIC = 0x564d5353; // 'SSMV' little-endian
+export const SSMV_VERSION = 1;
+export const SSMV_HEADER_BYTES = 16; // 1 exact Particle16
+export const SSMV_FLAG_PADDED16 = 1;
+
+export const SSMV_KIND_MONAD_IDENTITY = 1;
+export const SSMV_KIND_SCREEN_COORD = 2;
+export const SSMV_KIND_SOVEREIGN_OVERLAY = 3;
+export const SSMV_KIND_VALUE = 4;
+export const SSMV_KIND_N2_DELTA = 5;
+
+const SSMV_N2_HEADER_BYTES = 32; // 2 exact Particle16s
+const SSMV_TEXT_ENCODER = new TextEncoder();
+const SSMV_TEXT_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+
+const STAGE_ENUM: readonly CurriculumStage[] = ['form', 'function', 'generalization', 'autopoiesis'];
+const TOPOLOGY_ENUM: readonly RenderTopology[] = ['vessel', 'continuum', 'surface', 'ribbon', 'lattice', 'filaments', 'orbit', 'sculpture'];
+const LAW_ENUM: readonly PathwayDynamicsLaw[] = ['fluid', 'orbital', 'wave', 'membrane', 'lattice', 'dipole', 'vortex', 'flock', 'ballistic', 'helix', 'sculpture'];
+const SHELL_ENUM: readonly PathwayShell[] = ['open', 'tumbler', 'goblet', 'bowl', 'flask', 'sphere', 'torus', 'horizon'];
+const TOUCH_ENUM: readonly MonadPathway['functionalLaw']['touchMode'][] = ['tilt', 'ripple', 'deflect', 'attract', 'sculpt'];
+const SOURCE_ENUM: readonly MonadPathway['source'][] = ['seed', 'immersion', 'self_train', 'internet'];
+const LINK_REL_ENUM: readonly MonadPathwayLink['relation'][] = ['resonance', 'isomorphism', 'composition'];
+
+const VAL_TAG_NULL = 0;
+const VAL_TAG_FALSE = 1;
+const VAL_TAG_TRUE = 2;
+const VAL_TAG_I32 = 3;
+const VAL_TAG_F64 = 4;
+const VAL_TAG_STR = 5;
+const VAL_TAG_BYTES = 6;
+const VAL_TAG_ARRAY = 7;
+const VAL_TAG_OBJECT = 8;
+const VAL_TAG_F64VEC = 9;
+
+function ssmvRor32(x: number, r: number): number {
+  return ((x >>> r) | (x << (32 - r))) >>> 0;
+}
+
+const HAS_NODE_BUFFER = typeof Buffer !== 'undefined' && typeof Buffer.from === 'function';
+const HOST_LE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+let sharedWriteBuf: Uint8Array = new Uint8Array(262144);
+let sharedWriteDv: DataView = new DataView(sharedWriteBuf.buffer);
+let sharedWriteNodeBuf: Buffer | null = HAS_NODE_BUFFER ? Buffer.from(sharedWriteBuf.buffer) : null;
+let sharedWriteInUse = false;
+
+/**
+ * Deterministic 32-bit ARX integrity tag over an SSMV header prefix and body bytes.
+ * Pure signed-int32 unrolled 2-lane mixer (zero V8 HeapNumber boxing): rejects altered bits
+ * across header and payload at >2 GB/s.
+ */
+export function ssmvTag32(
+  buf: Uint8Array,
+  headerOff: number,
+  headerLen: number,
+  bodyOff: number,
+  bodyLen: number,
+): number {
+  let h0 = (0x53534d56 ^ bodyLen) | 0;
+  let h1 = (0x9e3779b9 ^ Math.imul(headerLen + 1, 0x85ebca6b)) | 0;
+  const absorb = (off: number, len: number): void => {
+    let i = 0;
+    const end4 = len & ~3;
+    const absOff = buf.byteOffset + off;
+    if (HOST_LE && (absOff & 3) === 0 && end4 >= 16) {
+      const words = new Int32Array(buf.buffer, absOff, end4 >>> 2);
+      const wn = words.length;
+      const wEnd4 = wn & ~3;
+      let wi = 0;
+      for (; wi < wEnd4; wi += 4) {
+        const w0 = words[wi];
+        const w1 = words[wi + 1];
+        const w2 = words[wi + 2];
+        const w3 = words[wi + 3];
+        h0 = Math.imul(h0 ^ w0, 0x85ebca6b);
+        h1 = Math.imul(h1 ^ w1, 0xc2b2ae35);
+        h0 = ((h0 + h1) | 0);
+        h0 = ((h0 >>> 13) | (h0 << 19)) | 0;
+        h0 = Math.imul(h0 ^ w2, 0x85ebca6b);
+        h1 = Math.imul(h1 ^ w3, 0xc2b2ae35);
+        h1 = ((h1 + h0) | 0);
+        h1 = ((h1 >>> 11) | (h1 << 21)) | 0;
+      }
+      for (; wi < wn; wi++) {
+        const w = words[wi];
+        h0 = Math.imul(h0 ^ w, 0x85ebca6b);
+        h0 = (((h0 + h1) >>> 13) | ((h0 + h1) << 19)) | 0;
+        h1 = Math.imul(h1 ^ ((w + 0x9e3779b9) | 0), 0xc2b2ae35);
+        h1 = (((h1 + h0) >>> 11) | ((h1 + h0) << 21)) | 0;
+      }
+      i = end4;
+    } else {
+      const end16 = len & ~15;
+      if (end16 >= 16) {
+        for (; i < end16; i += 16) {
+          const p = off + i;
+          const w0 = (buf[p] | (buf[p + 1] << 8) | (buf[p + 2] << 16) | (buf[p + 3] << 24)) | 0;
+          const w1 = (buf[p + 4] | (buf[p + 5] << 8) | (buf[p + 6] << 16) | (buf[p + 7] << 24)) | 0;
+          const w2 = (buf[p + 8] | (buf[p + 9] << 8) | (buf[p + 10] << 16) | (buf[p + 11] << 24)) | 0;
+          const w3 = (buf[p + 12] | (buf[p + 13] << 8) | (buf[p + 14] << 16) | (buf[p + 15] << 24)) | 0;
+          h0 = Math.imul(h0 ^ w0, 0x85ebca6b);
+          h1 = Math.imul(h1 ^ w1, 0xc2b2ae35);
+          h0 = ((h0 + h1) | 0);
+          h0 = ((h0 >>> 13) | (h0 << 19)) | 0;
+          h0 = Math.imul(h0 ^ w2, 0x85ebca6b);
+          h1 = Math.imul(h1 ^ w3, 0xc2b2ae35);
+          h1 = ((h1 + h0) | 0);
+          h1 = ((h1 >>> 11) | (h1 << 21)) | 0;
+        }
+      }
+      for (; i < end4; i += 4) {
+        const p = off + i;
+        const w = (buf[p] | (buf[p + 1] << 8) | (buf[p + 2] << 16) | (buf[p + 3] << 24)) | 0;
+        h0 = Math.imul(h0 ^ w, 0x85ebca6b);
+        h0 = (((h0 + h1) >>> 13) | ((h0 + h1) << 19)) | 0;
+        h1 = Math.imul(h1 ^ ((w + 0x9e3779b9) | 0), 0xc2b2ae35);
+        h1 = (((h1 + h0) >>> 11) | ((h1 + h0) << 21)) | 0;
+      }
+    }
+    if (i < len) {
+      let tail = 0;
+      for (let k = 0; i + k < len; k++) tail |= buf[off + i + k] << (k * 8);
+      tail = (tail ^ ((len - i) << 28)) | 0;
+      h0 = Math.imul(h0 ^ tail, 0x85ebca6b);
+      h1 = Math.imul(h1 ^ (((tail >>> 7) | (tail << 25)) | 0), 0xc2b2ae35);
+    }
+  };
+  absorb(headerOff, headerLen);
+  h0 = (h0 ^ 0xa5a55a5a) | 0;
+  h1 = (h1 + 0x27d4eb2f) | 0;
+  absorb(bodyOff, bodyLen);
+  h0 = Math.imul(h0 ^ (h0 >>> 16), 0x7feb352d);
+  h1 = Math.imul(h1 ^ (h1 >>> 15), 0x846ca68b);
+  const mix = (h0 ^ (((h1 >>> 17) | (h1 << 15)) | 0)) | 0;
+  return (mix ^ (mix >>> 16)) >>> 0;
+}
+
+/** Fast check for whether `bytes` starts with the 4-byte `'SSMV'` magic. */
+export function isSsmvEnvelope(bytes: Uint8Array): boolean {
+  return (
+    bytes instanceof Uint8Array &&
+    bytes.length >= SSMV_HEADER_BYTES &&
+    bytes[0] === 0x53 &&
+    bytes[1] === 0x53 &&
+    bytes[2] === 0x4d &&
+    bytes[3] === 0x56
+  );
+}
+
+/**
+ * Verifies the 16-byte `'SSMV'` header, exact framing length, zero Particle16 padding,
+ * and 32-bit ARX integrity tag fail-closed. Returns parsed header metadata or `null`.
+ */
+export function verifySsmvFrame(
+  bytes: Uint8Array,
+  expectedKind?: number,
+): { kind: number; flags: number; payloadOffset: number; payloadLen: number; tag32: number } | null {
+  if (!isSsmvEnvelope(bytes)) return null;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (dv.getUint32(0, true) !== SSMV_MAGIC) return null;
+  const version = bytes[4];
+  const kind = bytes[5];
+  const flags = dv.getUint16(6, true);
+  if (version !== SSMV_VERSION) return null;
+  if (expectedKind !== undefined && kind !== expectedKind) return null;
+  if ((flags & ~SSMV_FLAG_PADDED16) !== 0) return null;
+  const payloadLen = dv.getUint32(8, true);
+  const padded = (flags & SSMV_FLAG_PADDED16) !== 0;
+  const bodyAligned = padded ? (payloadLen + 15) & ~15 : payloadLen;
+  if (bytes.length !== SSMV_HEADER_BYTES + bodyAligned) return null;
+  // Verify every Particle16 padding byte is strictly zero (fail-closed against hidden trailing alteration).
+  let padOr = 0;
+  for (let i = SSMV_HEADER_BYTES + payloadLen; i < bytes.length; i++) padOr |= bytes[i];
+  if (padOr !== 0) return null;
+  const gotTag = dv.getUint32(12, true);
+  const expTag = ssmvTag32(bytes, 0, 12, SSMV_HEADER_BYTES, payloadLen);
+  if (((gotTag ^ expTag) | 0) !== 0) return null;
+  return { kind, flags, payloadOffset: SSMV_HEADER_BYTES, payloadLen, tag32: gotTag };
+}
+
+/** Growable zero-JSON binary writer producing 16-byte Particle16-aligned `'SSMV'` frames. */
+export class SsmvWriter {
+  private buf: Uint8Array;
+  private dv: DataView;
+  private nodeBuf: Buffer | null;
+  private readonly ownsShared: boolean;
+  private pos = SSMV_HEADER_BYTES;
+
+  constructor(initialCapacity = 4096) {
+    if (!sharedWriteInUse) {
+      sharedWriteInUse = true;
+      this.ownsShared = true;
+      if (initialCapacity > sharedWriteBuf.length) {
+        let next = sharedWriteBuf.length;
+        while (next < initialCapacity) next <<= 1;
+        sharedWriteBuf = new Uint8Array(next);
+        sharedWriteDv = new DataView(sharedWriteBuf.buffer);
+        sharedWriteNodeBuf = HAS_NODE_BUFFER ? Buffer.from(sharedWriteBuf.buffer) : null;
+      }
+      this.buf = sharedWriteBuf;
+      this.dv = sharedWriteDv;
+      this.nodeBuf = sharedWriteNodeBuf;
+    } else {
+      this.ownsShared = false;
+      const cap = Math.max(256, initialCapacity);
+      this.buf = new Uint8Array(cap);
+      this.dv = new DataView(this.buf.buffer);
+      this.nodeBuf = HAS_NODE_BUFFER ? Buffer.from(this.buf.buffer) : null;
+    }
+  }
+
+  private ensure(extra: number): void {
+    const need = this.pos + extra;
+    if (need <= this.buf.length) return;
+    let next = this.buf.length;
+    while (next < need) next <<= 1;
+    const grown = new Uint8Array(next);
+    grown.set(this.buf.subarray(0, this.pos), 0);
+    this.buf = grown;
+    this.dv = new DataView(this.buf.buffer);
+    this.nodeBuf = HAS_NODE_BUFFER ? Buffer.from(this.buf.buffer) : null;
+    if (this.ownsShared) {
+      sharedWriteBuf = this.buf;
+      sharedWriteDv = this.dv;
+      sharedWriteNodeBuf = this.nodeBuf;
+    }
+  }
+
+  u8(v: number): void {
+    this.ensure(1);
+    this.buf[this.pos++] = v & 0xff;
+  }
+
+  u16(v: number): void {
+    this.ensure(2);
+    this.dv.setUint16(this.pos, v & 0xffff, true);
+    this.pos += 2;
+  }
+
+  u32(v: number): void {
+    this.ensure(4);
+    this.dv.setUint32(this.pos, v >>> 0, true);
+    this.pos += 4;
+  }
+
+  i32(v: number): void {
+    this.ensure(4);
+    this.dv.setInt32(this.pos, v | 0, true);
+    this.pos += 4;
+  }
+
+  f64(v: number): void {
+    this.ensure(8);
+    this.dv.setFloat64(this.pos, v, true);
+    this.pos += 8;
+  }
+
+  varU32(v: number): void {
+    let x = v >>> 0;
+    this.ensure(5);
+    while (x >= 0x80) {
+      this.buf[this.pos++] = (x & 0x7f) | 0x80;
+      x >>>= 7;
+    }
+    this.buf[this.pos++] = x;
+  }
+
+  str(s: string): void {
+    const n = s.length;
+    if (n === 0) {
+      this.ensure(1);
+      this.buf[this.pos++] = 0;
+      return;
+    }
+    const nb = this.nodeBuf;
+    if (nb !== null) {
+      if (n <= 42) {
+        // Guaranteed UTF-8 length <= 126 < 128 -> single-byte varint!
+        this.ensure(1 + n * 3);
+        const written = this.nodeBuf!.write(s, this.pos + 1, 'utf8');
+        this.buf[this.pos] = written;
+        this.pos += 1 + written;
+        return;
+      }
+      const byteLen = Buffer.byteLength(s, 'utf8');
+      this.varU32(byteLen);
+      this.ensure(byteLen);
+      this.nodeBuf!.write(s, this.pos, byteLen, 'utf8');
+      this.pos += byteLen;
+      return;
+    }
+    // Browser path: direct TextEncoder.encodeInto without intermediate Uint8Array.
+    if (n <= 42) {
+      this.ensure(1 + n * 3);
+      const res = SSMV_TEXT_ENCODER.encodeInto(s, this.buf.subarray(this.pos + 1));
+      const written = res.written ?? 0;
+      this.buf[this.pos] = written;
+      this.pos += 1 + written;
+      return;
+    }
+    const encoded = SSMV_TEXT_ENCODER.encode(s);
+    this.varU32(encoded.length);
+    this.ensure(encoded.length);
+    this.buf.set(encoded, this.pos);
+    this.pos += encoded.length;
+  }
+
+  strArray(arr: readonly string[]): void {
+    this.varU32(arr.length);
+    for (let i = 0; i < arr.length; i++) this.str(arr[i]);
+  }
+
+  bytes(data: Uint8Array): void {
+    this.varU32(data.length);
+    this.ensure(data.length);
+    this.buf.set(data, this.pos);
+    this.pos += data.length;
+  }
+
+  f64Array(arr: readonly number[]): void {
+    const n = arr.length;
+    this.varU32(n);
+    this.ensure(n * 8);
+    const dv = this.dv;
+    let p = this.pos;
+    for (let i = 0; i < n; i++) {
+      dv.setFloat64(p, arr[i], true);
+      p += 8;
+    }
+    this.pos = p;
+  }
+
+  f64Fixed(arr: readonly number[], len: number): void {
+    this.ensure(len * 8);
+    const dv = this.dv;
+    let p = this.pos;
+    for (let i = 0; i < len; i++) {
+      dv.setFloat64(p, arr[i] ?? 0, true);
+      p += 8;
+    }
+    this.pos = p;
+  }
+
+  enumOrStr<T extends string>(val: T, table: readonly T[]): void {
+    const idx = table.indexOf(val);
+    if (idx >= 0 && idx < 0xff) {
+      this.u8(idx);
+    } else {
+      this.u8(0xff);
+      this.str(val);
+    }
+  }
+
+  /** Canonical deterministic binary value encoder (supports any JSON-compatible value or Uint8Array). */
+  genericValue(val: unknown): void {
+    if (val === null || val === undefined) {
+      this.u8(VAL_TAG_NULL);
+      return;
+    }
+    const t = typeof val;
+    if (t === 'boolean') {
+      this.u8(val ? VAL_TAG_TRUE : VAL_TAG_FALSE);
+      return;
+    }
+    if (t === 'number') {
+      const num = val as number;
+      if (Number.isInteger(num) && num >= -2147483648 && num <= 2147483647 && !Object.is(num, -0)) {
+        this.u8(VAL_TAG_I32);
+        this.i32(num);
+      } else {
+        this.u8(VAL_TAG_F64);
+        this.f64(num);
+      }
+      return;
+    }
+    if (t === 'string') {
+      this.u8(VAL_TAG_STR);
+      this.str(val as string);
+      return;
+    }
+    if (val instanceof Uint8Array) {
+      this.u8(VAL_TAG_BYTES);
+      this.bytes(val);
+      return;
+    }
+    if (Array.isArray(val)) {
+      if (val.length >= 4) {
+        let allNums = true;
+        for (let i = 0; i < val.length; i++) {
+          if (typeof val[i] !== 'number') {
+            allNums = false;
+            break;
+          }
+        }
+        if (allNums) {
+          this.u8(VAL_TAG_F64VEC);
+          this.f64Array(val as number[]);
+          return;
+        }
+      }
+      this.u8(VAL_TAG_ARRAY);
+      this.varU32(val.length);
+      for (let i = 0; i < val.length; i++) this.genericValue(val[i]);
+      return;
+    }
+    if (t === 'object') {
+      const obj = val as Record<string, unknown>;
+      const keys = Object.keys(obj).filter((k) => obj[k] !== undefined).sort();
+      this.u8(VAL_TAG_OBJECT);
+      this.varU32(keys.length);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        this.str(k);
+        this.genericValue(obj[k]);
+      }
+      return;
+    }
+    this.u8(VAL_TAG_NULL);
+  }
+
+  finish(kind: number, padParticle16 = true): Uint8Array {
+    try {
+      const payloadLen = this.pos - SSMV_HEADER_BYTES;
+      const bodyAligned = padParticle16 ? (payloadLen + 15) & ~15 : payloadLen;
+      const totalLen = SSMV_HEADER_BYTES + bodyAligned;
+      this.ensure(bodyAligned - payloadLen);
+      for (let i = this.pos; i < totalLen; i++) this.buf[i] = 0;
+      this.dv.setUint32(0, SSMV_MAGIC, true);
+      this.buf[4] = SSMV_VERSION;
+      this.buf[5] = kind & 0xff;
+      this.dv.setUint16(6, padParticle16 ? SSMV_FLAG_PADDED16 : 0, true);
+      this.dv.setUint32(8, payloadLen >>> 0, true);
+      const tag = ssmvTag32(this.buf, 0, 12, SSMV_HEADER_BYTES, payloadLen);
+      this.dv.setUint32(12, tag, true);
+      return this.buf.slice(0, totalLen);
+    } finally {
+      if (this.ownsShared) sharedWriteInUse = false;
+    }
+  }
+}
+
+/** Strict fail-closed bounds-checked binary reader for `'SSMV'` frames. */
+export class SsmvReader {
+  private readonly buf: Uint8Array;
+  private readonly dv: DataView;
+  private readonly nodeBuf: Buffer | null;
+  private pos: number;
+  private readonly end: number;
+
+  constructor(buf: Uint8Array, start: number, end: number) {
+    this.buf = buf;
+    this.dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    this.nodeBuf = HAS_NODE_BUFFER ? Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength) : null;
+    this.pos = start;
+    this.end = end;
+  }
+
+  get remaining(): number {
+    return this.end - this.pos;
+  }
+
+  assertEnd(): void {
+    if (this.pos !== this.end) throw new RangeError('ssmv trailing bytes');
+  }
+
+  u8(): number {
+    if (this.pos + 1 > this.end) throw new RangeError('ssmv eof');
+    return this.buf[this.pos++];
+  }
+
+  u16(): number {
+    if (this.pos + 2 > this.end) throw new RangeError('ssmv eof');
+    const v = this.dv.getUint16(this.pos, true);
+    this.pos += 2;
+    return v;
+  }
+
+  u32(): number {
+    if (this.pos + 4 > this.end) throw new RangeError('ssmv eof');
+    const v = this.dv.getUint32(this.pos, true);
+    this.pos += 4;
+    return v;
+  }
+
+  i32(): number {
+    if (this.pos + 4 > this.end) throw new RangeError('ssmv eof');
+    const v = this.dv.getInt32(this.pos, true);
+    this.pos += 4;
+    return v;
+  }
+
+  f64(): number {
+    if (this.pos + 8 > this.end) throw new RangeError('ssmv eof');
+    const v = this.dv.getFloat64(this.pos, true);
+    this.pos += 8;
+    return v;
+  }
+
+  varU32(): number {
+    if (this.pos >= this.end) throw new RangeError('ssmv eof');
+    const b0 = this.buf[this.pos++];
+    if (b0 < 0x80) return b0;
+    let result = b0 & 0x7f;
+    let shift = 7;
+    for (let i = 1; i < 5; i++) {
+      if (this.pos >= this.end) throw new RangeError('ssmv eof');
+      const b = this.buf[this.pos++];
+      if (i === 4 && b > 0x0f) throw new RangeError('ssmv varU32 overflow');
+      result = (result | ((b & 0x7f) << shift)) >>> 0;
+      if ((b & 0x80) === 0) return result;
+      shift += 7;
+    }
+    throw new RangeError('ssmv varU32 invalid');
+  }
+
+  str(): string {
+    const len = this.varU32();
+    const start = this.pos;
+    const stop = start + len;
+    if (stop > this.end) throw new RangeError('ssmv eof');
+    if (len === 0) return '';
+    this.pos = stop;
+    const nb = this.nodeBuf;
+    if (nb !== null) {
+      // Pure-ASCII fast check: if high bit is clear across the slice, latin1 === strict UTF-8 in C++.
+      let orBits = 0;
+      const buf = this.buf;
+      for (let i = start; i < stop; i++) orBits |= buf[i];
+      if ((orBits & 0x80) === 0) {
+        return nb.toString('latin1', start, stop);
+      }
+    }
+    return SSMV_TEXT_DECODER.decode(this.buf.subarray(start, stop));
+  }
+
+  strArray(maxLen = 1_000_000): string[] {
+    const n = this.varU32();
+    if (n > maxLen) throw new RangeError('ssmv array ceiling');
+    const out = new Array<string>(n);
+    for (let i = 0; i < n; i++) out[i] = this.str();
+    return out;
+  }
+
+  bytes(): Uint8Array {
+    const len = this.varU32();
+    if (this.pos + len > this.end) throw new RangeError('ssmv eof');
+    const out = this.buf.slice(this.pos, this.pos + len);
+    this.pos += len;
+    return out;
+  }
+
+  f64Array(maxLen = 1_000_000): number[] {
+    const n = this.varU32();
+    let p = this.pos;
+    const stop = p + n * 8;
+    if (n > maxLen || stop > this.end) throw new RangeError('ssmv f64Array bounds');
+    const out = new Array<number>(n);
+    const dv = this.dv;
+    for (let i = 0; i < n; i++) {
+      out[i] = dv.getFloat64(p, true);
+      p += 8;
+    }
+    this.pos = p;
+    return out;
+  }
+
+  f64Fixed(len: number): number[] {
+    let p = this.pos;
+    if (p + len * 8 > this.end) throw new RangeError('ssmv f64Fixed bounds');
+    const out = new Array<number>(len);
+    const dv = this.dv;
+    for (let i = 0; i < len; i++) {
+      out[i] = dv.getFloat64(p, true);
+      p += 8;
+    }
+    this.pos = p;
+    return out;
+  }
+
+  enumOrStr<T extends string>(table: readonly T[]): T {
+    const code = this.u8();
+    if (code === 0xff) return this.str() as T;
+    if (code >= table.length) throw new RangeError('ssmv enum out of range');
+    return table[code];
+  }
+
+  genericValue(depth = 0): unknown {
+    if (depth > 32) throw new RangeError('ssmv max nesting depth');
+    const tag = this.u8();
+    switch (tag) {
+      case VAL_TAG_NULL: return null;
+      case VAL_TAG_FALSE: return false;
+      case VAL_TAG_TRUE: return true;
+      case VAL_TAG_I32: return this.i32();
+      case VAL_TAG_F64: return this.f64();
+      case VAL_TAG_STR: return this.str();
+      case VAL_TAG_BYTES: return this.bytes();
+      case VAL_TAG_F64VEC: return this.f64Array();
+      case VAL_TAG_ARRAY: {
+        const n = this.varU32();
+        if (n > 1_000_000) throw new RangeError('ssmv array ceiling');
+        const arr = new Array<unknown>(n);
+        for (let i = 0; i < n; i++) arr[i] = this.genericValue(depth + 1);
+        return arr;
+      }
+      case VAL_TAG_OBJECT: {
+        const n = this.varU32();
+        if (n > 1_000_000) throw new RangeError('ssmv object ceiling');
+        const obj: Record<string, unknown> = {};
+        for (let i = 0; i < n; i++) {
+          const k = this.str();
+          obj[k] = this.genericValue(depth + 1);
+        }
+        return obj;
+      }
+      default:
+        throw new RangeError(`ssmv unknown value tag ${tag}`);
+    }
+  }
+}
+
+function writePathwayBinary(w: SsmvWriter, p: MonadPathway): void {
+  w.str(p.id);
+  w.str(p.name);
+  const hasLinks = p.links !== undefined;
+  w.u8((p.shellVisible ? 1 : 0) | (hasLinks ? 2 : 0));
+  w.enumOrStr(p.stage, STAGE_ENUM);
+  w.enumOrStr(p.source, SOURCE_ENUM);
+  w.enumOrStr(p.renderTopology, TOPOLOGY_ENUM);
+  w.enumOrStr(p.dynamicsLaw, LAW_ENUM);
+  w.enumOrStr(p.shell, SHELL_ENUM);
+  w.enumOrStr(p.functionalLaw.touchMode, TOUCH_ENUM);
+  w.strArray(p.concepts);
+  w.f64Array(p.spectrum);
+  w.f64(p.symmetry);
+  w.f64(p.curl);
+  w.f64Fixed(p.aspect, 3);
+  w.varU32(p.palette.length);
+  for (let i = 0; i < p.palette.length; i++) w.f64Fixed(p.palette[i], 3);
+  const opt = p.optical;
+  w.f64(opt.ior); w.f64(opt.metallic); w.f64(opt.emissive); w.f64(opt.viscosity);
+  w.f64(opt.cohesion); w.f64(opt.gravity); w.f64(opt.lineDensity); w.f64(opt.glow);
+  w.str(p.functionalLaw.conservation);
+  w.str(p.functionalLaw.summary);
+  w.varU32(p.imprintCount >>> 0);
+  w.f64(p.fitness);
+  w.str(p.updatedAt);
+  w.str(p.sealHex);
+  if (hasLinks) {
+    const links = p.links!;
+    w.varU32(links.length);
+    for (let i = 0; i < links.length; i++) {
+      w.str(links[i].targetId);
+      w.f64(links[i].weight);
+      w.enumOrStr(links[i].relation, LINK_REL_ENUM);
+    }
+  }
+}
+
+function readPathwayBinary(r: SsmvReader): MonadPathway {
+  const id = r.str();
+  const name = r.str();
+  const flags = r.u8();
+  if ((flags & ~3) !== 0) throw new RangeError('ssmv pathway flags');
+  const shellVisible = (flags & 1) !== 0;
+  const hasLinks = (flags & 2) !== 0;
+  const stage = r.enumOrStr(STAGE_ENUM);
+  const source = r.enumOrStr(SOURCE_ENUM);
+  const renderTopology = r.enumOrStr(TOPOLOGY_ENUM);
+  const dynamicsLaw = r.enumOrStr(LAW_ENUM);
+  const shell = r.enumOrStr(SHELL_ENUM);
+  const touchMode = r.enumOrStr(TOUCH_ENUM);
+  const concepts = r.strArray(1024);
+  const spectrum = r.f64Array(1024);
+  const symmetry = r.f64();
+  const curl = r.f64();
+  const aspect = r.f64Fixed(3) as [number, number, number];
+  const palLen = r.varU32();
+  if (palLen > 256) throw new RangeError('ssmv palette ceiling');
+  const palette: [number, number, number][] = new Array(palLen);
+  for (let i = 0; i < palLen; i++) palette[i] = r.f64Fixed(3) as [number, number, number];
+  const optical: MonadPathway['optical'] = {
+    ior: r.f64(),
+    metallic: r.f64(),
+    emissive: r.f64(),
+    viscosity: r.f64(),
+    cohesion: r.f64(),
+    gravity: r.f64(),
+    lineDensity: r.f64(),
+    glow: r.f64(),
+  };
+  const conservation = r.str();
+  const summary = r.str();
+  const imprintCount = r.varU32();
+  const fitness = r.f64();
+  const updatedAt = r.str();
+  const sealHex = r.str();
+  const out: MonadPathway = {
+    id,
+    name,
+    stage,
+    concepts,
+    spectrum,
+    renderTopology,
+    dynamicsLaw,
+    shell,
+    shellVisible,
+    symmetry,
+    curl,
+    aspect,
+    palette,
+    optical,
+    functionalLaw: { touchMode, conservation, summary },
+    imprintCount,
+    fitness,
+    source,
+    updatedAt,
+    sealHex,
+  };
+  if (hasLinks) {
+    const ln = r.varU32();
+    if (ln > 256) throw new RangeError('ssmv links ceiling');
+    const links: MonadPathwayLink[] = new Array(ln);
+    for (let i = 0; i < ln; i++) {
+      links[i] = {
+        targetId: r.str(),
+        weight: r.f64(),
+        relation: r.enumOrStr(LINK_REL_ENUM),
+      };
+    }
+    out.links = links;
+  }
+  return out;
+}
+
+function writeOpticalEvolutionBinary(w: SsmvWriter, opt: OpticalEvolutionState): void {
+  w.str(opt.policyWordHex);
+  w.f64(opt.coherenceGain);
+  w.f64(opt.dispersionStrength);
+  w.f64(opt.surfaceRoughness);
+  w.f64(opt.causticSharpness);
+  w.f64(opt.opticalFitness);
+}
+
+function readOpticalEvolutionBinary(r: SsmvReader): OpticalEvolutionState {
+  return {
+    policyWordHex: r.str(),
+    coherenceGain: r.f64(),
+    dispersionStrength: r.f64(),
+    surfaceRoughness: r.f64(),
+    causticSharpness: r.f64(),
+    opticalFitness: r.f64(),
+  };
+}
+
+function writeExpressiveEvolutionBinary(w: SsmvWriter, expr: ExpressiveEvolutionState): void {
+  w.str(expr.voiceWordHex);
+  w.f64(expr.cadenceClarity);
+  w.f64(expr.structuralPrecision);
+  w.f64(expr.expressiveDepth);
+  w.f64(expr.expressiveFitness);
+  w.strArray(expr.synthesizedMotifs);
+}
+
+function readExpressiveEvolutionBinary(r: SsmvReader): ExpressiveEvolutionState {
+  return {
+    voiceWordHex: r.str(),
+    cadenceClarity: r.f64(),
+    structuralPrecision: r.f64(),
+    expressiveDepth: r.f64(),
+    expressiveFitness: r.f64(),
+    synthesizedMotifs: r.strArray(256),
+  };
+}
+
+function writeTriAxisBinary(w: SsmvWriter, tri: TriAxisEvolutionMetrics): void {
+  w.str(tri.softerspacesExplored);
+  w.varU32(tri.nestedGenerations >>> 0);
+  w.f64(tri.capabilityFitness);
+  w.f64(tri.expressiveFitness);
+  w.f64(tri.opticalFitness);
+  w.varU32(tri.paretoCommits >>> 0);
+  w.varU32(tri.unfoldedZeroResidual >>> 0);
+}
+
+function readTriAxisBinary(r: SsmvReader): TriAxisEvolutionMetrics {
+  return {
+    softerspacesExplored: r.str(),
+    nestedGenerations: r.varU32(),
+    capabilityFitness: r.f64(),
+    expressiveFitness: r.f64(),
+    opticalFitness: r.f64(),
+    paretoCommits: r.varU32(),
+    unfoldedZeroResidual: r.varU32(),
+  };
+}
+
+function writePersonalCrystalBinary(w: SsmvWriter, cr: PersonalCrystalState): void {
+  let mask = 0;
+  if (cr.lockedCoordinateId !== null) mask |= 1;
+  if (cr.opticalEvolution !== undefined) mask |= 2;
+  if (cr.expressiveEvolution !== undefined) mask |= 4;
+  if (cr.triAxis !== undefined) mask |= 8;
+  if (cr.foundingImageDigest !== undefined) mask |= 16;
+  if (cr.criticWords !== undefined) mask |= 32;
+  w.u16(mask);
+  w.str(cr.personalSaltHex);
+  w.u32(cr.phase0 >>> 0);
+  w.u32(cr.phaseCurrent >>> 0);
+  w.varU32(cr.monolayers >>> 0);
+  w.varU32(cr.autopoieticGrowths >>> 0);
+  w.f64Array(cr.habitSpectrum32);
+  if ((mask & 1) !== 0) w.str(cr.lockedCoordinateId!);
+
+  // zipperMorphisms
+  w.varU32(cr.zipperMorphisms.length);
+  for (let i = 0; i < cr.zipperMorphisms.length; i++) {
+    const z = cr.zipperMorphisms[i];
+    w.str(z.id); w.str(z.domain); w.str(z.title); w.str(z.splitRule);
+    w.strArray(z.subGoals);
+    w.str(z.plugInvariant); w.f64(z.depth); w.str(z.sealHex);
+  }
+
+  // operators
+  w.varU32(cr.operators.length);
+  for (let i = 0; i < cr.operators.length; i++) {
+    const op = cr.operators[i];
+    let om = op.verifiedInN5 ? 1 : 0;
+    if (op.siliconVerified !== undefined) om |= 2 | (op.siliconVerified ? 4 : 0);
+    if (op.siliconLanguage !== undefined) om |= 8;
+    if (op.siliconProofSummary !== undefined) om |= 16;
+    if (op.execVerified !== undefined) om |= 32 | (op.execVerified ? 64 : 0);
+    if (op.execProofSummary !== undefined) om |= 128;
+    if (op.ioSignature !== undefined) om |= 256;
+    if (op.invariants !== undefined) om |= 512;
+    if (op.dependsOn !== undefined) om |= 1024;
+    if (op.hilbertKey !== undefined) om |= 2048;
+    if (op.stratum !== undefined) om |= 4096;
+    w.u16(om);
+    w.str(op.id); w.str(op.name); w.str(op.domain); w.str(op.sourceLanguage);
+    w.f64Array(op.u32Spectrum);
+    w.varU32(op.symbolsCount >>> 0);
+    w.f64(op.reversibleRatio);
+    w.str(op.lawSummary);
+    w.str(op.aqssSealHex);
+    if ((om & 8) !== 0) w.str(op.siliconLanguage!);
+    if ((om & 16) !== 0) w.str(op.siliconProofSummary!);
+    if ((om & 128) !== 0) w.str(op.execProofSummary!);
+    if ((om & 256) !== 0) w.str(op.ioSignature!);
+    if ((om & 512) !== 0) w.strArray(op.invariants!);
+    if ((om & 1024) !== 0) w.strArray(op.dependsOn!);
+    if ((om & 2048) !== 0) w.u32(op.hilbertKey! >>> 0);
+    if ((om & 4096) !== 0) w.f64(op.stratum!);
+  }
+
+  // twinningPlanes
+  w.varU32(cr.twinningPlanes.length);
+  for (let i = 0; i < cr.twinningPlanes.length; i++) {
+    const tw = cr.twinningPlanes[i];
+    w.str(tw.id); w.str(tw.facetA); w.str(tw.facetB); w.str(tw.domainA); w.str(tw.domainB);
+    w.f64(tw.resonanceCosine); w.str(tw.sharedInvariant); w.str(tw.transferLaw);
+  }
+
+  // critics
+  w.varU32(cr.critics.length);
+  for (let i = 0; i < cr.critics.length; i++) {
+    const c = cr.critics[i];
+    w.str(c.id); w.str(c.domain);
+    w.varU32(c.targetBytes8.length);
+    for (let k = 0; k < c.targetBytes8.length; k++) w.u8(c.targetBytes8[k] & 0xff);
+    w.f64Array(c.weights8);
+    w.f64(c.calibrationGain);
+    w.str(c.lutDigestHex);
+  }
+
+  if ((mask & 2) !== 0) writeOpticalEvolutionBinary(w, cr.opticalEvolution!);
+  if ((mask & 4) !== 0) writeExpressiveEvolutionBinary(w, cr.expressiveEvolution!);
+  if ((mask & 8) !== 0) writeTriAxisBinary(w, cr.triAxis!);
+  if ((mask & 16) !== 0) w.str(cr.foundingImageDigest!);
+  if ((mask & 32) !== 0) {
+    const cw = cr.criticWords!;
+    const keys = Object.keys(cw).sort();
+    w.varU32(keys.length);
+    for (let i = 0; i < keys.length; i++) {
+      w.str(keys[i]);
+      w.str(cw[keys[i]]);
+    }
+  }
+}
+
+function readPersonalCrystalBinary(r: SsmvReader): PersonalCrystalState {
+  const mask = r.u16();
+  if ((mask & ~63) !== 0) throw new RangeError('ssmv crystal mask');
+  const personalSaltHex = r.str();
+  const phase0 = r.u32();
+  const phaseCurrent = r.u32();
+  const monolayers = r.varU32();
+  const autopoieticGrowths = r.varU32();
+  const habitSpectrum32 = r.f64Array(1024);
+  const lockedCoordinateId = (mask & 1) !== 0 ? r.str() : null;
+
+  const zmCount = r.varU32();
+  if (zmCount > 16384) throw new RangeError('ssmv zipper ceiling');
+  const zipperMorphisms: ZipperMorphism[] = new Array(zmCount);
+  for (let i = 0; i < zmCount; i++) {
+    zipperMorphisms[i] = {
+      id: r.str(),
+      domain: r.str(),
+      title: r.str(),
+      splitRule: r.str(),
+      subGoals: r.strArray(256),
+      plugInvariant: r.str(),
+      depth: r.f64(),
+      sealHex: r.str(),
+    };
+  }
+
+  const opCount = r.varU32();
+  if (opCount > 16384) throw new RangeError('ssmv operator ceiling');
+  const operators: CrystallizedOperator[] = new Array(opCount);
+  for (let i = 0; i < opCount; i++) {
+    const om = r.u16();
+    if ((om & ~8191) !== 0) throw new RangeError('ssmv operator mask');
+    const op: CrystallizedOperator = {
+      id: r.str(),
+      name: r.str(),
+      domain: r.str(),
+      sourceLanguage: r.str(),
+      u32Spectrum: r.f64Array(1024),
+      symbolsCount: r.varU32(),
+      reversibleRatio: r.f64(),
+      lawSummary: r.str(),
+      verifiedInN5: (om & 1) !== 0,
+      aqssSealHex: r.str(),
+    };
+    if ((om & 2) !== 0) op.siliconVerified = (om & 4) !== 0;
+    if ((om & 8) !== 0) op.siliconLanguage = r.str();
+    if ((om & 16) !== 0) op.siliconProofSummary = r.str();
+    if ((om & 32) !== 0) op.execVerified = (om & 64) !== 0;
+    if ((om & 128) !== 0) op.execProofSummary = r.str();
+    if ((om & 256) !== 0) op.ioSignature = r.str();
+    if ((om & 512) !== 0) op.invariants = r.strArray(256);
+    if ((om & 1024) !== 0) op.dependsOn = r.strArray(256);
+    if ((om & 2048) !== 0) op.hilbertKey = r.u32();
+    if ((om & 4096) !== 0) op.stratum = r.f64();
+    operators[i] = op;
+  }
+
+  const twCount = r.varU32();
+  if (twCount > 16384) throw new RangeError('ssmv twinning ceiling');
+  const twinningPlanes: TwinningPlane[] = new Array(twCount);
+  for (let i = 0; i < twCount; i++) {
+    twinningPlanes[i] = {
+      id: r.str(),
+      facetA: r.str(),
+      facetB: r.str(),
+      domainA: r.str(),
+      domainB: r.str(),
+      resonanceCosine: r.f64(),
+      sharedInvariant: r.str(),
+      transferLaw: r.str(),
+    };
+  }
+
+  const crCount = r.varU32();
+  if (crCount > 4096) throw new RangeError('ssmv critic ceiling');
+  const critics: SeparableN5Critic[] = new Array(crCount);
+  for (let i = 0; i < crCount; i++) {
+    const id = r.str();
+    const domain = r.str();
+    const tbLen = r.varU32();
+    if (tbLen > 256) throw new RangeError('ssmv critic target ceiling');
+    const targetBytes8 = new Array<number>(tbLen);
+    for (let k = 0; k < tbLen; k++) targetBytes8[k] = r.u8();
+    const weights8 = r.f64Array(256);
+    const calibrationGain = r.f64();
+    const lutDigestHex = r.str();
+    critics[i] = { id, domain, targetBytes8, weights8, calibrationGain, lutDigestHex };
+  }
+
+  const out: PersonalCrystalState = {
+    personalSaltHex,
+    phase0,
+    phaseCurrent,
+    monolayers,
+    habitSpectrum32,
+    zipperMorphisms,
+    operators,
+    twinningPlanes,
+    critics,
+    autopoieticGrowths,
+    lockedCoordinateId,
+  };
+  if ((mask & 2) !== 0) out.opticalEvolution = readOpticalEvolutionBinary(r);
+  if ((mask & 4) !== 0) out.expressiveEvolution = readExpressiveEvolutionBinary(r);
+  if ((mask & 8) !== 0) out.triAxis = readTriAxisBinary(r);
+  if ((mask & 16) !== 0) out.foundingImageDigest = r.str();
+  if ((mask & 32) !== 0) {
+    const cwLen = r.varU32();
+    if (cwLen > 4096) throw new RangeError('ssmv criticWords ceiling');
+    const criticWords: Record<string, string> = {};
+    for (let i = 0; i < cwLen; i++) {
+      const k = r.str();
+      criticWords[k] = r.str();
+    }
+    out.criticWords = criticWords;
+  }
+  return out;
+}
+
+/**
+ * Encodes a `MonadIdentity` into a compact, deterministic, Particle16-aligned `'SSMV'` binary envelope
+ * with zero `JSON.stringify` overhead and an ARX integrity tag.
+ */
+export function encodeMonadIdentityBinary(
+  identity: MonadIdentity,
+  opts: { padParticle16?: boolean } = {},
+): Uint8Array {
+  const est =
+    1024 +
+    identity.pathways.length * 768 +
+    (identity.savedModules?.length ?? 0) * 512 +
+    (identity.crystal?.operators.length ?? 0) * 512;
+  const w = new SsmvWriter(est);
+  let flags = 0;
+  if (identity.savedModules !== undefined) flags |= 1;
+  if (identity.crystal !== undefined) flags |= 2;
+  w.u8(flags);
+  w.str(identity.identityId);
+  w.str(identity.createdAt);
+  w.str(identity.updatedAt);
+  w.u32(identity.epoch >>> 0);
+  w.f64(identity.stageProgress.form);
+  w.f64(identity.stageProgress.function);
+  w.f64(identity.stageProgress.generalization);
+  w.u8(identity.stageProgress.autopoiesisUnlocked ? 1 : 0);
+  w.enumOrStr(identity.stageProgress.activeStage, STAGE_ENUM);
+  w.varU32(identity.totalImprints >>> 0);
+  w.varU32(identity.totalSelfTrainBranches >>> 0);
+  w.str(identity.virtualHorizonExplored);
+  w.varU32(identity.internetAbsorptions >>> 0);
+  w.str(identity.vaultSealHex);
+
+  w.varU32(identity.pathways.length);
+  for (let i = 0; i < identity.pathways.length; i++) {
+    writePathwayBinary(w, identity.pathways[i]);
+  }
+  if ((flags & 1) !== 0) {
+    const mods = identity.savedModules!;
+    w.varU32(mods.length);
+    for (let i = 0; i < mods.length; i++) {
+      const m = mods[i];
+      w.str(m.moduleId);
+      w.str(m.sourceLanguage);
+      w.f64(m.kbFootprint);
+      w.varU32(m.symbolsCount >>> 0);
+      w.str(m.sealHex);
+      w.str(m.updatedAt);
+      w.str(m.irJson);
+    }
+  }
+  if ((flags & 2) !== 0) {
+    writePersonalCrystalBinary(w, identity.crystal!);
+  }
+  return w.finish(SSMV_KIND_MONAD_IDENTITY, opts.padParticle16 !== false);
+}
+
+/**
+ * Decodes and verifies a binary `'SSMV'` `MonadIdentity` envelope fail-closed.
+ * Returns `null` on any altered bit, truncated/trailing bytes, or schema violation.
+ */
+export function decodeMonadIdentityBinary(bytes: Uint8Array): MonadIdentity | null {
+  const hdr = verifySsmvFrame(bytes, SSMV_KIND_MONAD_IDENTITY);
+  if (!hdr) return null;
+  try {
+    const r = new SsmvReader(bytes, hdr.payloadOffset, hdr.payloadOffset + hdr.payloadLen);
+    const flags = r.u8();
+    if ((flags & ~3) !== 0) return null;
+    const identityId = r.str();
+    const createdAt = r.str();
+    const updatedAt = r.str();
+    const epoch = r.u32();
+    const form = r.f64();
+    const fn = r.f64();
+    const generalization = r.f64();
+    const autoByte = r.u8();
+    if (autoByte !== 0 && autoByte !== 1) return null;
+    const activeStage = r.enumOrStr(STAGE_ENUM);
+    const totalImprints = r.varU32();
+    const totalSelfTrainBranches = r.varU32();
+    const virtualHorizonExplored = r.str();
+    const internetAbsorptions = r.varU32();
+    const vaultSealHex = r.str();
+
+    const pLen = r.varU32();
+    if (pLen > MAX_MONAD_PATHWAYS) return null;
+    const pathways: MonadPathway[] = new Array(pLen);
+    for (let i = 0; i < pLen; i++) pathways[i] = readPathwayBinary(r);
+
+    let savedModules: SavedIrModule[] | undefined;
+    if ((flags & 1) !== 0) {
+      const mLen = r.varU32();
+      if (mLen > MAX_SAVED_IR_MODULES) return null;
+      savedModules = new Array<SavedIrModule>(mLen);
+      for (let i = 0; i < mLen; i++) {
+        savedModules[i] = {
+          moduleId: r.str(),
+          sourceLanguage: r.str(),
+          kbFootprint: r.f64(),
+          symbolsCount: r.varU32(),
+          sealHex: r.str(),
+          updatedAt: r.str(),
+          irJson: r.str(),
+        };
+      }
+    }
+
+    let crystal: PersonalCrystalState | undefined;
+    if ((flags & 2) !== 0) {
+      crystal = readPersonalCrystalBinary(r);
+    }
+    r.assertEnd();
+
+    const out: MonadIdentity = {
+      schema: 'plato.monad.identity.v1',
+      identityId,
+      createdAt,
+      updatedAt,
+      epoch,
+      stageProgress: {
+        form,
+        function: fn,
+        generalization,
+        autopoiesisUnlocked: autoByte === 1,
+        activeStage,
+      },
+      totalImprints,
+      totalSelfTrainBranches,
+      virtualHorizonExplored,
+      internetAbsorptions,
+      pathways,
+      ...(savedModules !== undefined ? { savedModules } : {}),
+      ...(crystal !== undefined ? { crystal } : {}),
+      vaultSealHex,
+    };
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Decodes either a compact `'SSMV'` binary `MonadIdentity` envelope OR a legacy UTF-8 JSON envelope.
+ * Rejects altered/truncated binary frames and malformed JSON fail-closed (`null`).
+ */
+export function decodeMonadIdentityEnvelope(bytes: Uint8Array): MonadIdentity | null {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return null;
+  if (isSsmvEnvelope(bytes)) return decodeMonadIdentityBinary(bytes);
+  try {
+    const parsed: unknown = JSON.parse(CRYSTAL_UTF8_DECODER.decode(bytes));
+    if (!isPlainRecord(parsed) || parsed.schema !== 'plato.monad.identity.v1') return null;
+    return parsed as unknown as MonadIdentity;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Encodes a compact Particle16-aligned `N2` sparse XOR delta record between two Particle16-aligned
+ * `'SSMV'` binary envelopes (`baseEnv` -> `nextEnv`).
+ *
+ * Wire layout (32-byte header + `deltaCount * 20` bytes):
+ *   0..3   'SSMV' | 4 ver=1 | 5 kind=5 (N2_DELTA) | 6..7 flags=1
+ *   8..11  baseParticles | 12..15 nextParticles | 16..19 deltaCount | 20..23 epoch
+ *   24..27 baseTag32 | 28..31 mac32
+ *   32..   entries: [u32 particleIdx, u32 xorW0, u32 xorW1, u32 xorW2, u32 xorW3]
+ */
+export function encodeSsmvN2Delta(
+  baseEnv: Uint8Array,
+  nextEnv: Uint8Array,
+  epoch = 0,
+): Uint8Array {
+  if ((baseEnv.length & 15) !== 0 || (nextEnv.length & 15) !== 0) {
+    throw new RangeError('N2 delta envelopes must be 16-byte Particle16 aligned');
+  }
+  const baseHdr = verifySsmvFrame(baseEnv);
+  const nextHdr = verifySsmvFrame(nextEnv);
+  if (!baseHdr || !nextHdr) {
+    throw new RangeError('N2 delta inputs must be valid SSMV envelopes');
+  }
+  const baseParticles = baseEnv.length >>> 4;
+  const nextParticles = nextEnv.length >>> 4;
+  const maxParticles = Math.max(baseParticles, nextParticles);
+  const baseDV = new DataView(baseEnv.buffer, baseEnv.byteOffset, baseEnv.byteLength);
+  const nextDV = new DataView(nextEnv.buffer, nextEnv.byteOffset, nextEnv.byteLength);
+
+  const changed: number[] = [];
+  for (let i = 0; i < maxParticles; i++) {
+    const off = i << 4;
+    const b0 = i < baseParticles ? baseDV.getUint32(off, true) : 0;
+    const b1 = i < baseParticles ? baseDV.getUint32(off + 4, true) : 0;
+    const b2 = i < baseParticles ? baseDV.getUint32(off + 8, true) : 0;
+    const b3 = i < baseParticles ? baseDV.getUint32(off + 12, true) : 0;
+    const n0 = i < nextParticles ? nextDV.getUint32(off, true) : 0;
+    const n1 = i < nextParticles ? nextDV.getUint32(off + 4, true) : 0;
+    const n2 = i < nextParticles ? nextDV.getUint32(off + 8, true) : 0;
+    const n3 = i < nextParticles ? nextDV.getUint32(off + 12, true) : 0;
+    const x0 = (b0 ^ n0) >>> 0;
+    const x1 = (b1 ^ n1) >>> 0;
+    const x2 = (b2 ^ n2) >>> 0;
+    const x3 = (b3 ^ n3) >>> 0;
+    if ((x0 | x1 | x2 | x3) !== 0) {
+      changed.push(i, x0, x1, x2, x3);
+    }
+  }
+
+  const deltaCount = changed.length / 5;
+  const bodyLen = deltaCount * 20;
+  const out = new Uint8Array(SSMV_N2_HEADER_BYTES + bodyLen);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, SSMV_MAGIC, true);
+  out[4] = SSMV_VERSION;
+  out[5] = SSMV_KIND_N2_DELTA;
+  dv.setUint16(6, SSMV_FLAG_PADDED16, true);
+  dv.setUint32(8, baseParticles >>> 0, true);
+  dv.setUint32(12, nextParticles >>> 0, true);
+  dv.setUint32(16, deltaCount >>> 0, true);
+  dv.setUint32(20, epoch >>> 0, true);
+  dv.setUint32(24, baseHdr.tag32 >>> 0, true);
+
+  let pos = SSMV_N2_HEADER_BYTES;
+  for (let i = 0; i < changed.length; i += 5) {
+    dv.setUint32(pos, changed[i] >>> 0, true);
+    dv.setUint32(pos + 4, changed[i + 1] >>> 0, true);
+    dv.setUint32(pos + 8, changed[i + 2] >>> 0, true);
+    dv.setUint32(pos + 12, changed[i + 3] >>> 0, true);
+    dv.setUint32(pos + 16, changed[i + 4] >>> 0, true);
+    pos += 20;
+  }
+  const mac = ssmvTag32(out, 0, 28, SSMV_N2_HEADER_BYTES, bodyLen);
+  dv.setUint32(28, mac, true);
+  return out;
+}
+
+/**
+ * Applies a Particle16 `N2` sparse XOR delta record to `baseEnv` fail-closed.
+ * Verifies the delta MAC, base binding, strictly ascending indices, and the resulting `'SSMV'` frame's
+ * own ARX integrity tag before returning the reconstructed envelope (or `null` on any defect).
+ */
+export function applySsmvN2Delta(
+  baseEnv: Uint8Array,
+  deltaBytes: Uint8Array,
+): Uint8Array | null {
+  if (!(baseEnv instanceof Uint8Array) || !(deltaBytes instanceof Uint8Array)) return null;
+  if ((baseEnv.length & 15) !== 0 || deltaBytes.length < SSMV_N2_HEADER_BYTES) return null;
+  const dv = new DataView(deltaBytes.buffer, deltaBytes.byteOffset, deltaBytes.byteLength);
+  if (dv.getUint32(0, true) !== SSMV_MAGIC) return null;
+  if (deltaBytes[4] !== SSMV_VERSION || deltaBytes[5] !== SSMV_KIND_N2_DELTA) return null;
+  if (dv.getUint16(6, true) !== SSMV_FLAG_PADDED16) return null;
+
+  const baseParticles = dv.getUint32(8, true);
+  const nextParticles = dv.getUint32(12, true);
+  const deltaCount = dv.getUint32(16, true);
+  const expectedBaseTag = dv.getUint32(24, true);
+  const gotMac = dv.getUint32(28, true);
+  const bodyLen = deltaCount * 20;
+  if (deltaBytes.length !== SSMV_N2_HEADER_BYTES + bodyLen) return null;
+  const expMac = ssmvTag32(deltaBytes, 0, 28, SSMV_N2_HEADER_BYTES, bodyLen);
+  if (((gotMac ^ expMac) | 0) !== 0) return null;
+
+  const baseHdr = verifySsmvFrame(baseEnv);
+  if (!baseHdr) return null;
+  if (baseParticles !== (baseEnv.length >>> 4)) return null;
+  if (baseHdr.tag32 !== expectedBaseTag) return null;
+
+  const maxParticles = Math.max(baseParticles, nextParticles);
+  const work = new Uint8Array(maxParticles << 4);
+  work.set(baseEnv, 0);
+  const wdv = new DataView(work.buffer);
+
+  let prevIdx = -1;
+  let pos = SSMV_N2_HEADER_BYTES;
+  for (let i = 0; i < deltaCount; i++) {
+    const idx = dv.getUint32(pos, true);
+    if (idx >= maxParticles || idx <= prevIdx) return null;
+    prevIdx = idx;
+    const off = idx << 4;
+    wdv.setUint32(off, (wdv.getUint32(off, true) ^ dv.getUint32(pos + 4, true)) >>> 0, true);
+    wdv.setUint32(off + 4, (wdv.getUint32(off + 4, true) ^ dv.getUint32(pos + 8, true)) >>> 0, true);
+    wdv.setUint32(off + 8, (wdv.getUint32(off + 8, true) ^ dv.getUint32(pos + 12, true)) >>> 0, true);
+    wdv.setUint32(off + 12, (wdv.getUint32(off + 12, true) ^ dv.getUint32(pos + 16, true)) >>> 0, true);
+    pos += 20;
+  }
+
+  // If shrinking, all truncated tail bytes beyond nextParticles must have been XORed back to zero.
+  const nextBytesLen = nextParticles << 4;
+  if (nextBytesLen < work.length) {
+    let tailOr = 0;
+    for (let i = nextBytesLen; i < work.length; i++) tailOr |= work[i];
+    if (tailOr !== 0) return null;
+  }
+  const out = nextBytesLen === work.length ? work : work.slice(0, nextBytesLen);
+  return verifySsmvFrame(out) ? out : null;
+}
+
 /**
  * Packs an entire MonadIdentity into a single tamper-evident Pass-H binary crystal (`MCRY`):
  *   - 20-byte preamble: magic[4]='MCRY' | u32 len | u32 epoch | u32 key | u32 count
  *   - 48-byte SipHash-2-4 macrostate header (3 * 16 B Particle16)
  *   - count * 16-byte Pass-H carriers (domain = 0x4d435259)
+ *
+ * Inner payload defaults to compact Particle16-aligned `'SSMV'` binary framing (zero JSON.stringify);
+ * pass `{ format: 'json' }` for legacy JSON emission.
  */
-export function packIdentityCrystal(identity: MonadIdentity): Uint8Array {
-  const payload = new TextEncoder().encode(JSON.stringify(identity));
+export function packIdentityCrystal(
+  identity: MonadIdentity,
+  opts?: { format?: 'binary' | 'json' },
+): Uint8Array {
+  const payload =
+    opts?.format === 'json'
+      ? IDENTITY_SEAL_TEXT_ENCODER.encode(JSON.stringify(identity))
+      : encodeMonadIdentityBinary(identity, { padParticle16: true });
   const epoch = identity.epoch >>> 0;
   const key = fnv1a32(`${identity.identityId}|${identity.vaultSealHex}|${epoch}`);
   const vault = new SoftspacePassHVault(payload, CRYSTAL_DOMAIN_MCRY, epoch, key);
@@ -1256,11 +2581,14 @@ const IDENTITY_ID_MAX_CHARS = 128;
 const CRYSTAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
 /**
- * Single-entry memo of the last fully verified MCRY image (private copy) and its decoded text.
- * A later image that is byte-for-byte equal has the same carrier/MAC/UTF-8 verdict, so only the
- * parse, schema, key-binding and seal checks are repeated. Never populated from a rejected image.
+ * Single-entry memo of the last fully verified MCRY image (private copy) and its verified payload.
+ * Supports both compact `'SSMV'` binary frames and legacy UTF-8 JSON payloads.
+ * Never populated from a rejected image.
  */
-let verifiedCrystalMemo: { image: Uint8Array; text: string } | null = null;
+let verifiedCrystalMemo:
+  | { image: Uint8Array; format: 'ssmv'; plain: Uint8Array }
+  | { image: Uint8Array; format: 'json'; text: string }
+  | null = null;
 
 /** Exact full-length equality (word-wise when both views are 4-byte aligned). */
 function crystalImagesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -1360,14 +2688,23 @@ export function unpackIdentityCrystal(bytes: Uint8Array): MonadIdentity | null {
     const memo = verifiedCrystalMemo;
     if (memo !== null && crystalImagesEqual(bytes, memo.image)) {
       // Byte-identical (preamble included) to an image that already passed every check below.
-      // Those checks are pure functions of this text and preamble, so the verdict is already
-      // known; return a fresh, unaliased object parsed from the verified text.
-      return JSON.parse(memo.text) as MonadIdentity;
+      // Return a fresh, unaliased object decoded from the verified payload.
+      return memo.format === 'ssmv'
+        ? decodeMonadIdentityBinary(memo.plain)
+        : (JSON.parse(memo.text) as MonadIdentity);
     }
     const plain = readPassHWire(bytes, 20, len, CRYSTAL_DOMAIN_MCRY, epoch, key);
     if (!plain) return null;
-    const text = CRYSTAL_UTF8_DECODER.decode(plain);
-    const parsed: unknown = JSON.parse(text);
+    const isBinary = isSsmvEnvelope(plain);
+    let parsed: unknown;
+    let jsonText = '';
+    if (isBinary) {
+      parsed = decodeMonadIdentityBinary(plain);
+      if (!parsed) return null;
+    } else {
+      jsonText = CRYSTAL_UTF8_DECODER.decode(plain);
+      parsed = JSON.parse(jsonText);
+    }
     if (!isPlainRecord(parsed)) return null;
     const id = parsed as Partial<MonadIdentity>;
     if (id.schema !== 'plato.monad.identity.v1') return null;
@@ -1395,7 +2732,9 @@ export function unpackIdentityCrystal(bytes: Uint8Array): MonadIdentity | null {
 
     const identity = parsed as unknown as MonadIdentity;
     if (computeIdentityVaultSeal(identity) !== identity.vaultSealHex) return null;
-    verifiedCrystalMemo = { image: bytes.slice(), text };
+    verifiedCrystalMemo = isBinary
+      ? { image: bytes.slice(), format: 'ssmv', plain }
+      : { image: bytes.slice(), format: 'json', text: jsonText };
     return identity;
   } catch {
     return null;

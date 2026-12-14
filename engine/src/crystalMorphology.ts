@@ -35,9 +35,16 @@ import {
 import {
   MAX_MONAD_PATHWAYS,
   MAX_SAVED_IR_MODULES,
+  SSMV_KIND_SCREEN_COORD,
+  SSMV_KIND_SOVEREIGN_OVERLAY,
+  SsmvReader,
+  SsmvWriter,
+  applySsmvN2Delta,
   composePathways,
   computeConceptSpectrum,
   computeIdentityVaultSeal,
+  encodeSsmvN2Delta,
+  isSsmvEnvelope,
   resealMonadPathway,
   computeStageProgress,
   packIdentityCrystal,
@@ -45,6 +52,7 @@ import {
   selfTrainPathwayN5,
   spectrumCosine,
   unpackIdentityCrystal,
+  verifySsmvFrame,
   type MonadIdentity,
   type MonadPathway,
   type PathwayDynamicsLaw,
@@ -1191,26 +1199,259 @@ export function growCrystalAutopoieticallyN5(
   };
 }
 
-// ── 4. Voluntary Exact Twin Screen Coordinate Codec (Pass-H `SCOO` Seal) ────
+// ── 4. Voluntary Exact Twin Screen Coordinate Codec (Pass-H `SCOO` + 'SSMV' Binary Seal) ─
+
+const SCOO_TEXT_ENCODER = new TextEncoder();
+const SCOO_TEXT_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+
+const TEX_ENUM: readonly CrystalTypographyHabit['texture'][] = ['pure', 'hand', 'chalk', 'blueprint', 'glow'];
+const FIELD_KIND_ENUM: readonly ScreenWorldSnapshot['fieldKind'][] = ['stillness', 'manifold'];
+const WORLD_LAW_ENUM: readonly (PathwayDynamicsLaw | 'harmonic')[] = [
+  'fluid', 'orbital', 'wave', 'membrane', 'lattice', 'dipole', 'vortex', 'flock', 'ballistic', 'helix', 'sculpture', 'harmonic',
+];
+const WORLD_SHELL_ENUM: readonly PathwayShell[] = ['open', 'tumbler', 'goblet', 'bowl', 'flask', 'sphere', 'torus', 'horizon'];
+const WORLD_TOPO_ENUM: readonly RenderTopology[] = ['vessel', 'continuum', 'surface', 'ribbon', 'lattice', 'filaments', 'orbit', 'sculpture'];
+const OPT_QUALITY_ENUM: readonly ScreenWorldSnapshot['opticalQuality'][] = ['kb', 'hd', '4k'];
 
 function bytesToB64(bytes: Uint8Array): string {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  if (typeof btoa === 'function') return btoa(bin);
-  return Buffer.from(bytes).toString('base64');
+  if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  }
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + 0x8000))));
+  }
+  return btoa(chunks.join(''));
 }
 
 function b64ToBytes(b64: string): Uint8Array | null {
   try {
     const clean = b64.trim().replace(/-/g, '+').replace(/_/g, '/');
     const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
-    if (typeof atob === 'function') {
-      const bin = atob(padded);
-      const out = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-      return out;
+    if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+      const buf = Buffer.from(padded, 'base64');
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
     }
-    return new Uint8Array(Buffer.from(padded, 'base64'));
+    const bin = atob(padded);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function writeTypographyBinary(w: SsmvWriter, t: CrystalTypographyHabit): void {
+  w.enumOrStr(t.texture, TEX_ENUM);
+  w.f64(t.weight);
+  w.f64(t.slant);
+  w.f64(t.scaleMult);
+  w.f64(t.tracking);
+  w.f64Fixed(t.promptRgb, 3);
+  w.f64Fixed(t.replyRgb, 3);
+  w.f64(t.glow);
+}
+
+function readTypographyBinary(r: SsmvReader): CrystalTypographyHabit {
+  return {
+    texture: r.enumOrStr(TEX_ENUM),
+    weight: r.f64(),
+    slant: r.f64(),
+    scaleMult: r.f64(),
+    tracking: r.f64(),
+    promptRgb: r.f64Fixed(3) as [number, number, number],
+    replyRgb: r.f64Fixed(3) as [number, number, number],
+    glow: r.f64(),
+  };
+}
+
+function writeHabitBinary(w: SsmvWriter, h: CrystalHabit): void {
+  w.u32(h.phaseCoord >>> 0);
+  w.varU32(h.monolayers >>> 0);
+  w.varU32(h.symmetryOrder >>> 0);
+  w.varU32(h.ringCount >>> 0);
+  w.u8(h.chirality === 1 ? 1 : 0);
+  w.f64(h.facetSharpness);
+  w.f64(h.phaseAngleRad);
+  w.f64(h.dispersionIor);
+  w.f64Fixed(h.primaryRgb, 3);
+  w.f64Fixed(h.secondaryRgb, 3);
+  w.f64Fixed(h.causticRgb, 3);
+  w.f64Fixed(h.accentRgb, 3);
+  writeTypographyBinary(w, h.typography);
+  w.str(h.opticalEvolution.policyWordHex);
+  w.f64(h.opticalEvolution.coherenceGain);
+  w.f64(h.opticalEvolution.dispersionStrength);
+  w.f64(h.opticalEvolution.surfaceRoughness);
+  w.f64(h.opticalEvolution.causticSharpness);
+  w.f64(h.opticalEvolution.opticalFitness);
+  w.str(h.expressiveEvolution.voiceWordHex);
+  w.f64(h.expressiveEvolution.cadenceClarity);
+  w.f64(h.expressiveEvolution.structuralPrecision);
+  w.f64(h.expressiveEvolution.expressiveDepth);
+  w.f64(h.expressiveEvolution.expressiveFitness);
+  w.strArray(h.expressiveEvolution.synthesizedMotifs);
+}
+
+function readHabitBinary(r: SsmvReader): CrystalHabit {
+  const phaseCoord = r.u32();
+  const monolayers = r.varU32();
+  const symmetryOrder = r.varU32();
+  const ringCount = r.varU32();
+  const chByte = r.u8();
+  if (chByte !== 0 && chByte !== 1) throw new RangeError('ssmv chirality');
+  const chirality: 1 | -1 = chByte === 1 ? 1 : -1;
+  const facetSharpness = r.f64();
+  const phaseAngleRad = r.f64();
+  const dispersionIor = r.f64();
+  const primaryRgb = r.f64Fixed(3) as [number, number, number];
+  const secondaryRgb = r.f64Fixed(3) as [number, number, number];
+  const causticRgb = r.f64Fixed(3) as [number, number, number];
+  const accentRgb = r.f64Fixed(3) as [number, number, number];
+  const typography = readTypographyBinary(r);
+  const opticalEvolution: OpticalEvolutionState = {
+    policyWordHex: r.str(),
+    coherenceGain: r.f64(),
+    dispersionStrength: r.f64(),
+    surfaceRoughness: r.f64(),
+    causticSharpness: r.f64(),
+    opticalFitness: r.f64(),
+  };
+  const expressiveEvolution: ExpressiveEvolutionState = {
+    voiceWordHex: r.str(),
+    cadenceClarity: r.f64(),
+    structuralPrecision: r.f64(),
+    expressiveDepth: r.f64(),
+    expressiveFitness: r.f64(),
+    synthesizedMotifs: r.strArray(256),
+  };
+  return {
+    phaseCoord,
+    monolayers,
+    symmetryOrder,
+    ringCount,
+    chirality,
+    facetSharpness,
+    phaseAngleRad,
+    dispersionIor,
+    primaryRgb,
+    secondaryRgb,
+    causticRgb,
+    accentRgb,
+    typography,
+    opticalEvolution,
+    expressiveEvolution,
+  };
+}
+
+function writeWorldBinary(w: SsmvWriter, world: ScreenWorldSnapshot): void {
+  w.enumOrStr(world.fieldKind, FIELD_KIND_ENUM);
+  w.enumOrStr(world.law, WORLD_LAW_ENUM);
+  w.enumOrStr(world.shell, WORLD_SHELL_ENUM);
+  w.u8(world.shellVisible ? 1 : 0);
+  w.enumOrStr(world.renderTopology, WORLD_TOPO_ENUM);
+  w.enumOrStr(world.opticalQuality, OPT_QUALITY_ENUM);
+  w.f64(world.yaw);
+  w.f64(world.pitch);
+  w.f64(world.zoom);
+  w.f64(world.angle);
+  w.f64(world.liftY);
+  w.f64(world.simTime);
+  w.f64(world.latEpoch);
+  w.f64(world.symmetry);
+  w.f64(world.curl);
+  w.varU32(world.palette.length);
+  for (let i = 0; i < world.palette.length; i++) w.f64Fixed(world.palette[i], 3);
+}
+
+function readWorldBinary(r: SsmvReader): ScreenWorldSnapshot {
+  const fieldKind = r.enumOrStr(FIELD_KIND_ENUM);
+  const law = r.enumOrStr(WORLD_LAW_ENUM);
+  const shell = r.enumOrStr(WORLD_SHELL_ENUM);
+  const visByte = r.u8();
+  if (visByte !== 0 && visByte !== 1) throw new RangeError('ssmv shellVisible');
+  const renderTopology = r.enumOrStr(WORLD_TOPO_ENUM);
+  const opticalQuality = r.enumOrStr(OPT_QUALITY_ENUM);
+  const yaw = r.f64();
+  const pitch = r.f64();
+  const zoom = r.f64();
+  const angle = r.f64();
+  const liftY = r.f64();
+  const simTime = r.f64();
+  const latEpoch = r.f64();
+  const symmetry = r.f64();
+  const curl = r.f64();
+  const palLen = r.varU32();
+  if (palLen > 256) throw new RangeError('ssmv world palette ceiling');
+  const palette: [number, number, number][] = new Array(palLen);
+  for (let i = 0; i < palLen; i++) palette[i] = r.f64Fixed(3) as [number, number, number];
+  return {
+    fieldKind,
+    law,
+    shell,
+    shellVisible: visByte === 1,
+    renderTopology,
+    opticalQuality,
+    yaw,
+    pitch,
+    zoom,
+    angle,
+    liftY,
+    simTime,
+    latEpoch,
+    symmetry,
+    curl,
+    palette,
+  };
+}
+
+/**
+ * Encodes a `ScreenCoordinateEnvelope` + raw `MCRY` bytes into a compact Particle16-aligned `'SSMV'`
+ * binary envelope (eliminating Base64 inflation and outer `JSON.stringify`).
+ */
+export function encodeScreenCoordinateBinary(
+  envelope: Omit<ScreenCoordinateEnvelope, 'identityCrystalB64'> & { identityCrystalB64?: string },
+  crystalBytes: Uint8Array,
+  opts: { padParticle16?: boolean } = {},
+): Uint8Array {
+  const w = new SsmvWriter(1024 + crystalBytes.length);
+  w.str(envelope.coordId);
+  w.str(envelope.createdAt);
+  writeHabitBinary(w, envelope.habit);
+  writeWorldBinary(w, envelope.world);
+  writeTypographyBinary(w, envelope.textStyle);
+  w.bytes(crystalBytes);
+  return w.finish(SSMV_KIND_SCREEN_COORD, opts.padParticle16 !== false);
+}
+
+/**
+ * Decodes and verifies a binary `'SSMV'` screen coordinate envelope fail-closed.
+ * Returns `null` on any altered bit, truncated frame, or structural violation.
+ */
+export function decodeScreenCoordinateBinary(
+  bytes: Uint8Array,
+): { envelope: ScreenCoordinateEnvelope; crystalBytes: Uint8Array } | null {
+  const hdr = verifySsmvFrame(bytes, SSMV_KIND_SCREEN_COORD);
+  if (!hdr) return null;
+  try {
+    const r = new SsmvReader(bytes, hdr.payloadOffset, hdr.payloadOffset + hdr.payloadLen);
+    const coordId = r.str();
+    const createdAt = r.str();
+    const habit = readHabitBinary(r);
+    const world = readWorldBinary(r);
+    const textStyle = readTypographyBinary(r);
+    const crystalBytes = r.bytes();
+    r.assertEnd();
+    const envelope: ScreenCoordinateEnvelope = {
+      schema: 'plato.crystal.coordinate.v1',
+      coordId,
+      createdAt,
+      habit,
+      world,
+      textStyle,
+      identityCrystalB64: bytesToB64(crystalBytes),
+    };
+    return { envelope, crystalBytes };
   } catch {
     return null;
   }
@@ -1234,20 +1475,21 @@ function isFiniteNumber(v: unknown): v is number {
 /**
  * Packs a complete screen + crystal state into a tamperproof Pass-H `SCOO` binary coordinate
  * so two distinct vessels can render bit-identical reality BY CHOICE (fail-closed on 1-bit tamper).
+ * Inner payload defaults to compact Particle16-aligned `'SSMV'` binary framing (zero Base64 inflation);
+ * pass `{ format: 'json' }` for legacy JSON emission.
  */
 export function packScreenCoordinate(
   identity: MonadIdentity,
   world: ScreenWorldSnapshot,
-  textStyle?: CrystalTypographyHabit
+  textStyle?: CrystalTypographyHabit,
+  opts?: { format?: 'binary' | 'json' },
 ): { coordId: string; bytes: Uint8Array; envelope: ScreenCoordinateEnvelope } {
   const habit = projectCrystalHabit(identity);
-  const crystalBytes = packIdentityCrystal(identity);
+  const useJson = opts?.format === 'json';
+  const crystalBytes = packIdentityCrystal(identity, useJson ? { format: 'json' } : undefined);
   const identityCrystalB64 = bytesToB64(crystalBytes);
   const createdAt = new Date().toISOString();
-  const rawDigest = `${identity.vaultSealHex}|${habit.phaseCoord}|${world.fieldKind}|${world.law}|${world.yaw.toFixed(4)}|${world.pitch.toFixed(4)}|${world.simTime.toFixed(3)}`;
-  const h1 = fnv1a32(rawDigest).toString(16).padStart(8, '0');
-  const h2 = fnv1a32('coord:' + rawDigest).toString(16).padStart(8, '0');
-  const coordId = `${h1}${h2.slice(0, 4)}`; // crisp 12-hex-char shareable coordinate
+  const coordId = screenCoordinateId(identity.vaultSealHex, habit.phaseCoord, world);
 
   const envelope: ScreenCoordinateEnvelope = {
     schema: 'plato.crystal.coordinate.v1',
@@ -1259,10 +1501,12 @@ export function packScreenCoordinate(
     identityCrystalB64,
   };
 
-  const jsonBytes = new TextEncoder().encode(JSON.stringify(envelope));
+  const payloadBytes = useJson
+    ? SCOO_TEXT_ENCODER.encode(JSON.stringify(envelope))
+    : encodeScreenCoordinateBinary(envelope, crystalBytes, { padParticle16: true });
   const epoch = (habit.phaseCoord & 0xffff) >>> 0;
   const key = fnv1a32(coordId);
-  const vault = new SoftspacePassHVault(jsonBytes, SCREEN_COORD_DOMAIN, epoch, key);
+  const vault = new SoftspacePassHVault(payloadBytes, SCREEN_COORD_DOMAIN, epoch, key);
 
   const out = new Uint8Array(20 + 48 + vault.count * 16);
   const dv = new DataView(out.buffer);
@@ -1294,6 +1538,7 @@ export function packScreenCoordinate(
 
 /**
  * Unpacks and verifies a Pass-H `SCOO` screen coordinate fail-closed.
+ * Supports both compact `'SSMV'` binary coordinates and legacy JSON coordinates.
  * Verifies BOTH the outer `SCOO` SipHash-2-4 carrier vault AND the inner `MCRY` identity crystal!
  */
 export function unpackScreenCoordinate(
@@ -1314,12 +1559,24 @@ export function unpackScreenCoordinate(
   try {
     const plain = readPassHWire(bytes, 20, len, SCREEN_COORD_DOMAIN, epoch, key);
     if (!plain) return null;
-    const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(plain));
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
-    const env = parsed as ScreenCoordinateEnvelope;
+
+    let env: ScreenCoordinateEnvelope;
+    let cryBytes: Uint8Array | null = null;
+    if (isSsmvEnvelope(plain)) {
+      const dec = decodeScreenCoordinateBinary(plain);
+      if (!dec) return null;
+      env = dec.envelope;
+      cryBytes = dec.crystalBytes;
+    } else {
+      const parsed: unknown = JSON.parse(SCOO_TEXT_DECODER.decode(plain));
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+      env = parsed as ScreenCoordinateEnvelope;
+      if (typeof env.identityCrystalB64 !== 'string' || env.identityCrystalB64.length === 0) return null;
+      cryBytes = b64ToBytes(env.identityCrystalB64);
+    }
+
     if (env.schema !== 'plato.crystal.coordinate.v1') return null;
     if (typeof env.coordId !== 'string' || !/^[0-9a-f]{12}$/.test(env.coordId)) return null;
-    if (typeof env.identityCrystalB64 !== 'string' || env.identityCrystalB64.length === 0) return null;
     const habit = env.habit as CrystalHabit | undefined;
     const world = env.world as ScreenWorldSnapshot | undefined;
     if (!habit || typeof habit !== 'object' || !Number.isInteger(habit.phaseCoord) || habit.phaseCoord < 0) return null;
@@ -1337,9 +1594,8 @@ export function unpackScreenCoordinate(
 
     if (fnv1a32(env.coordId) !== key) return null;
     if ((habit.phaseCoord & 0xffff) >>> 0 !== epoch) return null;
-
-    const cryBytes = b64ToBytes(env.identityCrystalB64);
     if (!cryBytes) return null;
+
     const identity = unpackIdentityCrystal(cryBytes);
     if (!identity) return null;
 
@@ -2435,3 +2691,185 @@ export function isSovereignOverlay(v: unknown): v is SovereignOverlay {
       (r as OverlayRecord).value !== undefined && (r as OverlayRecord).value !== null
   );
 }
+
+/**
+ * Encodes a `SovereignOverlay` into a compact, deterministic, Particle16-aligned `'SSMV'` binary
+ * envelope (kind = 3) with zero `JSON.stringify` overhead and an ARX integrity tag.
+ */
+export function encodeSovereignOverlayBinary(
+  overlay: SovereignOverlay,
+  opts: { padParticle16?: boolean } = {},
+): Uint8Array {
+  const p = overlay.personal;
+  const w = new SsmvWriter(512 + overlay.records.length * 384);
+  let mask = 0;
+  if (p.lockedCoordinateId !== null) mask |= 1;
+  if (p.opticalEvolution !== undefined) mask |= 2;
+  if (p.expressiveEvolution !== undefined) mask |= 4;
+  if (p.triAxis !== undefined) mask |= 8;
+  w.u8(mask);
+  w.str(p.identityId);
+  w.str(p.createdAt);
+  w.str(p.updatedAt);
+  w.str(p.personalSaltHex);
+  w.u32(p.phase0 >>> 0);
+  w.u32(p.phaseCurrent >>> 0);
+  w.varU32(p.monolayers >>> 0);
+  w.f64Fixed(p.habitSpectrum32, 32);
+  w.varU32(p.autopoieticGrowths >>> 0);
+  if ((mask & 1) !== 0) w.str(p.lockedCoordinateId!);
+  w.varU32(p.epochs >>> 0);
+  w.varU32(p.imprints >>> 0);
+  w.varU32(p.selfTrainBranches >>> 0);
+  w.str(p.virtualHorizon);
+  w.varU32(p.internetAbsorptions >>> 0);
+  if ((mask & 2) !== 0) {
+    const o = p.opticalEvolution!;
+    w.str(o.policyWordHex);
+    w.f64(o.coherenceGain);
+    w.f64(o.dispersionStrength);
+    w.f64(o.surfaceRoughness);
+    w.f64(o.causticSharpness);
+    w.f64(o.opticalFitness);
+  }
+  if ((mask & 4) !== 0) {
+    const e = p.expressiveEvolution!;
+    w.str(e.voiceWordHex);
+    w.f64(e.cadenceClarity);
+    w.f64(e.structuralPrecision);
+    w.f64(e.expressiveDepth);
+    w.f64(e.expressiveFitness);
+    w.strArray(e.synthesizedMotifs);
+  }
+  if ((mask & 8) !== 0) {
+    const t = p.triAxis!;
+    w.str(t.softerspacesExplored);
+    w.varU32(t.nestedGenerations >>> 0);
+    w.f64(t.capabilityFitness);
+    w.f64(t.expressiveFitness);
+    w.f64(t.opticalFitness);
+    w.varU32(t.paretoCommits >>> 0);
+    w.varU32(t.unfoldedZeroResidual >>> 0);
+  }
+
+  w.varU32(overlay.records.length);
+  for (let i = 0; i < overlay.records.length; i++) {
+    const r = overlay.records[i];
+    w.enumOrStr(r.kind, OVERLAY_RECORD_KINDS);
+    w.str(r.id);
+    if (r.revises !== null) {
+      w.u8(1);
+      w.str(r.revises);
+    } else {
+      w.u8(0);
+    }
+    w.genericValue(r.value);
+  }
+  return w.finish(SSMV_KIND_SOVEREIGN_OVERLAY, opts.padParticle16 !== false);
+}
+
+/** Decodes and verifies a binary `'SSMV'` `SovereignOverlay` envelope fail-closed (`null` on any defect). */
+export function decodeSovereignOverlayBinary(bytes: Uint8Array): SovereignOverlay | null {
+  const hdr = verifySsmvFrame(bytes, SSMV_KIND_SOVEREIGN_OVERLAY);
+  if (!hdr) return null;
+  try {
+    const r = new SsmvReader(bytes, hdr.payloadOffset, hdr.payloadOffset + hdr.payloadLen);
+    const mask = r.u8();
+    if ((mask & ~15) !== 0) return null;
+    const identityId = r.str();
+    const createdAt = r.str();
+    const updatedAt = r.str();
+    const personalSaltHex = r.str();
+    const phase0 = r.u32();
+    const phaseCurrent = r.u32();
+    const monolayers = r.varU32();
+    const habitSpectrum32 = r.f64Fixed(32);
+    const autopoieticGrowths = r.varU32();
+    const lockedCoordinateId = (mask & 1) !== 0 ? r.str() : null;
+    const epochs = r.varU32();
+    const imprints = r.varU32();
+    const selfTrainBranches = r.varU32();
+    const virtualHorizon = r.str();
+    const internetAbsorptions = r.varU32();
+    const personal: SovereignPersonalState = {
+      identityId,
+      createdAt,
+      updatedAt,
+      personalSaltHex,
+      phase0,
+      phaseCurrent,
+      monolayers,
+      habitSpectrum32,
+      autopoieticGrowths,
+      lockedCoordinateId,
+      epochs,
+      imprints,
+      selfTrainBranches,
+      virtualHorizon,
+      internetAbsorptions,
+    };
+    if ((mask & 2) !== 0) {
+      personal.opticalEvolution = {
+        policyWordHex: r.str(),
+        coherenceGain: r.f64(),
+        dispersionStrength: r.f64(),
+        surfaceRoughness: r.f64(),
+        causticSharpness: r.f64(),
+        opticalFitness: r.f64(),
+      };
+    }
+    if ((mask & 4) !== 0) {
+      personal.expressiveEvolution = {
+        voiceWordHex: r.str(),
+        cadenceClarity: r.f64(),
+        structuralPrecision: r.f64(),
+        expressiveDepth: r.f64(),
+        expressiveFitness: r.f64(),
+        synthesizedMotifs: r.strArray(256),
+      };
+    }
+    if ((mask & 8) !== 0) {
+      personal.triAxis = {
+        softerspacesExplored: r.str(),
+        nestedGenerations: r.varU32(),
+        capabilityFitness: r.f64(),
+        expressiveFitness: r.f64(),
+        opticalFitness: r.f64(),
+        paretoCommits: r.varU32(),
+        unfoldedZeroResidual: r.varU32(),
+      };
+    }
+
+    const recCount = r.varU32();
+    if (recCount > 65536) return null;
+    const records: OverlayRecord[] = new Array(recCount);
+    for (let i = 0; i < recCount; i++) {
+      const kind = r.enumOrStr(OVERLAY_RECORD_KINDS);
+      const id = r.str();
+      const hasRev = r.u8();
+      if (hasRev !== 0 && hasRev !== 1) return null;
+      const revises = hasRev === 1 ? r.str() : null;
+      const value = r.genericValue();
+      records[i] = { kind, id, revises, value };
+    }
+    r.assertEnd();
+    const out: SovereignOverlay = { schema: SOVEREIGN_OVERLAY_SCHEMA, personal, records };
+    return isSovereignOverlay(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Decodes either a compact `'SSMV'` binary `SovereignOverlay` or a legacy UTF-8 JSON overlay fail-closed. */
+export function decodeSovereignOverlayEnvelope(bytes: Uint8Array): SovereignOverlay | null {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return null;
+  if (isSsmvEnvelope(bytes)) return decodeSovereignOverlayBinary(bytes);
+  try {
+    const parsed: unknown = JSON.parse(SCOO_TEXT_DECODER.decode(bytes));
+    return isSovereignOverlay(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export { encodeSsmvN2Delta, applySsmvN2Delta };

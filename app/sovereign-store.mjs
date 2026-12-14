@@ -41,6 +41,15 @@ export function defaultDataDir() {
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+function probeNativeAquariusLib(nativeLibDir) {
+  if (!nativeLibDir) return { available: false, libraryName: null };
+  const libName = platform() === 'darwin' ? 'libaquarius.dylib' : 'libaquarius.so';
+  const candidate = join(nativeLibDir, libName);
+  return existsSync(candidate)
+    ? { available: true, libraryName: libName }
+    : { available: false, libraryName: null };
+}
+
 function writeAtomic(path, data, mode = 0o600) {
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, data, { mode });
@@ -60,8 +69,11 @@ export function createSovereignStore({
   engine,
   fetchImpl = globalThis.fetch,
   legacyIdentityPath = null,
+  overlayCore = null,
+  nativeLibDir = null,
 }) {
   const { morphology: M, pathways: P, vaultFile: V } = engine;
+  const nativeLib = probeNativeAquariusLib(nativeLibDir);
   const canonicalDir = join(dataDir, 'canonical');
   const overlayDir = join(dataDir, 'overlay');
   const activePath = join(canonicalDir, 'ACTIVE.json');
@@ -82,6 +94,10 @@ export function createSovereignStore({
     legacyJsonImports: 0,
     explicitJsonExports: 0,
     inRamCacheHits: 0,
+    accelBackend: overlayCore && overlayCore.backend === 'wasm' ? 'wasm' : 'js-fallback',
+    wasmImportCount: overlayCore ? overlayCore.importCount : 0,
+    nativeLibAvailable: nativeLib.available,
+    nativeLibName: nativeLib.libraryName,
   };
 
   const readActive = () => {
@@ -153,6 +169,9 @@ export function createSovereignStore({
   let overlayError = null;
   try {
     overlay = V.SovereignVaultFile.open(overlayDir);
+    if (overlay && overlay.vault && typeof overlay.vault.accelBackend === 'string') {
+      persistence.accelBackend = overlay.vault.accelBackend;
+    }
   } catch (err) {
     overlayError = err instanceof Error ? err.message : String(err);
   }
@@ -325,7 +344,15 @@ export function createSovereignStore({
         upstream: { url: upstream, ...lastCheck },
         adoptions: history.slice(),
         overlay: overlay
-          ? { epoch: overlay.vault.epoch, ...overlay.vault.stats, bytesWritten: overlay.store.bytesWritten, recoveredJournal: overlay.recovered, fresh: overlay.fresh }
+          ? {
+              epoch: overlay.vault.epoch,
+              ...overlay.vault.stats,
+              accelBackend: overlay.vault.accelBackend ?? persistence.accelBackend,
+              nativeLibAvailable: nativeLib.available,
+              bytesWritten: overlay.store.bytesWritten,
+              recoveredJournal: overlay.recovered,
+              fresh: overlay.fresh,
+            }
           : { error: overlayError },
         persistence: { ...persistence },
       };
@@ -389,6 +416,9 @@ export function createSovereignStore({
         if (!(err && err.constructor && err.constructor.name === 'OverlayVaultFull')) throw err;
         // The slab is full: one O(n) compaction into a larger slab, then the same overlay again
         overlay.vault = overlay.vault.compact(overlay.store.key, err.needBytes);
+        if (typeof overlay.vault.accelBackend === 'string') {
+          persistence.accelBackend = overlay.vault.accelBackend;
+        }
         overlay.store.rewrite(overlay.vault);
         transactions = overlay.vault.applyOverlay(next);
       }
