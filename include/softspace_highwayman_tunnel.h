@@ -2,7 +2,7 @@
 #define SOFTSPACE_HIGHWAYMAN_TUNNEL_H
 
 /*
- * Canonical Highwayman Quartet, 16 KiB L1d RCU Blackboard & GPU<->CPU Softspace Tunnel
+ * Canonical Highwayman Quartet, 16 KiB L1d RCU Blackboard & GPU<->CPU softspace Tunnel
  *
  * Self-contained zero-hot-malloc C11 (and C++11+ compatible) library implementing:
  *   1. 20 B  SsDaatSep20     (0xDA02, IMP-3 ARX MAC32)         — shard / RCU-slot commit seams

@@ -378,7 +378,7 @@ static void hwm_write(const unsigned char *payload, hwm_u32 payload_bytes, const
 }
 `;
 
-// ── Canonical Highwayman Quartet & GPU<->CPU Softspace Tunnel (C11 Parity) ───
+// ── Canonical Highwayman Quartet & GPU<->CPU softspace Tunnel (C11 Parity) ───
 // Byte-exact TypeScript mirror of include/softspace_highwayman_tunnel.h &
 // native/softspace_highwayman_tunnel.c using split-u32 siphash24_128.
 
@@ -827,7 +827,7 @@ export function verifySsz2_728(frame: Uint8Array, sipKey: Uint8Array): boolean {
   return ctEqual(expSip, frame.subarray(SSZ2_728_BYTES - 16, SSZ2_728_BYTES));
 }
 
-// ── GPU<->CPU Softspace Tunnel: T-N2, T-N4 & Roofline Bus-Skip Rule ─────────
+// ── GPU<->CPU softspace Tunnel: T-N2, T-N4 & Roofline Bus-Skip Rule ─────────
 
 export type TunnelBusMode =
   | 'stay_local'
@@ -938,7 +938,7 @@ export function packTunnelN2(
   return { packet, nextWaveEnv, deltaCount };
 }
 
-/** Verify & apply (or involutorily unfold) a T-N2 sparse XOR delta tunnel packet. Fail-closed on tamper. */
+/** Verify & apply (or involutorily unfold) a T-N2 sparse XOR delta tunnel packet. Fail-closed on altered input. */
 export function applyTunnelN2(
   packet: Uint8Array,
   slab: Uint8Array,

@@ -117,6 +117,9 @@ export interface NativeInv003Summary {
   readonly intermediateEgressBytes: number;
   readonly waveEnv: Uint8Array;
   readonly lastDaat: Uint8Array;
+  readonly bbShardsActive: number;
+  readonly bbInternalIpcBytes: number;
+  readonly ssz2Verified: boolean;
 }
 
 export interface NativeResult {
@@ -224,13 +227,22 @@ function parseNativeSingleResponse(raw: Uint8Array, key: Uint8Array, processMs: 
     const intermediateEgressBytes = u32();
     const waveEnv = o.payload.slice(at, at + HWM1_SL2_BYTES); at += HWM1_SL2_BYTES;
     const lastDaat = o.payload.slice(at, at + DAAT20_BYTES); at += DAAT20_BYTES;
+    let bbShardsActive = 0;
+    let bbInternalIpcBytes = 0;
+    let ssz2Verified = false;
+    if (at + 16 <= o.payload.length) {
+      bbShardsActive = u32();
+      bbInternalIpcBytes = u64();
+      ssz2Verified = u32() === 1;
+    }
     const kv = new DataView(key.buffer, key.byteOffset, 16);
     const k0 = kv.getBigUint64(0, true);
     const k1 = kv.getBigUint64(8, true);
     const tsWaveOk = verifyHwm1Sl2(waveEnv, key, k0, k1);
     const tsDaatOk = verifyDaat20(lastDaat, k0, k1);
-    if (!tsWaveOk || !tsDaatOk || !hostVerified || !negEpochOk || intermediateEgressBytes !== 0) {
-      throw new Error('egress refused: INV-003 wave-seam SsHwm1Sl2_88 / SsDaatSep20 verification failed');
+    if (!tsWaveOk || !tsDaatOk || !hostVerified || !negEpochOk || intermediateEgressBytes !== 0 ||
+        bbShardsActive < 1 || bbInternalIpcBytes !== 0 || !ssz2Verified) {
+      throw new Error('egress refused: INV-003 wave-seam SsHwm1Sl2_88 / SsDaatSep20 / SsRcuBlackboard256 verification failed');
     }
     inv003 = {
       hwm1WaveSteps,
@@ -240,6 +252,9 @@ function parseNativeSingleResponse(raw: Uint8Array, key: Uint8Array, processMs: 
       intermediateEgressBytes,
       waveEnv,
       lastDaat,
+      bbShardsActive,
+      bbInternalIpcBytes,
+      ssz2Verified,
     };
   }
 
@@ -457,7 +472,7 @@ export function openNativeSession(): NativeDaemonSession {
 let defaultSession: NativeDaemonSession | undefined;
 let exitHookRegistered = false;
 
-export async function runNativeAsync(q: NativeRequest): Promise<NativeResult> {
+function ensureDefaultSession(): NativeDaemonSession {
   if (!defaultSession || !defaultSession.isOpen) {
     defaultSession = new NativeDaemonSession(nativeHost());
     if (!exitHookRegistered) {
@@ -469,14 +484,15 @@ export async function runNativeAsync(q: NativeRequest): Promise<NativeResult> {
       });
     }
   }
-  return defaultSession.run(q);
+  return defaultSession;
+}
+
+export async function runNativeAsync(q: NativeRequest): Promise<NativeResult> {
+  return ensureDefaultSession().run(q);
 }
 
 export async function runNativeBatchAsync(q: NativeRequest & { readonly batch: readonly (readonly [number, number])[] }): Promise<NativeBatchResult> {
-  if (!defaultSession || !defaultSession.isOpen) {
-    defaultSession = new NativeDaemonSession(nativeHost());
-  }
-  return defaultSession.runBatch(q);
+  return ensureDefaultSession().runBatch(q);
 }
 
 export async function closeDefaultNativeSession(): Promise<void> {

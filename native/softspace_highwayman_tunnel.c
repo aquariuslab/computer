@@ -343,9 +343,9 @@ bool ss_hwm_oracle160_verify(const SsHwm1Oracle160 *o, const uint8_t *payload, s
     return ss_hwm_ct_memeq(exp16, o->siphash128, 16u);
 }
 
-static void merkle_fold16_roots(const uint8_t shard_roots[16][32], uint8_t global_out[32]) {
+static void merkle_fold16_roots(const uint8_t *shard_roots_flat, uint8_t global_out[32]) {
     uint8_t lv[16][32];
-    memcpy(lv, shard_roots, sizeof(lv));
+    memcpy(lv, shard_roots_flat, sizeof(lv));
     for (int n = 16; n > 1; n /= 2) {
         for (int i = 0; i < n / 2; ++i) {
             uint8_t p64[64];
@@ -361,7 +361,7 @@ void ss_ssz2_finalize(SsSsz2_728 *b, const uint8_t sip_key[16]) {
     if (!b || !sip_key) return;
     b->magic = SS_HWM_MAGIC_SSZ2;
     b->shard_groups = SS_HWM_CAVITIES;
-    merkle_fold16_roots(b->shard_roots, b->global_root);
+    merkle_fold16_roots(&b->shard_roots[0][0], b->global_root);
     uint8_t raw[728];
     memcpy(raw, b, 728u);
     ss_hwm_siphash24_128(sip_key, raw, sizeof(*b) - 16u, b->siphash128);
@@ -371,7 +371,7 @@ bool ss_ssz2_verify(const SsSsz2_728 *b, const uint8_t sip_key[16]) {
     if (!b || !sip_key) return false;
     if (b->magic != SS_HWM_MAGIC_SSZ2 || b->shard_groups != SS_HWM_CAVITIES) return false;
     uint8_t g32[32];
-    merkle_fold16_roots(b->shard_roots, g32);
+    merkle_fold16_roots(&b->shard_roots[0][0], g32);
     if (!ss_hwm_ct_memeq(g32, b->global_root, 32u)) return false;
     uint8_t raw[728];
     uint8_t exp16[16];
@@ -1078,9 +1078,9 @@ int main(void) {
     bool n2_rollback_exact = n2_unfold_ok && (memcmp(g_cpu_slab, g_base_slab, sizeof(g_base_slab)) == 0);
     /* Negative control: alter 1 bit of T-N2 packet */
     g_pkt_buf[sizeof(SsTunnelN2Header) + 5u] ^= 0x04u;
-    bool n2_tamper_rejected = !ss_tunnel_n2_apply(g_pkt_buf, n2_pkt_len, g_cpu_slab, 4096u,
-                                                  sip_key, k0, k1, NULL, NULL) &&
-                              (memcmp(g_cpu_slab, g_base_slab, sizeof(g_base_slab)) == 0);
+    bool n2_altered_rejected = !ss_tunnel_n2_apply(g_pkt_buf, n2_pkt_len, g_cpu_slab, 4096u,
+                                                   sip_key, k0, k1, NULL, NULL) &&
+                               (memcmp(g_cpu_slab, g_base_slab, sizeof(g_base_slab)) == 0);
     double n2_bus_reduction_x = (double)(sizeof(g_base_slab)) / (double)n2_pkt_len;
 
     /* 7. T-N4 Depth-1 Frozen Outer Coarse (95% scouts) + On-Demand Depth-2 Inner Residual (5% finalists) */
@@ -1151,7 +1151,7 @@ int main(void) {
                   sl2_steps_ok && sl2_neg_epoch_ok && sl2_rewind_exact && (hwm1_caught == 704) &&
                   orc_ok && (orc_caught == 1280) &&
                   bb_ok && ssz_ok && (ssz_caught == 5824) &&
-                  n2_fwd_exact && n2_rollback_exact && n2_tamper_rejected &&
+                  n2_fwd_exact && n2_rollback_exact && n2_altered_rejected &&
                   n4_d1_unpack_ok && n4_frozen_guard_ok && n4_finalist_exact &&
                   scalar_ok && roofline_ok;
 
@@ -1159,10 +1159,10 @@ int main(void) {
            "  \"all_passed\": %s,\n"
            "  \"siphash_ref_ok\": %s,\n"
            "  \"quartet_sizes\": {\"daat20\": %zu, \"hwm1_sl2_88\": %zu, \"oracle160\": %zu, \"ssz2_728\": %zu},\n"
-           "  \"tamper_single_bit_caught\": {\"daat20\": \"%d/160\", \"hwm1_sl2_88\": \"%d/704\", \"oracle160\": \"%d/1280\", \"ssz2_728\": \"%d/5824\"},\n"
+           "  \"altered_single_bit_caught\": {\"daat20\": \"%d/160\", \"hwm1_sl2_88\": \"%d/704\", \"oracle160\": \"%d/1280\", \"ssz2_728\": \"%d/5824\"},\n"
            "  \"sl2_signed_epoch_neg32_and_rewind_exact\": %s,\n"
            "  \"rcu_blackboard\": {\"shards_bytes\": %zu, \"internal_ipc_bytes\": %llu, \"ssz2_global_root\": \"%s\"},\n"
-           "  \"tunnel_n2\": {\"raw_bytes\": %zu, \"pkt_bytes\": %zu, \"bus_reduction_x\": %.2f, \"rollback_memcmp_zero\": %s, \"tamper_rejected\": %s},\n"
+           "  \"tunnel_n2\": {\"raw_bytes\": %zu, \"pkt_bytes\": %zu, \"bus_reduction_x\": %.2f, \"rollback_memcmp_zero\": %s, \"altered_rejected\": %s},\n"
            "  \"tunnel_n4\": {\"d1_bytes\": %zu, \"d2_bytes\": %zu, \"effective_bw_mult_x\": %.2f, \"frozen_outer_guarded\": %s, \"finalist_memcmp_zero\": %s},\n"
            "  \"scalar_daat20\": {\"raw_d2h_bytes\": 16384, \"egress_bytes\": 20, \"saved_bytes\": %llu, \"sum\": %u},\n"
            "  \"roofline_bus_skip_ok\": %s\n"
@@ -1174,7 +1174,7 @@ int main(void) {
            (sl2_steps_ok && sl2_neg_epoch_ok && sl2_rewind_exact) ? "true" : "false",
            sizeof(g_test_bb.shards), (unsigned long long)g_test_bb.internal_ipc_bytes, ssz_global_hex,
            sizeof(g_base_slab), n2_pkt_len, n2_bus_reduction_x,
-           n2_rollback_exact ? "true" : "false", n2_tamper_rejected ? "true" : "false",
+           n2_rollback_exact ? "true" : "false", n2_altered_rejected ? "true" : "false",
            n4_d1_len, n4_d2_len, n4_bw_mult_x,
            n4_frozen_guard_ok ? "true" : "false", n4_finalist_exact ? "true" : "false",
            (unsigned long long)d2h_saved, decoded_sum,
