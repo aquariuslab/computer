@@ -36,10 +36,11 @@ else
   DL_LDFLAGS   := -ldl
 endif
 
-SUBSTRATE_OBJ := $(LIB_DIR)/softspace_universal_substrate.o
-OPTICS_OBJ    := $(LIB_DIR)/softspace_optics_wasm.o
-TUNNEL_OBJ    := $(LIB_DIR)/softspace_highwayman_tunnel.o
-T4_JIT_OBJ    := $(LIB_DIR)/softspace_t4_jit.o
+SUBSTRATE_OBJ    := $(LIB_DIR)/softspace_universal_substrate.o
+OPTICS_OBJ       := $(LIB_DIR)/softspace_optics_wasm.o
+TUNNEL_OBJ       := $(LIB_DIR)/softspace_highwayman_tunnel.o
+T4_JIT_OBJ       := $(LIB_DIR)/softspace_t4_jit.o
+CRYSTAL_SLAB_OBJ := $(LIB_DIR)/softspace_crystal_slab.o
 # One rounding per floating-point operation in the optical kernel on every compiler, so the native
 # object and the wasm32 build give identical bytes. Clang also takes this from the pragma in the
 # source; GCC has no such pragma and takes it from this flag.
@@ -78,7 +79,9 @@ CORE_WASM_EXPORTS := ss_core_io_ptr ss_core_io_cap ss_core_aux_ptr ss_core_aux_c
                      ss_core_freelist_fragments ss_core_freelist_allocated \
                      ss_core_n5_init ss_core_n5_apply ss_core_n5_unfold ss_core_n5_count \
                      ss_core_tunnel_n2_pack ss_core_tunnel_n2_apply \
-                     ss_core_n3a_pack_carrier ss_core_n3a_get_trit ss_core_n3a_verify_carrier
+                     ss_core_n3a_pack_carrier ss_core_n3a_get_trit ss_core_n3a_verify_carrier \
+                     ss_core_crystal_slab_init ss_core_crystal_slab_verify \
+                     ss_core_crystal_slab_query ss_core_crystal_slab_query_batch
 
 .PHONY: all lib app clean wasm core-wasm seal-test tunnel-test t4-test
 
@@ -86,9 +89,9 @@ wasm: softspace_optics_wasm.c $(INC_DIR)/softspace_optics_wasm.h
 	$(WASM_CC) $(WASM_FLAGS) $(foreach f,$(WASM_EXPORTS),-Wl,--export=$(f)) -o $(WASM_OUT) softspace_optics_wasm.c
 	chmod 644 $(WASM_OUT)
 
-core-wasm: softspace_core_wasm.c $(INC_DIR)/softspace_core_wasm.h $(INC_DIR)/softspace_ct.h
+core-wasm: softspace_core_wasm.c softspace_crystal_slab.c $(INC_DIR)/softspace_core_wasm.h $(INC_DIR)/softspace_crystal_slab.h $(INC_DIR)/softspace_ct.h
 	@mkdir -p $(dir $(CORE_WASM_OUT))
-	$(WASM_CC) $(WASM_FLAGS) $(foreach f,$(CORE_WASM_EXPORTS),-Wl,--export=$(f)) -o $(CORE_WASM_OUT) softspace_core_wasm.c
+	$(WASM_CC) $(WASM_FLAGS) $(OPTICS_FP) -I$(INC_DIR) $(foreach f,$(CORE_WASM_EXPORTS),-Wl,--export=$(f)) -o $(CORE_WASM_OUT) softspace_core_wasm.c
 	chmod 644 $(CORE_WASM_OUT)
 
 all: lib app
@@ -111,9 +114,13 @@ $(T4_JIT_OBJ): softspace_t4_jit.c $(INC_DIR)/softspace_t4_jit.h
 	@mkdir -p $(LIB_DIR)
 	$(CC) $(CFLAGS) -c softspace_t4_jit.c -o $(T4_JIT_OBJ)
 
-$(SHARED_LIB): aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(INC_DIR)/aquarius.h $(INC_DIR)/softspace_universal_substrate.h $(INC_DIR)/softspace_optics_wasm.h $(INC_DIR)/softspace_highwayman_tunnel.h $(INC_DIR)/softspace_t4_jit.h
+$(CRYSTAL_SLAB_OBJ): softspace_crystal_slab.c $(INC_DIR)/softspace_crystal_slab.h
 	@mkdir -p $(LIB_DIR)
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(OMP_LINK) -o $(SHARED_LIB)
+	$(CC) $(CFLAGS) $(OPTICS_FP) -c softspace_crystal_slab.c -o $(CRYSTAL_SLAB_OBJ)
+
+$(SHARED_LIB): aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(CRYSTAL_SLAB_OBJ) $(INC_DIR)/aquarius.h $(INC_DIR)/softspace_universal_substrate.h $(INC_DIR)/softspace_optics_wasm.h $(INC_DIR)/softspace_highwayman_tunnel.h $(INC_DIR)/softspace_t4_jit.h $(INC_DIR)/softspace_crystal_slab.h
+	@mkdir -p $(LIB_DIR)
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(CRYSTAL_SLAB_OBJ) $(OMP_LINK) -o $(SHARED_LIB)
 
 $(EXAMPLE_BIN): ../examples/native_c_app.c $(SHARED_LIB) $(INC_DIR)/aquarius.h
 	@mkdir -p $(BIN_DIR)
@@ -139,4 +146,4 @@ t4-test: softspace_t4_jit.c $(INC_DIR)/softspace_t4_jit.h
 	$(BIN_DIR)/t4_test
 
 clean:
-	rm -f $(LIB_DIR)/libaquarius.dylib $(LIB_DIR)/libaquarius.so $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(EXAMPLE_BIN) $(BIN_DIR)/seal_test $(BIN_DIR)/tunnel_test $(BIN_DIR)/t4_test
+	rm -f $(LIB_DIR)/libaquarius.dylib $(LIB_DIR)/libaquarius.so $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(CRYSTAL_SLAB_OBJ) $(EXAMPLE_BIN) $(BIN_DIR)/seal_test $(BIN_DIR)/tunnel_test $(BIN_DIR)/t4_test
