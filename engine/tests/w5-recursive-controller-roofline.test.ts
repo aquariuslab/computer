@@ -492,8 +492,8 @@ describe('Wave 5 Win 5B: pure-softerspace recursiveController roofline, IMP-5 re
     assert.throws(() => slabRead.answerOf(0), /pocket does not verify/, 'negative_control: answerOf must refuse altered pocket carrier');
   });
 
-  it('paired interleaved FWER roofline benchmark (N = 16, Wilcoxon + Holm-Bonferroni p_holm < 0.01): speedup and heap allocation reduction vs legacy', () => {
-    const N = 16;
+  it('paired interleaved FWER roofline benchmark (N = 20, Wilcoxon + Holm-Bonferroni p_holm < 0.01): speedup and heap allocation reduction vs legacy', () => {
+    const N = 20;
     const POCKETS = 128;
     const CYCLES_PER_PAIR = 64;
     const WEIGHT_CHECKS_PER_PAIR = 1500;
