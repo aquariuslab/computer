@@ -15,6 +15,15 @@ ifeq ($(STRICT),1)
   CFLAGS   += -Werror
 endif
 
+# `OPENMP=1` enables parallel incremental-seal & verify paths in libaquarius and seal-test.
+ifeq ($(OPENMP),1)
+  CFLAGS   += -fopenmp
+  CXXFLAGS += -fopenmp
+  OMP_LINK := -fopenmp
+else
+  OMP_LINK :=
+endif
+
 ifeq ($(UNAME_S),Darwin)
   SHARED_LIB   := $(LIB_DIR)/libaquarius.dylib
   SHARED_FLAGS := -dynamiclib -install_name @rpath/libaquarius.dylib
@@ -27,6 +36,7 @@ endif
 
 SUBSTRATE_OBJ := $(LIB_DIR)/softspace_universal_substrate.o
 OPTICS_OBJ    := $(LIB_DIR)/softspace_optics_wasm.o
+TUNNEL_OBJ    := $(LIB_DIR)/softspace_highwayman_tunnel.o
 # One rounding per floating-point operation in the optical kernel on every compiler, so the native
 # object and the wasm32 build give identical bytes. Clang also takes this from the pragma in the
 # source; GCC has no such pragma and takes it from this flag.
@@ -43,7 +53,7 @@ WASM_EXPORTS := ss_opt_uniforms_ptr ss_opt_entities_ptr ss_opt_lattice_ptr ss_op
 WASM_FLAGS   := --target=wasm32 -O3 -std=c11 -msimd128 -mbulk-memory -fno-builtin -nostdlib \
                 -Wall -Wextra -Werror -Wl,--no-entry -Wl,--strip-all
 
-.PHONY: all lib app clean wasm seal-test
+.PHONY: all lib app clean wasm seal-test tunnel-test
 
 wasm: softspace_optics_wasm.c $(INC_DIR)/softspace_optics_wasm.h
 	$(WASM_CC) $(WASM_FLAGS) $(foreach f,$(WASM_EXPORTS),-Wl,--export=$(f)) -o $(WASM_OUT) softspace_optics_wasm.c
@@ -60,9 +70,13 @@ $(OPTICS_OBJ): softspace_optics_wasm.c $(INC_DIR)/softspace_optics_wasm.h
 	@mkdir -p $(LIB_DIR)
 	$(CC) $(CFLAGS) $(OPTICS_FP) -c softspace_optics_wasm.c -o $(OPTICS_OBJ)
 
-$(SHARED_LIB): aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(INC_DIR)/aquarius.h $(INC_DIR)/softspace_universal_substrate.h $(INC_DIR)/softspace_optics_wasm.h
+$(TUNNEL_OBJ): softspace_highwayman_tunnel.c $(INC_DIR)/softspace_highwayman_tunnel.h
 	@mkdir -p $(LIB_DIR)
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) -o $(SHARED_LIB)
+	$(CC) $(CFLAGS) -c softspace_highwayman_tunnel.c -o $(TUNNEL_OBJ)
+
+$(SHARED_LIB): aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(INC_DIR)/aquarius.h $(INC_DIR)/softspace_universal_substrate.h $(INC_DIR)/softspace_optics_wasm.h $(INC_DIR)/softspace_highwayman_tunnel.h
+	@mkdir -p $(LIB_DIR)
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) aquarius_c_sdk.cpp $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(OMP_LINK) -o $(SHARED_LIB)
 
 $(EXAMPLE_BIN): ../examples/native_c_app.c $(SHARED_LIB) $(INC_DIR)/aquarius.h
 	@mkdir -p $(BIN_DIR)
@@ -72,8 +86,14 @@ $(EXAMPLE_BIN): ../examples/native_c_app.c $(SHARED_LIB) $(INC_DIR)/aquarius.h
 # Add OPENMP=1 for the parallel seal/verify paths.
 seal-test: softspace_incremental_seal_test.c softspace_universal_substrate.c $(INC_DIR)/softspace_universal_substrate.h
 	@mkdir -p $(BIN_DIR)
-	$(CC) $(CFLAGS) $(if $(OPENMP),-fopenmp) softspace_incremental_seal_test.c softspace_universal_substrate.c -lm -o $(BIN_DIR)/seal_test
+	$(CC) $(CFLAGS) softspace_incremental_seal_test.c softspace_universal_substrate.c $(OMP_LINK) -lm -o $(BIN_DIR)/seal_test
 	$(BIN_DIR)/seal_test
 
+# `make tunnel-test` builds and runs the Highwayman quartet, RCU blackboard, and GPU<->CPU tunnel parity checks.
+tunnel-test: softspace_highwayman_tunnel.c $(INC_DIR)/softspace_highwayman_tunnel.h
+	@mkdir -p $(BIN_DIR)
+	$(CC) $(CFLAGS) -DSS_TUNNEL_CPU_EMULATE_TEST softspace_highwayman_tunnel.c -o $(BIN_DIR)/tunnel_test
+	$(BIN_DIR)/tunnel_test
+
 clean:
-	rm -f $(LIB_DIR)/libaquarius.dylib $(LIB_DIR)/libaquarius.so $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(EXAMPLE_BIN)
+	rm -f $(LIB_DIR)/libaquarius.dylib $(LIB_DIR)/libaquarius.so $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(EXAMPLE_BIN) $(BIN_DIR)/seal_test $(BIN_DIR)/tunnel_test

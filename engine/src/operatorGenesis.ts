@@ -43,7 +43,8 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { K_BASIS_NAMES } from './kField.js';
 import { overlayRecordDigest, stableStringify, type CrystallizedOperator } from './crystalMorphology.js';
@@ -638,6 +639,69 @@ export class BranchingController {
       reason: stages ? `${stages.length} stage${stages.length === 1 ? '' : 's'} reproduce the reference on every search and held-out vector` : 'no composition of word-law stages within the budget reproduces the reference',
     };
   }
+
+  /** Exports an interoperable controller receipt (compatible with Morpheus <-> Plato adapters). */
+  exportReceipt(resolved = true, verified = false): BranchingControllerLedgerReceipt {
+    return {
+      schema: 'aquarius.softspace.branching-controller.v1',
+      invariantSignature: 'void op(uint32_t k[8])',
+      n3aTrit: verified ? N3A_TRIT_VERIFIED : resolved ? N3A_TRIT_PROPOSED : N3A_TRIT_BASE,
+      weightWordHex: this.weightWord.toString(16).padStart(16, '0'),
+      counts: { ...this.ledger.counts },
+      pockets: { ...this.ledger.pockets },
+      leakedBits: this.ledger.leakedBits,
+    };
+  }
+
+  /** Returns a clean adapter surface over this controller for cross-substrate orchestration. */
+  toAdapter(): BranchingControllerAdapter {
+    return createBranchingControllerAdapter(this);
+  }
+}
+
+/** N3a 0-byte ternary provenance trit (parity with SS_N3A_TRIT_* in softspace_universal_substrate.h). */
+export const N3A_TRIT_BASE = 0 as const;
+export const N3A_TRIT_PROPOSED = 1 as const;
+export const N3A_TRIT_VERIFIED = 2 as const;
+export type N3aTrit = typeof N3A_TRIT_BASE | typeof N3A_TRIT_PROPOSED | typeof N3A_TRIT_VERIFIED;
+
+export interface BranchingControllerLedgerReceipt {
+  readonly schema: 'aquarius.softspace.branching-controller.v1';
+  readonly invariantSignature: 'void op(uint32_t k[8])';
+  readonly n3aTrit: N3aTrit;
+  readonly weightWordHex: string;
+  readonly counts: Readonly<Record<ControllerAction, number>>;
+  readonly pockets: Readonly<ControllerLedger['pockets']>;
+  readonly leakedBits: number;
+}
+
+/**
+ * Clean adapter interface over `BranchingController`, preserving the `void op(uint32_t k[8])`
+ * word-law signature, Deepen/Retry/Split/Stop ledger accounting, N3a 0-byte trit provenance,
+ * and strict `leakedBits === 0` N5 pocket isolation.
+ */
+export interface BranchingControllerAdapter {
+  readonly invariantSignature: 'void op(uint32_t k[8])';
+  readonly controller: BranchingController;
+  synthesize(spec: OperatorSpecification): SynthesisOutcome;
+  weightWord(): bigint;
+  ledger(): ControllerLedger;
+  n3aTritFor(resolved: boolean, verified: boolean): N3aTrit;
+  receipt(resolved?: boolean, verified?: boolean): BranchingControllerLedgerReceipt;
+}
+
+export function createBranchingControllerAdapter(
+  controller: BranchingController = new BranchingController(),
+): BranchingControllerAdapter {
+  return {
+    invariantSignature: 'void op(uint32_t k[8])',
+    controller,
+    synthesize: (spec) => controller.synthesize(spec),
+    weightWord: () => controller.weightWord,
+    ledger: () => controller.ledger,
+    n3aTritFor: (resolved, verified) => (verified ? N3A_TRIT_VERIFIED : resolved ? N3A_TRIT_PROPOSED : N3A_TRIT_BASE),
+    receipt: (resolved = true, verified = false) => controller.exportReceipt(resolved, verified),
+  };
 }
 
 /** Whether a composition reproduces every vector of a set. */
@@ -718,18 +782,20 @@ int main(int argc, char **argv) {
   }
   slab_fn fn;
   memcpy(&fn, &sym, sizeof fn);
-  FILE *f = fopen(argv[3], "rb");
+  int use_stdin = (strcmp(argv[3], "-") == 0);
+  FILE *f = use_stdin ? stdin : fopen(argv[3], "rb");
   uint32_t count = 0;
   if (!f || !read_word(f, &count)) {
-    fprintf(stderr, "dso_verify: the vectors file could not be read\\n");
+    if (!use_stdin && f) fclose(f);
+    fprintf(stderr, "dso_verify: the vectors stream could not be read\\n");
     return 4;
   }
   uint64_t digest = 0xcbf29ce484222325ull;
   uint32_t mismatches = 0;
   for (uint32_t v = 0; v < count; v++) {
     uint32_t k[8], want[8];
-    for (int i = 0; i < 8; i++) if (!read_word(f, &k[i])) return 4;
-    for (int i = 0; i < 8; i++) if (!read_word(f, &want[i])) return 4;
+    for (int i = 0; i < 8; i++) if (!read_word(f, &k[i])) { if (!use_stdin) fclose(f); return 4; }
+    for (int i = 0; i < 8; i++) if (!read_word(f, &want[i])) { if (!use_stdin) fclose(f); return 4; }
     fn(k);
     uint32_t differs = 0;
     for (int i = 0; i < 8; i++) {
@@ -741,11 +807,44 @@ int main(int argc, char **argv) {
     }
     if (differs) mismatches++;
   }
-  fclose(f);
+  if (!use_stdin) fclose(f);
   printf("vectors %u mismatches %u digest %016llx\\n", (unsigned)count, (unsigned)mismatches, (unsigned long long)digest);
   return mismatches == 0 ? 0 : 1;
 }
 `;
+
+const DSO_VERIFIER_HASH = createHash('sha256').update(DSO_VERIFIER_C).digest('hex').slice(0, 16);
+const dsoVerifierCache = new Map<string, string>();
+
+function cachedDsoVerifier(cc: string): { path: string | null; diagnostic: string } {
+  const key = `${cc}|${process.platform}|${DSO_VERIFIER_HASH}`;
+  const hit = dsoVerifierCache.get(key);
+  if (hit && existsSync(hit)) return { path: hit, diagnostic: '' };
+  const ccTag = createHash('sha256').update(key).digest('hex').slice(0, 12);
+  const cacheDir = join(tmpdir(), `aq-dso-verify-${DSO_VERIFIER_HASH}`);
+  mkdirSync(cacheDir, { recursive: true });
+  const verifier = join(cacheDir, `dso_verify_${ccTag}`);
+  if (!existsSync(verifier)) {
+    const tmpSrc = join(cacheDir, `dso_verify_${ccTag}_${process.pid}.c`);
+    const tmpBin = join(cacheDir, `dso_verify_${ccTag}_${process.pid}.bin`);
+    writeFileSync(tmpSrc, DSO_VERIFIER_C);
+    const vb = spawnSync(
+      cc,
+      [...DSO_FLAGS, tmpSrc, '-o', tmpBin, ...(process.platform === 'linux' ? ['-ldl'] : [])],
+      { encoding: 'utf8', timeout: 120_000 },
+    );
+    if (vb.status !== 0) {
+      return { path: null, diagnostic: `the dso verifier did not compile: ${(vb.stderr || vb.error?.message || '').trim().slice(0, 2000)}` };
+    }
+    try {
+      renameSync(tmpBin, verifier);
+    } catch {
+      if (!existsSync(verifier)) return { path: tmpBin, diagnostic: '' };
+    }
+  }
+  dsoVerifierCache.set(key, verifier);
+  return { path: verifier, diagnostic: '' };
+}
 
 export interface DsoVerdict {
   /** The operator compiled alone under the strict flags. */
@@ -796,17 +895,14 @@ export function verifyOperatorDso(source: string, symbol: string, vectors: Vecto
   const build = spawnSync(cc, [...DSO_FLAGS, '-fPIC', '-shared', src, '-o', dso], { encoding: 'utf8', timeout: 120_000 });
   if (build.status !== 0) return verdict({ diagnostic: (build.stderr || build.error?.message || 'the operator did not compile').trim().slice(0, 2000) });
 
-  const verifierSrc = join(workDir, 'dso_verify.c');
-  const verifier = join(workDir, 'dso_verify');
-  if (!existsSync(verifier)) {
-    writeFileSync(verifierSrc, DSO_VERIFIER_C);
-    const vb = spawnSync(cc, [...DSO_FLAGS, verifierSrc, '-o', verifier, ...(process.platform === 'linux' ? ['-ldl'] : [])], { encoding: 'utf8', timeout: 120_000 });
-    if (vb.status !== 0) return verdict({ compiled: true, diagnostic: `the dso verifier did not compile: ${(vb.stderr || '').trim().slice(0, 2000)}` });
-  }
-  const vec = join(workDir, `${name}.vectors`);
-  writeFileSync(vec, vectorsFile(vectors));
+  const { path: verifier, diagnostic: verifierDiag } = cachedDsoVerifier(cc);
+  if (!verifier) return verdict({ compiled: true, diagnostic: verifierDiag });
   const dsoSha256 = createHash('sha256').update(readFileSync(dso)).digest('hex');
-  const run = spawnSync(verifier, [dso, symbol, vec], { encoding: 'utf8', timeout: 120_000 });
+  const run = spawnSync(verifier, [dso, symbol, '-'], {
+    input: Buffer.from(vectorsFile(vectors)),
+    encoding: 'utf8',
+    timeout: 120_000,
+  });
   const m = /^vectors (\d+) mismatches (\d+) digest ([0-9a-f]{16})$/m.exec(run.stdout || '');
   if (!m) return verdict({ compiled: true, dsoSha256, diagnostic: (run.stderr || 'the dso verifier gave no verdict').trim().slice(0, 2000) });
   const mismatches = Number(m[2]);

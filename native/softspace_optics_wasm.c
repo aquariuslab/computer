@@ -127,7 +127,6 @@ static float    g_harmonics[96];
 
 static float    g_vol_rho[SS_OPT_VOL_CELLS];
 static float    g_vol_spd[SS_OPT_VOL_CELLS];
-static float    g_vol_tmp[SS_OPT_VOL_CELLS];
 static uint8_t  g_bricks[SS_OPT_BRICK_CELLS];
 
 /* 128^2 photon map, four interleaved channels per cell: transmitted key light R, G, B in units
@@ -137,29 +136,56 @@ static int      g_caus_ix0, g_caus_ix1, g_caus_iz0, g_caus_iz1;
 #define SS_OCC_N (SS_OPT_CAUSTIC_N / 4)
 static uint8_t  g_caus_occ[SS_OCC_N * SS_OCC_N];   /* 4x4-cell blocks holding light or shadow (one-cell halo) */
 
-/* Equal-flux key-light photon grid: landing points per wavelength and transmitted flux */
+/* Equal-flux key-light photon grid dimensions */
 #define SS_PHOTON_N 40
 #define SS_PHOTON_CELLS (SS_PHOTON_N * SS_PHOTON_N)
-static float    g_ph_land[SS_PHOTON_CELLS * 6];   /* map coordinates (gx, gz) for R, G, B */
-static float    g_ph_flux[SS_PHOTON_CELLS * 3];   /* transmitted R, G, B; R < 0 marks no landing */
 
-/* Contained-liquid free surface over a world (x, z) lattice, plus kernel moment scratch */
+/* Contained-liquid free surface over a world (x, z) lattice */
 #define SS_SURF_N SS_OPT_SURFACE_N
 #define SS_SURF_CELLS (SS_SURF_N * SS_SURF_N)
 static float    g_surf_h[SS_SURF_CELLS];
 static float    g_surf_agit[SS_SURF_CELLS];
-static float    g_surf_m[SS_SURF_CELLS * 4];      /* sum w, sum w y, sum w y^2, sum w speed */
 static uint8_t  g_surf_ok[SS_SURF_CELLS];
 static uint8_t  g_contained[SS_OPT_MAX_ENTITIES];
 
-/* Plinth luminance table over r^2 (vignette x pool x contact occlusion) and HDR scanline slabs */
+/* Plinth luminance table over r^2 (vignette x pool x contact occlusion) */
 #define SS_LUT_N 1024
 static float    g_lut[SS_LUT_N + 2];
 static float    g_lut_e[SS_LUT_N + 2];             /* vignette x key pool x caustic exposure */
-static float    g_row_r[SS_OPT_MAX_WIDTH];
-static float    g_row_g[SS_OPT_MAX_WIDTH];
-static float    g_row_b[SS_OPT_MAX_WIDTH];
-static uint8_t  g_row_edge[SS_OPT_MAX_WIDTH];      /* ray pixels flagged for sub-pixel edge refinement */
+
+/* L1d-resident tiled scanline scratch (520 px * 17 B = 8,840 B <= 16 KiB L1d). */
+typedef struct {
+    float   r[SS_OPT_TILE_CAP];
+    float   g[SS_OPT_TILE_CAP];
+    float   b[SS_OPT_TILE_CAP];
+    float   cf_t[SS_OPT_TILE_CAP];
+    uint8_t edge[SS_OPT_TILE_CAP];
+} SsOpticsRowTile;
+
+/* Mutually exclusive stage slabs overlaid inside one static union:
+ *   1. surf   (ss_build_liquid, prepare-only:        25,600 B)
+ *   2. vol    (volume smoothing, prepare-only:      186,624 B)
+ *   3. photon (ss_trace_photons, prepare-only:       57,600 B)
+ *   4. row    (ss_opt_render_rows, render-only:       8,840 B <= 16 KiB L1d)
+ * Eliminates 222,464 B (~217 KiB) of flat non-overlaid BSS vs separate slabs. */
+typedef union SsOpticsStageArena {
+    struct {
+        float tmp[SS_OPT_VOL_CELLS];
+    } vol;
+    struct {
+        float land[SS_PHOTON_CELLS * 6];           /* map coordinates (gx, gz) for R, G, B */
+        float flux[SS_PHOTON_CELLS * 3];           /* transmitted R, G, B; R < 0 marks no landing */
+    } photon;
+    struct {
+        float m[SS_SURF_CELLS * 4];                /* sum w, sum w y, sum w y^2, sum w speed */
+    } surf;
+    SsOpticsRowTile row;
+} SsOpticsStageArena;
+
+static SsOpticsStageArena g_stage;
+
+_Static_assert(sizeof(SsOpticsRowTile) <= 16384, "scanline render scratch must fit in <= 16 KiB L1d");
+_Static_assert(sizeof(g_stage) <= 278528, "overlaid stage arena must stay within prepare envelope");
 
 /* Dynamic RGBA output slab (grown via WASM linear memory or native realloc) */
 static uint8_t *g_rgba_buf = 0;
@@ -1711,7 +1737,7 @@ static void ss_build_liquid(uint32_t count) {
     g_scene.surf_x0 = 0.5f * (v->bx0 + v->bx1) - half;
     g_scene.surf_z0 = 0.5f * (v->bz0 + v->bz1) - half;
     g_scene.surf_inv = (float)(N - 1) / (2.0f * half);
-    __builtin_memset(g_surf_m, 0, sizeof(g_surf_m));
+    __builtin_memset(g_stage.surf.m, 0, sizeof(g_stage.surf.m));
     for (int i = 0; i < SS_SURF_CELLS; ++i) g_surf_h[i] = -1e9f;
 
     const float rk = 2.6f;                           /* splat kernel radius in cells; the moment blur below widens it */
@@ -1744,7 +1770,7 @@ static void ss_build_liquid(uint32_t count) {
                 const float q = 1.0f - (qz + dx * dx * inv_rk2);
                 if (q <= 0.0f) continue;
                 const float wgt = q * q;
-                float *m = g_surf_m + (z * N + x) * 4;
+                float *m = g_stage.surf.m + (z * N + x) * 4;
                 const float cap = y + 0.012f * q;          /* parcel cap: half a parcel spacing at its centre */
                 if (cap > g_surf_h[z * N + x]) g_surf_h[z * N + x] = cap;
                 m[0] += wgt;
@@ -1763,7 +1789,7 @@ static void ss_build_liquid(uint32_t count) {
      * near-Gaussian kernel (sigma about 0.05 world units) at a fraction of the splat cost */
     for (int pass = 0; pass < 4; ++pass) {
         for (int z = 0; z < N; ++z) {
-            float *row = g_surf_m + z * N * 4;
+            float *row = g_stage.surf.m + z * N * 4;
             float p0 = row[0], p1 = row[1], p2 = row[2], p3 = row[3];
             for (int x = 0; x < N; ++x) {
                 float *m = row + x * 4;
@@ -1777,7 +1803,7 @@ static void ss_build_liquid(uint32_t count) {
             }
         }
         for (int x = 0; x < N; ++x) {
-            float *col = g_surf_m + x * 4;
+            float *col = g_stage.surf.m + x * 4;
             float p0 = col[0], p1 = col[1], p2 = col[2], p3 = col[3];
             for (int z = 0; z < N; ++z) {
                 float *m = col + z * N * 4;
@@ -1794,12 +1820,12 @@ static void ss_build_liquid(uint32_t count) {
 
     /* Columns carrying at least 30 % of the densest column's kernel mass define the surface */
     float m_max = 0.0f;
-    for (int i = 0; i < SS_SURF_CELLS; ++i) if (g_surf_m[i * 4] > m_max) m_max = g_surf_m[i * 4];
+    for (int i = 0; i < SS_SURF_CELLS; ++i) if (g_stage.surf.m[i * 4] > m_max) m_max = g_stage.surf.m[i * 4];
     const float m_min = ss_fmax(0.05f, 0.30f * m_max);
     float level_sum = 0.0f;
     int level_n = 0;
     for (int i = 0; i < SS_SURF_CELLS; ++i) {
-        const float *m = g_surf_m + i * 4;
+        const float *m = g_stage.surf.m + i * 4;
         if (m[0] > m_min && g_surf_h[i] > -1e8f) {
             const float mean = m[1] / m[0];
             const float var = m[2] / m[0] - mean * mean;
@@ -1843,7 +1869,7 @@ static void ss_build_liquid(uint32_t count) {
     for (int i = 0; i < SS_SURF_CELLS; ++i) if (!g_surf_ok[i]) g_surf_h[i] = level;
 
     /* Two 3x3 binomial passes (the cubic B-spline normal adds its own smoothing) */
-    float *tmp = g_surf_m;
+    float *tmp = g_stage.surf.m;
     for (int pass = 0; pass < 2; ++pass) {
     for (int z = 0; z < N; ++z) {
         for (int x = 0; x < N; ++x) {
@@ -1894,7 +1920,7 @@ static void ss_trace_photons(void) {
     for (int j = 0; j < NP; ++j) {
         for (int i = 0; i < NP; ++i) {
             const int idx = j * NP + i;
-            g_ph_flux[idx * 3] = -1.0f;
+            g_stage.photon.flux[idx * 3] = -1.0f;
             const V3 ow = v3(lx0 + ((float)i + 0.5f) * dx, yl, lz0 + ((float)j + 0.5f) * dz);
             const V3 ol = ss_to_local_pt(ow);
             SsVHit h;
@@ -1905,7 +1931,7 @@ static void ss_trace_photons(void) {
             SsWalk w;
             ss_walk(ol, dl, h, 1, 0.0f, &w);
             if (!w.landed) continue;
-            float *land = g_ph_land + idx * 6;
+            float *land = g_stage.photon.land + idx * 6;
             if (w.landed == 2) {
                 const float gx = (w.p.x - g_scene.caust_min_x) * scale, gz = (w.p.z - g_scene.caust_min_z) * scale;
                 land[0] = gx; land[1] = gz; land[2] = gx; land[3] = gz; land[4] = gx; land[5] = gz;
@@ -1930,9 +1956,9 @@ static void ss_trace_photons(void) {
                     }
                 }
             }
-            g_ph_flux[idx * 3] = w.T.x;
-            g_ph_flux[idx * 3 + 1] = w.T.y;
-            g_ph_flux[idx * 3 + 2] = w.T.z;
+            g_stage.photon.flux[idx * 3] = w.T.x;
+            g_stage.photon.flux[idx * 3 + 1] = w.T.y;
+            g_stage.photon.flux[idx * 3 + 2] = w.T.z;
             landed += 0.2126f * w.T.x + 0.7152f * w.T.y + 0.0722f * w.T.z;
         }
     }
@@ -1940,21 +1966,21 @@ static void ss_trace_photons(void) {
     for (int j = 0; j < NP; ++j) {
         for (int i = 0; i < NP; ++i) {
             const int idx = j * NP + i;
-            if (g_ph_flux[idx * 3] < 0.0f) continue;
-            const float *land = g_ph_land + idx * 6;
+            if (g_stage.photon.flux[idx * 3] < 0.0f) continue;
+            const float *land = g_stage.photon.land + idx * 6;
             float spacing = -1.0f;
             const int nb[4] = { i + 1 < NP ? idx + 1 : -1, j + 1 < NP ? idx + NP : -1, i > 0 ? idx - 1 : -1, j > 0 ? idx - NP : -1 };
             for (int k = 0; k < 4; ++k) {
-                if (nb[k] < 0 || g_ph_flux[nb[k] * 3] < 0.0f) continue;
-                const float ex = g_ph_land[nb[k] * 6 + 2] - land[2], ez = g_ph_land[nb[k] * 6 + 3] - land[3];
+                if (nb[k] < 0 || g_stage.photon.flux[nb[k] * 3] < 0.0f) continue;
+                const float ex = g_stage.photon.land[nb[k] * 6 + 2] - land[2], ez = g_stage.photon.land[nb[k] * 6 + 3] - land[3];
                 const float dist = ss_sqrt(ex * ex + ez * ez);
                 if (dist > spacing) spacing = dist;
             }
             float rad = spacing < 0.0f ? 1.6f : 0.55f * spacing + 0.45f;
             rad = rad < 0.9f ? 0.9f : (rad > 3.5f ? 3.5f : rad);
-            ss_splat(0, land[0], land[1], rad, flux * g_ph_flux[idx * 3]);
-            ss_splat(1, land[2], land[3], rad, flux * g_ph_flux[idx * 3 + 1]);
-            ss_splat(2, land[4], land[5], rad, flux * g_ph_flux[idx * 3 + 2]);
+            ss_splat(0, land[0], land[1], rad, flux * g_stage.photon.flux[idx * 3]);
+            ss_splat(1, land[2], land[3], rad, flux * g_stage.photon.flux[idx * 3 + 1]);
+            ss_splat(2, land[4], land[5], rad, flux * g_stage.photon.flux[idx * 3 + 2]);
         }
     }
     g_scene.ph_traced = traced;
@@ -2269,11 +2295,13 @@ void ss_opt_prepare_scene(void) {
             /* One separable smoothing pass when coherence is high (glossy liquid / sculpture skin) */
             if (g_uniforms[SS_U_COHERENCE] > 0.35f) {
                 for (int z = 1; z < N - 1; ++z) {
+                    __builtin_memset(g_stage.vol.tmp + z * N * N, 0, (size_t)N * sizeof(float));
+                    __builtin_memset(g_stage.vol.tmp + z * N * N + (N - 1) * N, 0, (size_t)N * sizeof(float));
                     for (int y = 1; y < N - 1; ++y) {
                         int row = z * N * N + y * N;
                         for (int x = 1; x < N - 1; ++x) {
                             int idx = row + x;
-                            g_vol_tmp[idx] = 0.25f * (g_vol_rho[idx - 1] + g_vol_rho[idx + 1]) + 0.50f * g_vol_rho[idx];
+                            g_stage.vol.tmp[idx] = 0.25f * (g_vol_rho[idx - 1] + g_vol_rho[idx + 1]) + 0.50f * g_vol_rho[idx];
                         }
                     }
                 }
@@ -2282,7 +2310,7 @@ void ss_opt_prepare_scene(void) {
                         int row = z * N * N + y * N;
                         for (int x = 1; x < N - 1; ++x) {
                             int idx = row + x;
-                            g_vol_rho[idx] = 0.25f * (g_vol_tmp[idx - N] + g_vol_tmp[idx + N]) + 0.50f * g_vol_tmp[idx];
+                            g_vol_rho[idx] = 0.25f * (g_stage.vol.tmp[idx - N] + g_stage.vol.tmp[idx + N]) + 0.50f * g_stage.vol.tmp[idx];
                         }
                     }
                 }
@@ -2525,7 +2553,7 @@ static struct {
 } g_cf;
 
 /* N3a march hints: surface distance of each pixel on the current scanline, plus the start hint and result of the ray in flight */
-static float g_cf_row_t[SS_OPT_MAX_WIDTH];
+/* g_stage.row.cf_t overlays the stage arena inside SsOpticsRowTile (<= 16 KiB L1d). */
 static float g_cf_t_hint = 0.0f;
 static float g_cf_t_out = 22.0f;
 
@@ -3360,10 +3388,11 @@ static void ss_row_setup(uint32_t y, SsRow *r) {
 }
 
 /* Smooth plinth outside the photon-lit rectangle: radial table x 10 cm calibration grid */
-static void ss_fill_plinth(const SsRow *r, int x0, int x1) {
+static void ss_fill_plinth(const SsRow *r, int x0, int x1, int base_x) {
     const float scale = g_scene.lut_scale;
     const float top = (float)(SS_LUT_N - 1);
     for (int x = x0; x < x1; ++x) {
+        const int lx = x - base_x;
         float fx = (float)x;
         float px = r->px0 + fx * r->dpx, pz = r->pz0 + fx * r->dpz;
         float f = (px * px + pz * pz) * scale;
@@ -3375,21 +3404,22 @@ static void ss_fill_plinth(const SsRow *r, int x0, int x1) {
         float gz = ss_abs(ss_frac(pz * 5.0f + 0.5f) - 0.5f);
         float grid = ss_fmax(ss_peak(gx, 0.012f), ss_peak(gz, 0.012f));
         lum *= 1.0f - 0.12f * grid;
-        g_row_r[x] = lum * 0.88f;
-        g_row_g[x] = lum * 0.98f;
-        g_row_b[x] = lum * 1.08f;
+        g_stage.row.r[lx] = lum * 0.88f;
+        g_stage.row.g[lx] = lum * 0.98f;
+        g_stage.row.b[lx] = lum * 1.08f;
     }
 }
 
 /* Photon-lit plinth: the same table, the key-light shadow and the transmitted R, G, B flux read
  * from the map wherever its coarse occupancy grid reports light or shadow */
-static void ss_fill_plinth_detail(const SsRow *r, int x0, int x1) {
+static void ss_fill_plinth_detail(const SsRow *r, int x0, int x1, int base_x) {
     const int N = SS_OPT_CAUSTIC_N;
     const float scale = g_scene.lut_scale;
     const float top = (float)(SS_LUT_N - 1);
     const float cs = g_scene.caust_scale, mx = g_scene.caust_min_x, mz = g_scene.caust_min_z;
     const float gm1 = g_scene.caust_gain - 1.0f;
     for (int x = x0; x < x1; ++x) {
+        const int lx = x - base_x;
         float fx = (float)x;
         float px = r->px0 + fx * r->dpx, pz = r->pz0 + fx * r->dpz;
         float f = (px * px + pz * pz) * scale;
@@ -3435,39 +3465,40 @@ static void ss_fill_plinth_detail(const SsRow *r, int x0, int x1) {
                 }
             }
         }
-        g_row_r[x] = lum * 0.88f + cr;
-        g_row_g[x] = lum * 0.98f + cg;
-        g_row_b[x] = lum * 1.08f + cb;
+        g_stage.row.r[lx] = lum * 0.88f + cr;
+        g_stage.row.g[lx] = lum * 0.98f + cg;
+        g_stage.row.b[lx] = lum * 1.08f + cb;
     }
 }
 
 /* Plinth span [x0, x1): table fill, with the map-lit interval [dx0, dx1) taking the detail path */
-static void ss_fill_floor(const SsRow *r, int x0, int x1) {
-    if (r->dx1 <= r->dx0) { ss_fill_plinth(r, x0, x1); return; }
+static void ss_fill_floor(const SsRow *r, int x0, int x1, int base_x) {
+    if (r->dx1 <= r->dx0) { ss_fill_plinth(r, x0, x1, base_x); return; }
     int d0 = r->dx0 < x0 ? x0 : (r->dx0 > x1 ? x1 : r->dx0);
     int d1 = r->dx1 < x0 ? x0 : (r->dx1 > x1 ? x1 : r->dx1);
-    if (d0 > x0) ss_fill_plinth(r, x0, d0);
-    if (d1 > d0) ss_fill_plinth_detail(r, d0, d1);
-    if (x1 > d1) ss_fill_plinth(r, d1, x1);
+    if (d0 > x0) ss_fill_plinth(r, x0, d0, base_x);
+    if (d1 > d0) ss_fill_plinth_detail(r, d0, d1, base_x);
+    if (x1 > d1) ss_fill_plinth(r, d1, x1, base_x);
 }
 
 /* Aperture window on linear radiance, soft-shouldered filmic response, TPDF dither whose
  * amplitude scales to zero at zero (so exact zero stays #000000) -> RGBA8888 */
-static uint32_t ss_pack_span(uint32_t *restrict row32, uint32_t y, int x0, int x1) {
+static uint32_t ss_pack_span(uint32_t *restrict row32, uint32_t y, int x0, int x1, int base_x) {
     uint32_t lit = 0;
-    const float *restrict rr = g_row_r;
-    const float *restrict gg = g_row_g;
-    const float *restrict bb = g_row_b;
+    const float *restrict rr = g_stage.row.r;
+    const float *restrict gg = g_stage.row.g;
+    const float *restrict bb = g_stage.row.b;
     const float ady = ((float)y + 0.5f) - g_scene.ap_cy;
     for (int x = x0; x < x1; ++x) {
+        const int lx = x - base_x;
         const float ap = ss_aperture_weight(((float)x + 0.5f) - g_scene.ap_cx, ady);
         uint32_t h1 = ((uint32_t)x * 0x1f123bb5u) ^ (y * 0x5f356495u) ^ 0x9e3779b9u;
         h1 ^= h1 >> 15; h1 *= 0x85ebca6bu; h1 ^= h1 >> 13;
         uint32_t h2 = h1 * 0xc2b2ae35u; h2 ^= h2 >> 16;
         float dth = ((float)(int32_t)(h1 & 0xffffu) - (float)(int32_t)(h2 & 0xffffu)) * (0.75f / (255.0f * 65535.0f));
-        float r = (rr[x] > 0.0f ? rr[x] : 0.0f) * ap;
-        float g = (gg[x] > 0.0f ? gg[x] : 0.0f) * ap;
-        float b = (bb[x] > 0.0f ? bb[x] : 0.0f) * ap;
+        float r = (rr[lx] > 0.0f ? rr[lx] : 0.0f) * ap;
+        float g = (gg[lx] > 0.0f ? gg[lx] : 0.0f) * ap;
+        float b = (bb[lx] > 0.0f ? bb[lx] : 0.0f) * ap;
         r = (r * (2.40f * r + 0.13f)) / (r * (2.32f * r + 0.85f) + 0.14f);
         g = (g * (2.40f * g + 0.13f)) / (g * (2.32f * g + 0.85f) + 0.14f);
         b = (b * (2.40f * b + 0.13f)) / (b * (2.32f * b + 0.85f) + 0.14f);
@@ -3490,23 +3521,38 @@ static uint32_t ss_pack_span(uint32_t *restrict row32, uint32_t y, int x0, int x
     return lit;
 }
 
+/* L1d-tiled floor fill + pack over [x0, x1) in <= 512-px chunks */
+static uint32_t ss_fill_and_pack_floor(uint32_t *restrict row32, const SsRow *r,
+                                       uint32_t y, int x0, int x1) {
+    uint32_t lit = 0;
+    for (int t0 = x0; t0 < x1; t0 += SS_OPT_TILE_W) {
+        int t1 = t0 + SS_OPT_TILE_W;
+        if (t1 > x1) t1 = x1;
+        ss_fill_floor(r, t0, t1, t0);
+        lit += ss_pack_span(row32, y, t0, t1, t0);
+    }
+    return lit;
+}
+
 /* Mode 2: one full crystal-field ray through the centre of pixel x of this scanline */
-static void ss_cf_shade_px(const SsRow *r, int x) {
+static void ss_cf_shade_px(const SsRow *r, int x, int base_x) {
+    const int lx = x - base_x;
     const float u_ndc = 2.0f * (((float)x + 0.5f) * g_scene.inv_w) - 1.0f;
     const V3 ray = v3_norm(v3_add(r->base, v3_mul(g_scene.right, g_scene.lens_u * u_ndc)));
     const V3 hdr = ss_shade_crystal_field_ray(g_scene.eye, ray);
-    g_row_r[x] = hdr.x;
-    g_row_g[x] = hdr.y;
-    g_row_b[x] = hdr.z;
-    g_cf_row_t[x] = g_cf_t_out;
+    g_stage.row.r[lx] = hdr.x;
+    g_stage.row.g[lx] = hdr.y;
+    g_stage.row.b[lx] = hdr.z;
+    g_stage.row.cf_t[lx] = g_cf_t_out;
 }
 
 /* Mode 2: full ray for a midpoint whose two anchors at distance d disagree in colour. Where their
  * surface distances agree, the march starts just in front of the nearer one. */
-static void ss_cf_shade_px_h(const SsRow *r, int x, int d) {
+static void ss_cf_shade_px_h(const SsRow *r, int x, int d, int base_x) {
     float hint = 0.0f;
     if (x - d >= r->qx0 && x + d < r->qx1) {
-        const float a = g_cf_row_t[x - d], b = g_cf_row_t[x + d];
+        const int lx = x - base_x;
+        const float a = g_stage.row.cf_t[lx - d], b = g_stage.row.cf_t[lx + d];
         const float m = a < b ? a : b;
         const float fd = (float)d;
         if (m > 0.5f && ss_abs(a - b) <= 0.02f * fd * m + 0.02f) {
@@ -3514,7 +3560,7 @@ static void ss_cf_shade_px_h(const SsRow *r, int x, int d) {
         }
     }
     g_cf_t_hint = hint;
-    ss_cf_shade_px(r, x);
+    ss_cf_shade_px(r, x, base_x);
     g_cf_t_hint = 0.0f;
 }
 
@@ -3548,130 +3594,182 @@ uint32_t ss_opt_render_rows(uint32_t y_start, uint32_t y_end, uint8_t *dst_rgba)
         for (int x = 0; x < lo; ++x) row32[x] = 0xff000000u;
         for (int x = hi; x < w; ++x) row32[x] = 0xff000000u;
 
-        /* 1. plinth on both sides of the per-pixel ray interval */
+        /* 1. plinth on both sides of the per-pixel ray interval (tiled <= 16 KiB L1d) */
         if (r.has_floor) {
             int a1 = (r.qx1 > r.qx0) ? (r.qx0 < r.fx1 ? r.qx0 : r.fx1) : r.fx1;
-            if (a1 > r.fx0) ss_fill_floor(&r, r.fx0, a1);
+            if (a1 > r.fx0) lit_pixels += ss_fill_and_pack_floor(row32, &r, y, r.fx0, a1);
             if (r.qx1 > r.qx0) {
                 int b0 = r.qx1 > r.fx0 ? r.qx1 : r.fx0;
-                if (r.fx1 > b0) ss_fill_floor(&r, b0, r.fx1);
+                if (r.fx1 > b0) lit_pixels += ss_fill_and_pack_floor(row32, &r, y, b0, r.fx1);
+                if (r.fx1 < r.qx0) {
+                    for (int x = r.fx1; x < r.qx0; ++x) row32[x] = 0xff000000u;
+                } else if (r.qx1 < r.fx0) {
+                    for (int x = r.qx1; x < r.fx0; ++x) row32[x] = 0xff000000u;
+                }
             }
         }
 
-        /* 2. per-pixel rays: everything standing above the plinth */
-        int px_start = r.qx0;
-        if (g_scene.mode == 2 && r.qx1 - r.qx0 > 4) {
-            /* N3a coarse-to-fine: shade every second pixel, then fill a skipped pixel from its two
-             * shaded neighbours only where they agree closely; otherwise march it in full.
-             * Reads this scanline only, so every band partition yields the same bytes. */
-            for (int x = r.qx0; x < r.qx1; x += 8) ss_cf_shade_px(&r, x);
-            /* N3a level 3: a stride-4 midpoint between two very closely agreeing stride-8 anchors is their mean */
-            for (int x = r.qx0 + 4; x < r.qx1; x += 8) {
-                int filled = 0;
-                if (x + 4 < r.qx1) {
-                    const float er0 = g_row_r[x - 4], er1 = g_row_r[x + 4];
-                    const float eg0 = g_row_g[x - 4], eg1 = g_row_g[x + 4];
-                    const float eb0 = g_row_b[x - 4], eb1 = g_row_b[x + 4];
-                    const float eda = ss_abs(er0 - er1) + ss_abs(eg0 - eg1) + ss_abs(eb0 - eb1);
-                    const float esm = er0 + er1 + eg0 + eg1 + eb0 + eb1;
-                    if (eda <= 0.002f + 0.010f * esm) {
-                        g_row_r[x] = 0.5f * (er0 + er1);
-                        g_row_g[x] = 0.5f * (eg0 + eg1);
-                        g_row_b[x] = 0.5f * (eb0 + eb1);
-                        g_cf_row_t[x] = ss_fmin(g_cf_row_t[x - 4], g_cf_row_t[x + 4]);
-                        filled = 1;
-                    }
-                }
-                if (!filled) ss_cf_shade_px_h(&r, x, 4);
-            }
-            /* N3a level 2: a stride-2 midpoint between two closely agreeing stride-4 anchors is their mean */
-            for (int x = r.qx0 + 2; x < r.qx1; x += 4) {
-                if (x + 2 < r.qx1) {
-                    const float cr0 = g_row_r[x - 2], cr1 = g_row_r[x + 2];
-                    const float cg0 = g_row_g[x - 2], cg1 = g_row_g[x + 2];
-                    const float cb0 = g_row_b[x - 2], cb1 = g_row_b[x + 2];
-                    const float cda = ss_abs(cr0 - cr1) + ss_abs(cg0 - cg1) + ss_abs(cb0 - cb1);
-                    const float csm = cr0 + cr1 + cg0 + cg1 + cb0 + cb1;
-                    if (cda <= 0.003f + 0.015f * csm) {
-                        g_row_r[x] = 0.5f * (cr0 + cr1);
-                        g_row_g[x] = 0.5f * (cg0 + cg1);
-                        g_row_b[x] = 0.5f * (cb0 + cb1);
-                        g_cf_row_t[x] = ss_fmin(g_cf_row_t[x - 2], g_cf_row_t[x + 2]);
-                    } else {
-                        ss_cf_shade_px_h(&r, x, 2);
-                    }
-                } else {
-                    ss_cf_shade_px_h(&r, x, 2);
-                }
-            }
-            if (((r.qx1 - r.qx0) & 1) == 0) ss_cf_shade_px(&r, r.qx1 - 1);
-            for (int x = r.qx0 + 1; x < r.qx1 - 1; x += 2) {
-                const float r0 = g_row_r[x - 1], r1 = g_row_r[x + 1];
-                const float g0 = g_row_g[x - 1], g1 = g_row_g[x + 1];
-                const float b0 = g_row_b[x - 1], b1 = g_row_b[x + 1];
-                const float da = ss_abs(r0 - r1) + ss_abs(g0 - g1) + ss_abs(b0 - b1);
-                const float sm = r0 + r1 + g0 + g1 + b0 + b1;
-                if (da <= 0.004f + 0.025f * sm) {
-                    g_row_r[x] = 0.5f * (r0 + r1);
-                    g_row_g[x] = 0.5f * (g0 + g1);
-                    g_row_b[x] = 0.5f * (b0 + b1);
-                    g_cf_row_t[x] = ss_fmin(g_cf_row_t[x - 1], g_cf_row_t[x + 1]);
-                } else {
-                    ss_cf_shade_px_h(&r, x, 1);
-                }
-            }
-            px_start = r.qx1;
-        }
-        for (int x = px_start; x < r.qx1; ++x) {
-            float u_ndc = 2.0f * (((float)x + 0.5f) * g_scene.inv_w) - 1.0f;
-            V3 ray = v3_norm(v3_add(r.base, v3_mul(g_scene.right, g_scene.lens_u * u_ndc)));
-            V3 hdr = is_still
-                ? ss_shade_stillness_ray(g_scene.eye, ray)
-                : (g_scene.mode == 2
-                    ? ss_shade_crystal_field_ray(g_scene.eye, ray)
-                    : ss_shade_world_ray(g_scene.eye, ray, pixel_fp));
-            g_row_r[x] = hdr.x;
-            g_row_g[x] = hdr.y;
-            g_row_b[x] = hdr.z;
-        }
-
-        /* 3. horizontal edge refinement: where two neighbouring ray pixels differ strongly (a
-         * silhouette, a panel edge, a waterline), both take the mean of three sub-pixel samples.
-         * The decision reads this scanline only, so every band partition yields the same bytes. */
-        if (r.qx1 - r.qx0 > 2) {
+        /* 2 & 3. per-pixel rays + horizontal edge refinement in L1d-resident 512-px tiles */
+        const int qlen = r.qx1 - r.qx0;
+        if (qlen > 0) {
+            const int use_cf = (g_scene.mode == 2 && qlen > 4);
+            const int do_edge = (qlen > 2);
+            const int budget = (g_scene.mode == 2) ? (qlen / 12 + 4) : (qlen / 4 + 8);
             int flagged = 0;
-            const int budget = (g_scene.mode == 2) ? ((r.qx1 - r.qx0) / 12 + 4) : ((r.qx1 - r.qx0) / 4 + 8);
-            g_row_edge[r.qx0] = 0;
-            float prev = 0.2126f * g_row_r[r.qx0] + 0.7152f * g_row_g[r.qx0] + 0.0722f * g_row_b[r.qx0];
-            for (int x = r.qx0 + 1; x < r.qx1; ++x) {
-                const float lum = 0.2126f * g_row_r[x] + 0.7152f * g_row_g[x] + 0.0722f * g_row_b[x];
-                const float diff = ss_abs(lum - prev);
-                const int edge = (diff > 0.008f && diff > 0.26f * (lum + prev + 0.02f) && flagged < budget) ? 1 : 0;
-                g_row_edge[x] = (uint8_t)edge;
-                if (edge) { g_row_edge[x - 1] = 1; ++flagged; }
-                prev = lum;
-            }
-            if (flagged) {
-                for (int x = r.qx0; x < r.qx1; ++x) {
-                    if (!g_row_edge[x]) continue;
-                    V3 acc = v3(g_row_r[x], g_row_g[x], g_row_b[x]);
-                    for (int k = 0; k < 2; ++k) {
-                        const float sub = k == 0 ? 0.1667f : 0.8333f;
-                        float u_ndc = 2.0f * (((float)x + sub) * g_scene.inv_w) - 1.0f;
-                        V3 ray = v3_norm(v3_add(r.base, v3_mul(g_scene.right, g_scene.lens_u * u_ndc)));
-                        acc = v3_add(acc, is_still ? ss_shade_stillness_ray(g_scene.eye, ray)
-                                                   : (g_scene.mode == 2
-                                                       ? ss_shade_crystal_field_ray(g_scene.eye, ray)
-                                                       : ss_shade_world_ray(g_scene.eye, ray, pixel_fp)));
+            int has_carry = 0;
+            uint8_t carry_edge = 0;
+            float carry_r = 0.0f, carry_g = 0.0f, carry_b = 0.0f, carry_t = 0.0f;
+
+            for (int t0 = r.qx0; t0 < r.qx1; t0 += SS_OPT_TILE_W) {
+                int t1 = t0 + SS_OPT_TILE_W;
+                if (t1 > r.qx1) t1 = r.qx1;
+                const int has_right = (t1 < r.qx1);
+                const int shade_end = has_right ? (t1 + 1) : t1;
+
+                if (use_cf) {
+                    int x_anchor = t0;
+                    if (has_carry) {
+                        g_stage.row.r[0] = carry_r;
+                        g_stage.row.g[0] = carry_g;
+                        g_stage.row.b[0] = carry_b;
+                        g_stage.row.cf_t[0] = carry_t;
+                        x_anchor = t0 + 8;
                     }
-                    g_row_r[x] = acc.x * (1.0f / 3.0f);
-                    g_row_g[x] = acc.y * (1.0f / 3.0f);
-                    g_row_b[x] = acc.z * (1.0f / 3.0f);
+                    for (int x = x_anchor; x < shade_end; x += 8) ss_cf_shade_px(&r, x, t0);
+                    /* N3a level 3: stride-4 midpoints */
+                    for (int x = t0 + 4; x < t1; x += 8) {
+                        const int lx = x - t0;
+                        int filled = 0;
+                        if (x + 4 < r.qx1) {
+                            const float er0 = g_stage.row.r[lx - 4], er1 = g_stage.row.r[lx + 4];
+                            const float eg0 = g_stage.row.g[lx - 4], eg1 = g_stage.row.g[lx + 4];
+                            const float eb0 = g_stage.row.b[lx - 4], eb1 = g_stage.row.b[lx + 4];
+                            const float eda = ss_abs(er0 - er1) + ss_abs(eg0 - eg1) + ss_abs(eb0 - eb1);
+                            const float esm = er0 + er1 + eg0 + eg1 + eb0 + eb1;
+                            if (eda <= 0.002f + 0.010f * esm) {
+                                g_stage.row.r[lx] = 0.5f * (er0 + er1);
+                                g_stage.row.g[lx] = 0.5f * (eg0 + eg1);
+                                g_stage.row.b[lx] = 0.5f * (eb0 + eb1);
+                                g_stage.row.cf_t[lx] = ss_fmin(g_stage.row.cf_t[lx - 4], g_stage.row.cf_t[lx + 4]);
+                                filled = 1;
+                            }
+                        }
+                        if (!filled) ss_cf_shade_px_h(&r, x, 4, t0);
+                    }
+                    /* N3a level 2: stride-2 midpoints */
+                    for (int x = t0 + 2; x < t1; x += 4) {
+                        const int lx = x - t0;
+                        if (x + 2 < r.qx1) {
+                            const float cr0 = g_stage.row.r[lx - 2], cr1 = g_stage.row.r[lx + 2];
+                            const float cg0 = g_stage.row.g[lx - 2], cg1 = g_stage.row.g[lx + 2];
+                            const float cb0 = g_stage.row.b[lx - 2], cb1 = g_stage.row.b[lx + 2];
+                            const float cda = ss_abs(cr0 - cr1) + ss_abs(cg0 - cg1) + ss_abs(cb0 - cb1);
+                            const float csm = cr0 + cr1 + cg0 + cg1 + cb0 + cb1;
+                            if (cda <= 0.003f + 0.015f * csm) {
+                                g_stage.row.r[lx] = 0.5f * (cr0 + cr1);
+                                g_stage.row.g[lx] = 0.5f * (cg0 + cg1);
+                                g_stage.row.b[lx] = 0.5f * (cb0 + cb1);
+                                g_stage.row.cf_t[lx] = ss_fmin(g_stage.row.cf_t[lx - 2], g_stage.row.cf_t[lx + 2]);
+                            } else {
+                                ss_cf_shade_px_h(&r, x, 2, t0);
+                            }
+                        } else {
+                            ss_cf_shade_px_h(&r, x, 2, t0);
+                        }
+                    }
+                    if (!has_right && ((qlen & 1) == 0)) ss_cf_shade_px(&r, r.qx1 - 1, t0);
+                    /* N3a level 1: stride-1 midpoints */
+                    const int odd_end = has_right ? t1 : (r.qx1 - 1);
+                    for (int x = t0 + 1; x < odd_end; x += 2) {
+                        const int lx = x - t0;
+                        const float r0 = g_stage.row.r[lx - 1], r1 = g_stage.row.r[lx + 1];
+                        const float g0 = g_stage.row.g[lx - 1], g1 = g_stage.row.g[lx + 1];
+                        const float b0 = g_stage.row.b[lx - 1], b1 = g_stage.row.b[lx + 1];
+                        const float da = ss_abs(r0 - r1) + ss_abs(g0 - g1) + ss_abs(b0 - b1);
+                        const float sm = r0 + r1 + g0 + g1 + b0 + b1;
+                        if (da <= 0.004f + 0.025f * sm) {
+                            g_stage.row.r[lx] = 0.5f * (r0 + r1);
+                            g_stage.row.g[lx] = 0.5f * (g0 + g1);
+                            g_stage.row.b[lx] = 0.5f * (b0 + b1);
+                            g_stage.row.cf_t[lx] = ss_fmin(g_stage.row.cf_t[lx - 1], g_stage.row.cf_t[lx + 1]);
+                        } else {
+                            ss_cf_shade_px_h(&r, x, 1, t0);
+                        }
+                    }
+                } else {
+                    int x_start = t0;
+                    if (has_carry) {
+                        g_stage.row.r[0] = carry_r;
+                        g_stage.row.g[0] = carry_g;
+                        g_stage.row.b[0] = carry_b;
+                        x_start = t0 + 1;
+                    }
+                    for (int x = x_start; x < shade_end; ++x) {
+                        const int lx = x - t0;
+                        float u_ndc = 2.0f * (((float)x + 0.5f) * g_scene.inv_w) - 1.0f;
+                        V3 ray = v3_norm(v3_add(r.base, v3_mul(g_scene.right, g_scene.lens_u * u_ndc)));
+                        V3 hdr = is_still
+                            ? ss_shade_stillness_ray(g_scene.eye, ray)
+                            : (g_scene.mode == 2
+                                ? ss_shade_crystal_field_ray(g_scene.eye, ray)
+                                : ss_shade_world_ray(g_scene.eye, ray, pixel_fp));
+                        g_stage.row.r[lx] = hdr.x;
+                        g_stage.row.g[lx] = hdr.y;
+                        g_stage.row.b[lx] = hdr.z;
+                    }
                 }
+
+                if (has_right) {
+                    const int rlx = t1 - t0;
+                    carry_r = g_stage.row.r[rlx];
+                    carry_g = g_stage.row.g[rlx];
+                    carry_b = g_stage.row.b[rlx];
+                    carry_t = g_stage.row.cf_t[rlx];
+                }
+
+                if (do_edge) {
+                    g_stage.row.edge[0] = (t0 == r.qx0) ? 0u : carry_edge;
+                    int any_tile_edge = (int)g_stage.row.edge[0];
+                    float prev = 0.2126f * g_stage.row.r[0] + 0.7152f * g_stage.row.g[0] + 0.0722f * g_stage.row.b[0];
+                    for (int x = t0 + 1; x < shade_end; ++x) {
+                        const int lx = x - t0;
+                        const float lum = 0.2126f * g_stage.row.r[lx] + 0.7152f * g_stage.row.g[lx] + 0.0722f * g_stage.row.b[lx];
+                        const float diff = ss_abs(lum - prev);
+                        const int edge = (diff > 0.008f && diff > 0.26f * (lum + prev + 0.02f) && flagged < budget) ? 1 : 0;
+                        g_stage.row.edge[lx] = (uint8_t)edge;
+                        if (edge) {
+                            g_stage.row.edge[lx - 1] = 1;
+                            ++flagged;
+                            any_tile_edge = 1;
+                        }
+                        prev = lum;
+                    }
+                    if (has_right) carry_edge = g_stage.row.edge[t1 - t0];
+                    if (any_tile_edge) {
+                        for (int x = t0; x < t1; ++x) {
+                            const int lx = x - t0;
+                            if (!g_stage.row.edge[lx]) continue;
+                            V3 acc = v3(g_stage.row.r[lx], g_stage.row.g[lx], g_stage.row.b[lx]);
+                            for (int k = 0; k < 2; ++k) {
+                                const float sub = k == 0 ? 0.1667f : 0.8333f;
+                                float u_ndc = 2.0f * (((float)x + sub) * g_scene.inv_w) - 1.0f;
+                                V3 ray = v3_norm(v3_add(r.base, v3_mul(g_scene.right, g_scene.lens_u * u_ndc)));
+                                acc = v3_add(acc, is_still ? ss_shade_stillness_ray(g_scene.eye, ray)
+                                                           : (g_scene.mode == 2
+                                                               ? ss_shade_crystal_field_ray(g_scene.eye, ray)
+                                                               : ss_shade_world_ray(g_scene.eye, ray, pixel_fp)));
+                            }
+                            g_stage.row.r[lx] = acc.x * (1.0f / 3.0f);
+                            g_stage.row.g[lx] = acc.y * (1.0f / 3.0f);
+                            g_stage.row.b[lx] = acc.z * (1.0f / 3.0f);
+                        }
+                    }
+                }
+
+                lit_pixels += ss_pack_span(row32, y, t0, t1, t0);
+                has_carry = has_right;
             }
         }
-
-        lit_pixels += ss_pack_span(row32, y, lo, hi);
     }
     return lit_pixels;
 }
