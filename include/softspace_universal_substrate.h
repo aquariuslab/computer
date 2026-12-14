@@ -204,6 +204,22 @@ SsReconBasis ss_recon_basis(const SsCellSurface q[4], float u, float v,
                             float dx_m, float dz_m);
 SsReconstruction ss_apply_policy(const SsPolicy64 *p, const SsReconBasis *b);
 
+typedef struct {
+    void *dataset;
+    void *slots;
+    unsigned max_wave;
+    int dataset_ready;
+    uint64_t cached_seed;
+    SsVault frontier;
+    int frontier_ready;
+} SsIprWorkspace;
+
+int ss_ipr_workspace_init(SsIprWorkspace *ws, unsigned max_wave);
+void ss_ipr_workspace_free(SsIprWorkspace *ws);
+int ss_ipr_search_ws(SsIprWorkspace *ws, SsPolicy64 *winner, SsIprStats *stats,
+                     unsigned wave, unsigned total_scouts, uint64_t seed);
+int ss_calibrate_wave_ws(SsIprWorkspace *ws, SsWaveRoofReport *report, uint64_t seed);
+
 int ss_ipr_search(SsPolicy64 *winner, SsIprStats *stats,
                   unsigned wave, unsigned total_scouts, uint64_t seed);
 int ss_calibrate_wave(SsWaveRoofReport *report, uint64_t seed);
@@ -235,7 +251,12 @@ uint64_t ss_hilbert48_encode(uint32_t qx, uint32_t qy, uint32_t qz);
 void ss_hilbert48_decode(uint64_t key48, uint32_t *qx, uint32_t *qy, uint32_t *qz);
 
 /* Sorts ascending 48-bit Hilbert keys from normalized [0..1]^3 float triples (x,y,z)
- * and writes ascending delta-LEB128 varints. Returns encoded byte length or 0 on error. */
+ * and writes ascending delta-LEB128 varints. Returns encoded byte length or 0 on error.
+ * The _ws overload accepts a caller-owned scratch slab of at least 2*count uint64_t words
+ * for zero-malloc radix sorting. */
+size_t ss_cloud_encode_hilbert_ws(const float *xyz_unit, size_t count,
+                                  uint8_t *out, size_t out_cap,
+                                  uint64_t *scratch_u64, size_t scratch_cap_u64);
 size_t ss_cloud_encode_hilbert(const float *xyz_unit, size_t count,
                                uint8_t *out, size_t out_cap);
 int ss_cloud_decode_hilbert(const uint8_t *in, size_t in_len, size_t expected_count,
@@ -259,7 +280,13 @@ double ss_cubic_kernel_weight(double u);
 /* Exact largest-remainder apportionment of real cell densities into integer counts
  * summing identically to target_mass (tolerance 0), followed by 99th-percentile scale
  * quantization with automatic max-scale fallback if saturated excess would breach the
- * mass bound |sum(v*scale) - target_mass| <= cells * scale / 2. */
+ * mass bound |sum(v*scale) - target_mass| <= cells * scale / 2.
+ * Uses L1d-resident 8-bit radix counting (<= 8 KiB stack); the _ws overload accepts a
+ * caller-owned uint16_t[cells] workspace for strictly zero-malloc execution. */
+int ss_field_apportion_quantize_ws(const double *density, size_t cells, uint64_t target_mass,
+                                   uint32_t *counts_out, uint8_t *field_u8_out,
+                                   uint16_t *cell_bin_ws, size_t cell_bin_cap,
+                                   SsQuantizeReport *report);
 int ss_field_apportion_quantize(const double *density, size_t cells, uint64_t target_mass,
                                 uint32_t *counts_out, uint8_t *field_u8_out,
                                 SsQuantizeReport *report);
