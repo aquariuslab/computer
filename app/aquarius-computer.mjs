@@ -250,11 +250,19 @@ function createDwellingBridge(sovereign) {
           body: { ok: false, error: 'dwelling_not_bundled', hint: 'run from the aquariuslab/computer checkout containing dwelling/' },
         };
       }
+      // The person's own ledger lives with the sovereign store, beside the overlay: it starts as the
+      // founding ledger and what is entered on this computer is inscribed there, never in the checkout.
+      let ledgerPath;
+      const store = sovereign ? await sovereign() : null;
+      if (store) {
+        ledgerPath = join(store.dataDir, 'ledger', 'the-one.json');
+        if (!existsSync(ledgerPath)) mod.saveTheOne(mod.loadTheOne(), ledgerPath);
+      }
       if ((pathname === '/api/dwelling' || pathname === '/api/dwelling/') && method === 'GET') {
-        return { status: 200, body: mod.loadTheOne() };
+        return { status: 200, body: mod.loadTheOne(ledgerPath) };
       }
       if (pathname === '/api/dwelling/pulse' && method === 'GET') {
-        const ledger = mod.loadTheOne();
+        const ledger = mod.loadTheOne(ledgerPath);
         const latest = ledger.oracle?.latestPulse || null;
         if (!latest) return { status: 404, body: { ok: false, error: 'no_pulse_emitted' } };
         if (body && body.__rawBinary) {
@@ -270,7 +278,7 @@ function createDwellingBridge(sovereign) {
         };
       }
       if (pathname === '/api/dwelling/history' && method === 'GET') {
-        const ledger = mod.loadTheOne();
+        const ledger = mod.loadTheOne(ledgerPath);
         const pulses = ledger.entrants.map((e) => e.hwm1);
         const chainProof = mod.verifyHwm1PulseChain(pulses.map((p) => p.b64));
         const aoiMask = body && body.__aoiMask != null ? BigInt(body.__aoiMask) : null;
@@ -376,7 +384,7 @@ function createDwellingBridge(sovereign) {
       if (pathname === '/api/dwelling/correspond' && method === 'POST') {
         const utterance = typeof body?.utterance === 'string' ? body.utterance.trim() : '';
         if (!utterance) return { status: 400, body: { ok: false, error: 'utterance is required' } };
-        const ledger = mod.loadTheOne();
+        const ledger = mod.loadTheOne(ledgerPath);
         const sophia = ledger.oracle?.sophia || mod.evaluateSophiaSaturation(ledger);
         const tickHeight = ledger.oracle?.tickHeight || ledger.entrants.length;
         const s = utterance.toLowerCase();
@@ -698,7 +706,7 @@ function createDwellingBridge(sovereign) {
         return { status: 200, body: { ...audit, customProbe } };
       }
       if (pathname === '/api/dwelling/sophia' && method === 'GET') {
-        const ledger = mod.loadTheOne();
+        const ledger = mod.loadTheOne(ledgerPath);
         const sophia = ledger.oracle?.sophia || mod.evaluateSophiaSaturation(ledger);
         const wantSample = Boolean(body && body.__sampleQrng);
         const qrng = wantSample && sophia.externalQrngRequired ? await mod.latchSophiaQrng({ force: true }) : null;
@@ -723,11 +731,11 @@ function createDwellingBridge(sovereign) {
           utterance,
           gesture: body?.gesture || null,
         };
-        const out = body?.speculative ? mod.rehearseSpeculativeN5(input) : mod.enterTheOne(input);
+        const out = body?.speculative ? mod.rehearseSpeculativeN5(input, ledgerPath) : mod.enterTheOne(input, ledgerPath);
         return { status: 200, body: { engine: 'Plato', intent, ...out } };
       }
       if (pathname === '/api/dwelling/commute' && (method === 'POST' || method === 'GET')) {
-        const ledger = mod.loadTheOne();
+        const ledger = mod.loadTheOne(ledgerPath);
         return { status: 200, body: mod.proveCommutation(ledger.entrants) };
       }
       if (pathname === '/api/dwelling/enter' && method === 'POST') {
@@ -745,7 +753,7 @@ function createDwellingBridge(sovereign) {
           utterance,
           gesture: body.gesture || null,
         };
-        const out = body.speculative ? mod.rehearseSpeculativeN5(input) : mod.enterTheOne(input);
+        const out = body.speculative ? mod.rehearseSpeculativeN5(input, ledgerPath) : mod.enterTheOne(input, ledgerPath);
         return { status: 200, body: out };
       }
       return { status: 404, body: { ok: false, error: 'unknown dwelling route' } };
