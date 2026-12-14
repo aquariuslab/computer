@@ -22,6 +22,8 @@ extern "C" {
 
 #define SS_OPT_MAX_ENTITIES 2048
 #define SS_OPT_MAX_WIDTH    8192
+#define SS_OPT_TILE_W       512
+#define SS_OPT_TILE_CAP     (SS_OPT_TILE_W + 8) /* 520 px: 512 tile + stride-8 right anchor (<= 16 KiB L1d) */
 #define SS_OPT_VOL_N        36
 #define SS_OPT_VOL_CELLS    (SS_OPT_VOL_N * SS_OPT_VOL_N * SS_OPT_VOL_N) /* 46,656 */
 #define SS_OPT_BRICK_N      9
