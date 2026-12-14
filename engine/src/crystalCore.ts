@@ -29,6 +29,44 @@ import {
   type MonadIdentity,
   type SavedIrModule,
 } from './monadPathways.js';
+import {
+  SS_CSLAB_BATCH_HDR_BYTES,
+  SS_CSLAB_H32_MODES,
+  SS_CSLAB_HIT_VIA_TWIN,
+  SS_CSLAB_LANG_ANY,
+  SS_CSLAB_LANG_C11,
+  SS_CSLAB_LANG_PY,
+  SS_CSLAB_LANG_TS,
+  SS_CSLAB_M15_CELLS,
+  SS_CSLAB_MAGIC,
+  SS_CSLAB_MAX_OPS,
+  SS_CSLAB_MAX_POSTINGS,
+  SS_CSLAB_MAX_QUERY_GROUPS,
+  SS_CSLAB_MAX_TWINS,
+  SS_CSLAB_MAX_VOCAB,
+  SS_CSLAB_N_ROOF,
+  SS_CSLAB_OP_ELIGIBLE,
+  SS_CSLAB_OP_EXEC_VERIFIED,
+  SS_CSLAB_OP_HAS_SYMBOLS,
+  SS_CSLAB_OP_M15_DATA_CUBE,
+  SS_CSLAB_OP_SILICON_VERIFIED,
+  SS_CSLAB_QFLAG_COMPUTE_HILBERT,
+  SS_CSLAB_QFLAG_M15_WEIGHTED,
+  SS_CSLAB_QFLAG_N6_VERIFY,
+  SS_CSLAB_QUERY_HDR_BYTES,
+  SS_CSLAB_RESULT_HDR_BYTES,
+  SS_CSLAB_SFLAG_HAS_HILBERT,
+  SS_CSLAB_TRIT_EXEC,
+  SS_CSLAB_TRIT_INELIGIBLE,
+  SS_CSLAB_TRIT_SILICON,
+  SS_CSLAB_VERSION,
+  computeCrystalSlabWireChecksum,
+  loadSoftspaceCoreWasm,
+  loadSoftspaceCoreWasmSync,
+  packCrystalSlabCarrier,
+  type CrystalSlabQueryHeaderOut,
+  type SoftspaceCore,
+} from './softspaceCoreWasm.js';
 function fnv1a32(str: string): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < str.length; i++) {
@@ -64,6 +102,23 @@ export interface HilbertBalanceMap {
   whitenedBalance: number;
 }
 
+export interface CrystalSlabIndex {
+  readonly slabId: number;
+  readonly opCount: number;
+  readonly eligibleCount: number;
+  readonly vocabCount: number;
+  readonly postingCount: number;
+  readonly twinEdgeCount: number;
+  readonly n6OrbitCount: number;
+  readonly carrierKey: number;
+  readonly hasHilbertBalance: boolean;
+  readonly wireBytes: Uint8Array;
+  readonly sortedVocab: readonly string[];
+  readonly vocabToId: ReadonlyMap<string, number>;
+  readonly docFreqs: Uint16Array;
+  readonly domainToId: ReadonlyMap<string, number>;
+}
+
 export interface CrystalGraphIndex {
   nodes: IndexedCrystalNode[];
   byId: Map<string, IndexedCrystalNode>;
@@ -72,6 +127,8 @@ export interface CrystalGraphIndex {
   execVerifiedCount: number;
   /** Present on every index built by `buildCrystalGraphIndex`; query keys resolve through it. */
   hilbertBalance?: HilbertBalanceMap;
+  /** L1d/L2 linear-memory crystal operator slab (N3a / N6 / N2 roofline). */
+  slab?: CrystalSlabIndex;
 }
 
 export interface CrystalZipperDecomposition {
@@ -442,7 +499,10 @@ export function buildCrystalGraphIndex(identity: MonadIdentity): CrystalGraphInd
   );
   for (let i = 0; i < nodes.length; i++) nodes[i].hilbertKey = balancedKeys[i];
 
-  return { nodes, byId, byDomain, twinEdges, execVerifiedCount, hilbertBalance };
+  const index: CrystalGraphIndex = { nodes, byId, byDomain, twinEdges, execVerifiedCount, hilbertBalance };
+  const slab = buildCrystalSlabIndex(index);
+  if (slab) index.slab = slab;
+  return index;
 }
 
 function detectTargetLanguage(text: string): ProgramTargetLang | null {
@@ -526,12 +586,476 @@ export function decomposeCrystalIntent(
   };
 }
 
+// ── L1d/L2 Linear-Memory Crystal Operator Slab Bridge (N3a / N6 / N2 Roofline) ─────────────────
+
+let nextCrystalSlabId = 1;
+let sharedCrystalCore: SoftspaceCore | null = null;
+let sharedCrystalCoreActiveSlabId = -1;
+let sharedIoDV: DataView | null = null;
+let sharedAuxDV: DataView | null = null;
+
+// Reusable scratch arrays for query token encoding (zero per-query Set/array churn)
+const QUERY_UNIQUE_TOKENS: string[] = [];
+const QUERY_PREFIX_IDS: number[] = [];
+const QUERY_ALIAS_IDS: number[] = [];
+const TETRA_BUCKET_SCRATCH = new Uint32Array(256);
+
+function langToCode(lang: ProgramTargetLang | null | undefined): number {
+  if (lang === 'c11') return SS_CSLAB_LANG_C11;
+  if (lang === 'typescript') return SS_CSLAB_LANG_TS;
+  if (lang === 'python') return SS_CSLAB_LANG_PY;
+  return SS_CSLAB_LANG_ANY;
+}
+
+/** Returns the live shared `SoftspaceCore` instance used by crystal slab retrieval (sync WASM in Node). */
+export function getCrystalSlabCore(): SoftspaceCore {
+  if (!sharedCrystalCore) {
+    sharedCrystalCore = loadSoftspaceCoreWasmSync();
+    sharedCrystalCoreActiveSlabId = -1;
+    sharedIoDV = new DataView(
+      sharedCrystalCore.ioView.buffer,
+      sharedCrystalCore.ioView.byteOffset,
+      sharedCrystalCore.ioView.byteLength,
+    );
+    sharedAuxDV = new DataView(
+      sharedCrystalCore.auxView.buffer,
+      sharedCrystalCore.auxView.byteOffset,
+      sharedCrystalCore.auxView.byteLength,
+    );
+  }
+  return sharedCrystalCore;
+}
+
+/** Injects a specific `SoftspaceCore` (e.g. WASM or `forceFallback`) for crystal slab queries. */
+export function setCrystalSlabCore(core: SoftspaceCore | null): void {
+  sharedCrystalCore = core;
+  sharedCrystalCoreActiveSlabId = -1;
+  sharedIoDV = core
+    ? new DataView(core.ioView.buffer, core.ioView.byteOffset, core.ioView.byteLength)
+    : null;
+  sharedAuxDV = core
+    ? new DataView(core.auxView.buffer, core.auxView.byteOffset, core.auxView.byteLength)
+    : null;
+}
+
+/** Asynchronously warms the freestanding `softspace_core.wasm` backend (browser & Node). */
+export async function initCrystalCoreWasm(): Promise<SoftspaceCore> {
+  const core = await loadSoftspaceCoreWasm();
+  setCrystalSlabCore(core);
+  return core;
+}
+
+function bloomSet64(loHi: [number, number], hash: number): void {
+  const b1 = hash & 63;
+  const b2 = (hash >>> 6) & 63;
+  if (b1 < 32) loHi[0] = (loHi[0] | (1 << b1)) >>> 0;
+  else loHi[1] = (loHi[1] | (1 << (b1 - 32))) >>> 0;
+  if (b2 < 32) loHi[0] = (loHi[0] | (1 << b2)) >>> 0;
+  else loHi[1] = (loHi[1] | (1 << (b2 - 32))) >>> 0;
+}
+
 /**
- * Ranks executable operators in the CrystalGraphIndex using multi-signal fusion:
- * lexical overlap + H_32 spectral cosine + Hilbert locality + 1-hop Twinning Plane boost +
- * verified silicon execution provenance.
+ * Packs a `CrystalGraphIndex` into a sealed, cache-aligned L1d/L2 linear-memory wire slab
+ * (`SsCrystalSlabHeader` + `SsOpSlabEntry[N]` + `Particle16` with `0 B` `N3a` trits +
+ * `H_32` spectra + M15 `W(3,2)` weights + inverted postings + twin CSR + 128-bit SipHash tag).
  */
-export function rankCrystalOperators(
+export function buildCrystalSlabIndex(
+  index: CrystalGraphIndex,
+  carrierKey = 0x53534353,
+): CrystalSlabIndex | null {
+  const nodes = index.nodes;
+  const opCount = nodes.length;
+  if (opCount === 0 || opCount > SS_CSLAB_MAX_OPS) return null;
+
+  // Map domains & operator IDs to dense indices
+  const domainToId = new Map<string, number>();
+  const opIdToIdx = new Map<string, number>();
+  for (let i = 0; i < opCount; i++) {
+    opIdToIdx.set(nodes[i].op.id, i);
+    const dom = nodes[i].op.domain;
+    if (!domainToId.has(dom)) domainToId.set(dom, domainToId.size);
+  }
+
+  // Collect deduplicated sorted vocabulary & inverted postings across eligible operators
+  // plus docFreqs across ALL operators (matching synthesizeExecutableProgram's docFreq).
+  const vocabPostingsMap = new Map<string, number[]>();
+  const allDocFreqMap = new Map<string, number>();
+  const eligible = new Uint8Array(opCount);
+  let eligibleCount = 0;
+  let postingCount = 0;
+
+  for (let i = 0; i < opCount; i++) {
+    const nd = nodes[i];
+    const isElig = Boolean(nd.sealedSource && nd.sealedSource.length >= 32 && !nd.sealedSource.includes('[sealed-prefix]'));
+    eligible[i] = isElig ? 1 : 0;
+    if (isElig) eligibleCount++;
+    for (const tok of nd.tokens) {
+      allDocFreqMap.set(tok, (allDocFreqMap.get(tok) ?? 0) + 1);
+      if (isElig) {
+        let list = vocabPostingsMap.get(tok);
+        if (!list) {
+          list = [];
+          vocabPostingsMap.set(tok, list);
+        }
+        list.push(i);
+        postingCount++;
+      }
+    }
+  }
+
+  // Sort vocabulary in exact UTF-16 code-unit order so `nt.startsWith(qt)` is one contiguous range
+  const sortedVocab = Array.from(allDocFreqMap.keys()).sort();
+  const vocabCount = sortedVocab.length;
+  if (vocabCount > SS_CSLAB_MAX_VOCAB || postingCount > SS_CSLAB_MAX_POSTINGS) return null;
+
+  const vocabToId = new Map<string, number>();
+  const docFreqs = new Uint16Array(vocabCount);
+  const vocabOffsets = new Uint32Array(vocabCount + 1);
+  const postings = new Uint16Array(postingCount);
+  let pCursor = 0;
+  for (let v = 0; v < vocabCount; v++) {
+    const tok = sortedVocab[v];
+    vocabToId.set(tok, v);
+    docFreqs[v] = Math.min(0xffff, allDocFreqMap.get(tok) ?? 0);
+    vocabOffsets[v] = pCursor;
+    const list = vocabPostingsMap.get(tok);
+    if (list) {
+      for (let k = 0; k < list.length; k++) postings[pCursor++] = list[k];
+    }
+  }
+  vocabOffsets[vocabCount] = pCursor;
+
+  // Build 1-hop Twinning Plane CSR edges
+  const twinOffsets = new Uint16Array(opCount);
+  const twinCounts = new Uint16Array(opCount);
+  const twinList: number[] = [];
+  for (let i = 0; i < opCount; i++) {
+    twinOffsets[i] = twinList.length;
+    let cnt = 0;
+    for (const nbId of nodes[i].twinNeighbors) {
+      const nbIdx = opIdToIdx.get(nbId);
+      if (nbIdx !== undefined) {
+        twinList.push(nbIdx);
+        cnt++;
+      }
+    }
+    twinCounts[i] = cnt;
+  }
+  const twinEdgeCount = twinList.length;
+  if (twinEdgeCount > SS_CSLAB_MAX_TWINS) return null;
+
+  // Canonical M15 W(3,2) carrier weights
+  const m15 = getM15Carrier();
+  const m15DataSet = new Set(m15.dataCubeIndices);
+  const m15WeightFor = (cell: number): number =>
+    cell === m15.polarPointIndex ? 1.125 : m15DataSet.has(cell) ? 1.0 : 0.75;
+
+  // Canonical N6 Z_2 orbit IDs over eligible spectra
+  const n6RepMap = new Map<string, number>();
+  const n6OrbitIds = new Uint16Array(opCount);
+  const n6Negated = new Uint8Array(opCount);
+  for (let i = 0; i < opCount; i++) {
+    n6OrbitIds[i] = i;
+    if (!eligible[i]) continue;
+    const sp = nodes[i].op.u32Spectrum || [];
+    let sign = 1;
+    for (let k = 0; k < SS_CSLAB_H32_MODES; k++) {
+      const v = typeof sp[k] === 'number' && Number.isFinite(sp[k]) ? sp[k] : 0;
+      if (v > 0) { sign = 1; break; }
+      if (v < 0) { sign = -1; break; }
+    }
+    if (sign < 0) n6Negated[i] = 1;
+    let keyStr = '';
+    for (let k = 0; k < SS_CSLAB_H32_MODES; k++) {
+      const v = typeof sp[k] === 'number' && Number.isFinite(sp[k]) ? sp[k] : 0;
+      const sv = sign * v;
+      keyStr += (sv === 0 ? 0 : sv) + ',';
+    }
+    const existing = n6RepMap.get(keyStr);
+    if (existing !== undefined) n6OrbitIds[i] = existing;
+    else n6RepMap.set(keyStr, i);
+  }
+  const n6OrbitCount = n6RepMap.size;
+
+  // Compute exact wire size (8-byte padded)
+  const unpadded =
+    64 +
+    opCount * 64 +
+    opCount * 256 +
+    256 +
+    opCount * 4 +
+    (vocabCount + 1) * 4 +
+    postingCount * 2 +
+    twinEdgeCount * 2;
+  const totalBytes = (unpadded + 7) & ~7;
+  const wireBytes = new Uint8Array(totalBytes);
+  const dv = new DataView(wireBytes.buffer);
+  const hasHilbertBalance = Boolean(index.hilbertBalance && index.hilbertBalance.sortedWhitenedKeys.length === opCount);
+  const sflags = hasHilbertBalance ? SS_CSLAB_SFLAG_HAS_HILBERT : 0;
+
+  // 64 B SsCrystalSlabHeader (bytes [48..64) sealed below via 128-bit SipHash)
+  dv.setUint32(0, SS_CSLAB_MAGIC, true);
+  dv.setUint32(4, SS_CSLAB_VERSION, true);
+  dv.setUint32(8, opCount, true);
+  dv.setUint32(12, vocabCount, true);
+  dv.setUint32(16, postingCount, true);
+  dv.setUint32(20, twinEdgeCount, true);
+  dv.setUint32(24, carrierKey >>> 0, true);
+  dv.setUint32(28, sflags, true);
+  dv.setUint32(32, n6OrbitCount, true);
+  dv.setUint32(36, eligibleCount, true);
+  dv.setUint32(40, totalBytes, true);
+  dv.setUint32(44, 0, true);
+
+  const offEntries = 64;
+  const offSpectra = offEntries + opCount * 64;
+  const offCenter = offSpectra + opCount * 256;
+  const offSorted = offCenter + 256;
+  const offVoff = offSorted + opCount * 4;
+  const offPost = offVoff + (vocabCount + 1) * 4;
+  const offTwins = offPost + postingCount * 2;
+
+  const carrierTmp = new Uint32Array(4);
+  for (let i = 0; i < opCount; i++) {
+    const nd = nodes[i];
+    const eo = offEntries + i * 64;
+    const isElig = eligible[i] === 1;
+    const trit = !isElig
+      ? SS_CSLAB_TRIT_INELIGIBLE
+      : nd.op.execVerified
+        ? SS_CSLAB_TRIT_EXEC
+        : SS_CSLAB_TRIT_SILICON;
+    const hKey = nd.hilbertKey >>> 0;
+    const domId = domainToId.get(nd.op.domain) ?? 0;
+    const langCode = langToCode(nd.lang);
+    const m15Cell = hKey % SS_CSLAB_M15_CELLS;
+    const hBucket = (hKey >>> 27) & 31;
+    let opFlags = 0;
+    if (isElig) opFlags |= SS_CSLAB_OP_ELIGIBLE;
+    if (nd.op.execVerified) opFlags |= SS_CSLAB_OP_EXEC_VERIFIED;
+    if (nd.op.siliconVerified) opFlags |= SS_CSLAB_OP_SILICON_VERIFIED;
+    if (nd.exportedSymbols.length > 0) opFlags |= SS_CSLAB_OP_HAS_SYMBOLS;
+    if (n6Negated[i]) opFlags |= 1 << 4;
+    if (m15DataSet.has(m15Cell)) opFlags |= SS_CSLAB_OP_M15_DATA_CUBE;
+
+    // Pack 16 B Pass-H Particle16 carrier with 0 B N3a trit
+    const bitsHi24 = ((opFlags & 0xff) | ((langCode & 3) << 8) | ((domId & 0x3fff) << 10)) & 0xffffff;
+    packCrystalSlabCarrier(carrierTmp, 0, hKey, bitsHi24, trit, i, carrierKey >>> 0);
+    dv.setUint32(eo + 0, carrierTmp[0], true);
+    dv.setUint32(eo + 4, carrierTmp[1], true);
+    dv.setUint32(eo + 8, carrierTmp[2], true);
+    dv.setUint32(eo + 12, carrierTmp[3], true);
+
+    // 64-bit exact-token Bloom & 4-char prefix Bloom
+    const tokBloom: [number, number] = [0, 0];
+    const preBloom: [number, number] = [0, 0];
+    for (const tok of nd.tokens) {
+      bloomSet64(tokBloom, fnv1a32(tok));
+      if (tok.length >= 4) bloomSet64(preBloom, fnv1a32(tok.slice(0, 4)));
+    }
+    dv.setUint32(eo + 16, tokBloom[0], true);
+    dv.setUint32(eo + 20, tokBloom[1], true);
+    dv.setUint32(eo + 24, hKey, true);
+    dv.setUint32(eo + 28, fnv1a32(nd.op.id), true);
+    dv.setUint16(eo + 32, domId & 0xffff, true);
+    dv.setUint16(eo + 34, twinOffsets[i], true);
+    dv.setUint16(eo + 36, twinCounts[i], true);
+    dv.setUint16(eo + 38, 0, true);
+    dv.setUint16(eo + 40, Math.min(0xffff, nd.tokens.size), true);
+    wireBytes[eo + 42] = langCode;
+    wireBytes[eo + 43] = opFlags;
+    wireBytes[eo + 44] = m15Cell;
+    wireBytes[eo + 45] = hBucket;
+    dv.setUint16(eo + 46, n6OrbitIds[i], true);
+    dv.setUint32(eo + 48, preBloom[0], true);
+    dv.setUint32(eo + 52, preBloom[1], true);
+    dv.setFloat32(eo + 56, m15WeightFor(m15Cell), true);
+
+    // Write H_32 spectrum & compute 32-bit sign/conjugacy parity mask
+    const sp = nd.op.u32Spectrum || [];
+    const so = offSpectra + i * 256;
+    let signMask = 0;
+    for (let k = 0; k < SS_CSLAB_H32_MODES; k++) {
+      const v = typeof sp[k] === 'number' && Number.isFinite(sp[k]) ? sp[k] : 0;
+      dv.setFloat64(so + k * 8, v, true);
+      if (v >= 0) signMask = (signMask | (1 << k)) >>> 0;
+    }
+    dv.setUint32(eo + 60, signMask, true);
+  }
+
+  if (hasHilbertBalance && index.hilbertBalance) {
+    for (let k = 0; k < SS_CSLAB_H32_MODES; k++) {
+      dv.setFloat64(offCenter + k * 8, index.hilbertBalance.center[k], true);
+    }
+    for (let i = 0; i < opCount; i++) {
+      dv.setUint32(offSorted + i * 4, index.hilbertBalance.sortedWhitenedKeys[i], true);
+    }
+  }
+  for (let v = 0; v <= vocabCount; v++) dv.setUint32(offVoff + v * 4, vocabOffsets[v], true);
+  for (let p = 0; p < postingCount; p++) dv.setUint16(offPost + p * 2, postings[p], true);
+  for (let t = 0; t < twinEdgeCount; t++) dv.setUint16(offTwins + t * 2, twinList[t], true);
+
+  // Seal 128-bit SipHash-2-4-128 integrity tag into header bytes [48..64)
+  computeCrystalSlabWireChecksum(wireBytes, totalBytes, carrierKey >>> 0, wireBytes, 48);
+
+  return {
+    slabId: nextCrystalSlabId++,
+    opCount,
+    eligibleCount,
+    vocabCount,
+    postingCount,
+    twinEdgeCount,
+    n6OrbitCount,
+    carrierKey: carrierKey >>> 0,
+    hasHilbertBalance,
+    wireBytes,
+    sortedVocab,
+    vocabToId,
+    docFreqs,
+    domainToId,
+  };
+}
+
+function ensureResidentSlab(index: CrystalGraphIndex): { slab: CrystalSlabIndex; core: SoftspaceCore } | null {
+  let slab = index.slab;
+  if (!slab) {
+    const built = buildCrystalSlabIndex(index);
+    if (!built) return null;
+    index.slab = built;
+    slab = built;
+  }
+  const core = getCrystalSlabCore();
+  if (sharedCrystalCoreActiveSlabId !== slab.slabId) {
+    if (!core.crystalSlabInit(slab.wireBytes, 0)) return null;
+    sharedCrystalCoreActiveSlabId = slab.slabId;
+  }
+  return { slab, core };
+}
+
+export interface CrystalSlabQueryOptions {
+  readonly preferredLang?: ProgramTargetLang | null;
+  readonly hilbertBucketMask?: number;
+  readonly domainFilter?: string | null;
+  readonly minTrit?: 1 | 2;
+  readonly m15Weighted?: boolean;
+  readonly verifyN6?: boolean;
+}
+
+/**
+ * Encodes one query directly into `dv` at `baseOff` with zero intermediate Set/Map allocations.
+ * Returns total encoded bytes (8-byte aligned), or 0 if query exceeds L1d group cap.
+ */
+function encodeCrystalQueryInto(
+  slab: CrystalSlabIndex,
+  query: string,
+  dv: DataView,
+  baseOff: number,
+  maxBytes: number,
+  opts: CrystalSlabQueryOptions = {},
+): number {
+  if (baseOff + SS_CSLAB_QUERY_HDR_BYTES > maxBytes) return 0;
+  const qToks = tokenize(query);
+  QUERY_UNIQUE_TOKENS.length = 0;
+  for (let i = 0; i < qToks.length; i++) {
+    const t = qToks[i];
+    let dup = false;
+    for (let j = 0; j < QUERY_UNIQUE_TOKENS.length; j++) {
+      if (QUERY_UNIQUE_TOKENS[j] === t) { dup = true; break; }
+    }
+    if (!dup) QUERY_UNIQUE_TOKENS.push(t);
+  }
+  const qGroupCount = QUERY_UNIQUE_TOKENS.length;
+  if (qGroupCount > SS_CSLAB_MAX_QUERY_GROUPS) return 0;
+
+  const qSpec = computeConceptSpectrum(query);
+  for (let k = 0; k < SS_CSLAB_H32_MODES; k++) {
+    dv.setFloat64(baseOff + k * 8, qSpec[k] ?? 0, true);
+  }
+
+  let qFlags = 0;
+  let qHilbert = 0;
+  if (slab.hasHilbertBalance) {
+    qFlags |= SS_CSLAB_QFLAG_COMPUTE_HILBERT;
+  } else {
+    qHilbert = hilbertKeyFromSpectrum32(qSpec);
+  }
+  if (opts.m15Weighted) qFlags |= SS_CSLAB_QFLAG_M15_WEIGHTED;
+  if (opts.verifyN6) qFlags |= SS_CSLAB_QFLAG_N6_VERIFY;
+
+  const domainFilterId =
+    opts.domainFilter != null
+      ? (slab.domainToId.get(opts.domainFilter) ?? 0xfffffffe)
+      : 0xffffffff;
+
+  let u16Pos = 0;
+  const payBase = baseOff + SS_CSLAB_QUERY_HDR_BYTES;
+  const maxU16 = Math.floor((maxBytes - payBase) / 2);
+  const { sortedVocab, vocabToId } = slab;
+  const vLen = sortedVocab.length;
+
+  for (let g = 0; g < qGroupCount; g++) {
+    const qt = QUERY_UNIQUE_TOKENS[g];
+    const exactId = vocabToId.get(qt);
+    QUERY_PREFIX_IDS.length = 0;
+    if (qt.length >= 4) {
+      // 1. All vocab tokens starting with qt (contiguous lexicographical range in sortedVocab)
+      let lo = 0;
+      let hi = vLen;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (sortedVocab[mid] < qt) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let k = lo; k < vLen; k++) {
+        const nt = sortedVocab[k];
+        if (!nt.startsWith(qt)) break;
+        if (nt.length > qt.length) QUERY_PREFIX_IDS.push(k);
+      }
+      // 2. All shorter vocab tokens that are strict prefixes of qt
+      for (let L = 1; L < qt.length; L++) {
+        const pid = vocabToId.get(qt.slice(0, L));
+        if (pid !== undefined) QUERY_PREFIX_IDS.push(pid);
+      }
+    }
+    QUERY_ALIAS_IDS.length = 0;
+    const aliases = CONCEPT_ALIASES.get(qt);
+    if (aliases) {
+      for (let a = 0; a < aliases.length; a++) {
+        const aid = vocabToId.get(aliases[a]);
+        if (aid !== undefined) QUERY_ALIAS_IDS.push(aid);
+      }
+    }
+    const needU16 = 3 + QUERY_PREFIX_IDS.length + QUERY_ALIAS_IDS.length;
+    if (u16Pos + needU16 > maxU16) return 0;
+    dv.setUint16(payBase + (u16Pos + 0) * 2, exactId !== undefined ? exactId : 0xffff, true);
+    dv.setUint16(payBase + (u16Pos + 1) * 2, QUERY_PREFIX_IDS.length, true);
+    dv.setUint16(payBase + (u16Pos + 2) * 2, QUERY_ALIAS_IDS.length, true);
+    u16Pos += 3;
+    for (let k = 0; k < QUERY_PREFIX_IDS.length; k++) {
+      dv.setUint16(payBase + (u16Pos++) * 2, QUERY_PREFIX_IDS[k], true);
+    }
+    for (let k = 0; k < QUERY_ALIAS_IDS.length; k++) {
+      dv.setUint16(payBase + (u16Pos++) * 2, QUERY_ALIAS_IDS[k], true);
+    }
+  }
+
+  dv.setUint32(baseOff + 256, qHilbert >>> 0, true);
+  dv.setInt32(baseOff + 260, langToCode(opts.preferredLang), true);
+  dv.setUint32(baseOff + 264, (opts.hilbertBucketMask ?? 0xffffffff) >>> 0, true);
+  dv.setUint32(baseOff + 268, domainFilterId >>> 0, true);
+  dv.setUint32(baseOff + 272, opts.minTrit ?? SS_CSLAB_TRIT_SILICON, true);
+  dv.setUint32(baseOff + 276, qGroupCount, true);
+  dv.setUint32(baseOff + 280, u16Pos, true);
+  dv.setUint32(baseOff + 284, qFlags >>> 0, true);
+
+  return (SS_CSLAB_QUERY_HDR_BYTES + u16Pos * 2 + 7) & ~7;
+}
+
+/**
+ * Legacy JS object-array operator ranker preserved as an exact reference oracle for
+ * differential verification and paired interleaved benchmarking.
+ */
+export function rankCrystalOperatorsLegacy(
   index: CrystalGraphIndex,
   query: string,
   preferredLang?: ProgramTargetLang | null,
@@ -605,6 +1129,163 @@ export function rankCrystalOperators(
 }
 
 /**
+ * Ranks executable operators in the CrystalGraphIndex via the L1d/L2 linear-memory
+ * `softspace_core.wasm` slab (`N3a` 0 B trit triage -> `N6` canonical symmetry quotient ->
+ * `N2` zero-copy shared-slab scoring + 1-hop Twinning Plane propagation), preserving
+ * 100% rank-exact & bit-exact parity with `rankCrystalOperatorsLegacy`.
+ */
+export function rankCrystalOperators(
+  index: CrystalGraphIndex,
+  query: string,
+  preferredLang?: ProgramTargetLang | null,
+  topK = 5,
+  options?: Omit<CrystalSlabQueryOptions, 'preferredLang'>
+): Array<{ node: IndexedCrystalNode; score: number; viaTwin: boolean }> {
+  if (topK <= 0 || index.nodes.length === 0) return [];
+  const res = ensureResidentSlab(index);
+  if (res && sharedIoDV && sharedAuxDV) {
+    const { slab, core } = res;
+    const qBytes = encodeCrystalQueryInto(slab, query, sharedIoDV, 0, core.ioCap, {
+      ...options,
+      preferredLang,
+    });
+    if (qBytes > 0) {
+      const kept = core.crystalSlabQueryInPlace(qBytes, topK, 0);
+      const out: Array<{ node: IndexedCrystalNode; score: number; viaTwin: boolean }> = new Array(kept);
+      for (let k = 0; k < kept; k++) {
+        const off = SS_CSLAB_RESULT_HDR_BYTES + k * 16;
+        const score = sharedAuxDV.getFloat64(off, true);
+        const opIdx = sharedAuxDV.getUint32(off + 8, true);
+        const hflags = sharedAuxDV.getUint32(off + 12, true);
+        out[k] = {
+          node: index.nodes[opIdx],
+          score,
+          viaTwin: (hflags & SS_CSLAB_HIT_VIA_TWIN) !== 0,
+        };
+      }
+      return out;
+    }
+  }
+  return rankCrystalOperatorsLegacy(index, query, preferredLang, topK);
+}
+
+export interface CrystalBatchHypothesis {
+  readonly query: string;
+  readonly preferredLang?: ProgramTargetLang | null;
+  readonly hilbertBucketMask?: number;
+  readonly domainFilter?: string | null;
+  readonly minTrit?: 1 | 2;
+  readonly m15Weighted?: boolean;
+  readonly verifyN6?: boolean;
+}
+
+export interface CrystalBatchRankingResult {
+  readonly backend: 'wasm' | 'js-fallback';
+  readonly slabCopies: 0;
+  readonly nRoof: number;
+  readonly hypotheses: Array<{
+    readonly header: CrystalSlabQueryHeaderOut;
+    readonly hits: Array<{ node: IndexedCrystalNode; score: number; viaTwin: boolean }>;
+  }>;
+}
+
+/**
+ * `N2` zero-copy shared-slab batch retrieval across up to `N_roof` (64) parallel hypotheses
+ * in one linear-memory pass (`slabCopies === 0`, zero hot-loop allocations).
+ */
+export function rankCrystalOperatorsBatch(
+  index: CrystalGraphIndex,
+  hypotheses: readonly CrystalBatchHypothesis[],
+  topK = 5,
+): CrystalBatchRankingResult {
+  const res = ensureResidentSlab(index);
+  const hCount = hypotheses.length;
+  if (!res || !sharedIoDV || !sharedAuxDV || hCount === 0 || hCount > SS_CSLAB_N_ROOF) {
+    return {
+      backend: sharedCrystalCore?.backend ?? 'js-fallback',
+      slabCopies: 0,
+      nRoof: SS_CSLAB_N_ROOF,
+      hypotheses: hypotheses.map((h) => {
+        const hits = rankCrystalOperators(index, h.query, h.preferredLang, topK, h);
+        return {
+          header: {
+            resultCount: hits.length,
+            eligibleCount: index.slab?.eligibleCount ?? index.nodes.length,
+            triagedIn: index.slab?.eligibleCount ?? index.nodes.length,
+            n6OrbitEvals: index.slab?.n6OrbitCount ?? hits.length,
+            n6OrbitReused: 0,
+            computedQHilbert: 0,
+            symmetryL1: 0,
+          },
+          hits,
+        };
+      }),
+    };
+  }
+  const { slab, core } = res;
+  const tblBytes = ((hCount + 1) * 4 + 7) & ~7;
+  let cursor = tblBytes;
+  let okEncode = true;
+  for (let h = 0; h < hCount; h++) {
+    sharedIoDV.setUint32(h * 4, cursor, true);
+    const hyp = hypotheses[h];
+    const qBytes = encodeCrystalQueryInto(slab, hyp.query, sharedIoDV, cursor, core.ioCap, hyp);
+    if (qBytes === 0) {
+      okEncode = false;
+      break;
+    }
+    cursor += qBytes;
+  }
+  sharedIoDV.setUint32(hCount * 4, cursor, true);
+  if (!okEncode) {
+    return {
+      backend: core.backend,
+      slabCopies: 0,
+      nRoof: SS_CSLAB_N_ROOF,
+      hypotheses: hypotheses.map((h) => ({
+        header: {
+          resultCount: 0,
+          eligibleCount: slab.eligibleCount,
+          triagedIn: slab.eligibleCount,
+          n6OrbitEvals: 0,
+          n6OrbitReused: 0,
+          computedQHilbert: 0,
+          symmetryL1: 0,
+        },
+        hits: rankCrystalOperators(index, h.query, h.preferredLang, topK, h),
+      })),
+    };
+  }
+
+  const done = core.crystalSlabQueryBatchInPlace(cursor, hCount, topK, 0);
+  const stride = sharedAuxDV.getUint32(24, true);
+  const out: CrystalBatchRankingResult['hypotheses'] = new Array(done);
+  for (let h = 0; h < done; h++) {
+    const hBase = SS_CSLAB_BATCH_HDR_BYTES + h * stride;
+    const header = core.readCrystalSlabResultHeader(hBase);
+    const hits: Array<{ node: IndexedCrystalNode; score: number; viaTwin: boolean }> = new Array(header.resultCount);
+    for (let k = 0; k < header.resultCount; k++) {
+      const off = hBase + SS_CSLAB_RESULT_HDR_BYTES + k * 16;
+      const score = sharedAuxDV.getFloat64(off, true);
+      const opIdx = sharedAuxDV.getUint32(off + 8, true);
+      const hflags = sharedAuxDV.getUint32(off + 12, true);
+      hits[k] = {
+        node: index.nodes[opIdx],
+        score,
+        viaTwin: (hflags & SS_CSLAB_HIT_VIA_TWIN) !== 0,
+      };
+    }
+    out[h] = { header, hits };
+  }
+  return {
+    backend: core.backend,
+    slabCopies: 0,
+    nRoof: SS_CSLAB_N_ROOF,
+    hypotheses: out,
+  };
+}
+
+/**
  * Synthesizes a clean, symbol-collision-free, directly executable multi-language program
  * from the Sovereign Crystal (`remoteModelCalls === 0`).
  *
@@ -658,23 +1339,39 @@ export function synthesizeExecutableProgram(
       .filter((c) => c.length >= 2);
     if (clauseList.length >= 2) {
       const rareCap = Math.max(3, Math.floor(index.nodes.length * 0.04));
+      const slab = index.slab;
       const docFreq = (t: string): number => {
+        if (slab) {
+          const id = slab.vocabToId.get(t);
+          return id !== undefined ? slab.docFreqs[id] : 0;
+        }
         let n = 0;
         for (const nd of index.nodes) if (nd.tokens.has(t)) n++;
         return n;
       };
+      const pendingClauses: Array<{ clause: string; need: string[] }> = [];
       for (const clause of clauseList) {
         const need = Array.from(new Set(tokenize(clause))).filter((t) => t.length >= 3 && !lead.tokens.has(t));
-        if (need.length === 0) continue;
-        const cands = rankCrystalOperators(index, clause, actualLang, 6);
-        const hit = cands.find((c) => {
-          if (c.node.lang !== actualLang || c.node.op.id === lead.op.id) return false;
-          const covered = need.filter((t) => c.node.tokens.has(t));
-          return covered.length * 2 >= need.length && covered.some((t) => docFreq(t) <= rareCap);
-        });
-        if (hit) {
-          picked.push(hit.node);
-          break;
+        if (need.length > 0) pendingClauses.push({ clause, need });
+      }
+      if (pendingClauses.length > 0) {
+        const batch = rankCrystalOperatorsBatch(
+          index,
+          pendingClauses.map((p) => ({ query: p.clause, preferredLang: actualLang })),
+          6,
+        );
+        for (let ci = 0; ci < pendingClauses.length; ci++) {
+          const need = pendingClauses[ci].need;
+          const cands = batch.hypotheses[ci]?.hits ?? [];
+          const hit = cands.find((c) => {
+            if (c.node.lang !== actualLang || c.node.op.id === lead.op.id) return false;
+            const covered = need.filter((t) => c.node.tokens.has(t));
+            return covered.length * 2 >= need.length && covered.some((t) => docFreq(t) <= rareCap);
+          });
+          if (hit) {
+            picked.push(hit.node);
+            break;
+          }
         }
       }
     }
@@ -1336,15 +2033,17 @@ export function evaluateTetrahedralMeasure(index: CrystalGraphIndex, prefixDepth
 
   let sumSq = 0;
   for (let d = 1; d <= depth; d++) {
-    const buckets = new Uint32Array(1 << d);
+    const bLen = 1 << d;
+    TETRA_BUCKET_SCRATCH.fill(0, 0, bLen);
     const shift = 32 - d;
+    const mask = bLen - 1;
     for (let i = 0; i < n; i++) {
-      const prefix = (index.nodes[i].hilbertKey >>> shift) & ((1 << d) - 1);
-      buckets[prefix]++;
+      const prefix = (index.nodes[i].hilbertKey >>> shift) & mask;
+      TETRA_BUCKET_SCRATCH[prefix]++;
     }
-    for (let b = 0; b < buckets.length; b++) {
-      if (buckets[b] > 0) {
-        const pw = buckets[b] / n;
+    for (let b = 0; b < bLen; b++) {
+      if (TETRA_BUCKET_SCRATCH[b] > 0) {
+        const pw = TETRA_BUCKET_SCRATCH[b] / n;
         sumSq += pw * pw;
       }
     }

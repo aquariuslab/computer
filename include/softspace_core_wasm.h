@@ -188,6 +188,23 @@ uint32_t ss_core_n3a_pack_carrier(uint32_t idx, uint32_t bits_lo, uint32_t bits_
 uint32_t ss_core_n3a_get_trit(uint32_t idx);
 uint32_t ss_core_n3a_verify_carrier(uint32_t idx, uint32_t expected_trit, uint32_t key);
 
+/* ============================================================================
+ * 6. L1d/L2 Linear-Memory Crystal Operator Slab (N3a / N6 / N2 Roofline)
+ * ============================================================================ */
+
+/* Load and fail-closed verify serialized crystal slab staged in g_io_buf[0..wire_len). */
+uint32_t ss_core_crystal_slab_init(uint32_t wire_len, uint32_t flags);
+
+/* Audit resident slab (wire_len == 0) or staged wire slab in g_io_buf[0..wire_len). */
+uint32_t ss_core_crystal_slab_verify(uint32_t wire_len);
+
+/* 3-stage roofline query: query in g_io_buf[0..query_len), hits out in g_aux_buf. */
+uint32_t ss_core_crystal_slab_query(uint32_t query_len, uint32_t top_k, uint32_t flags);
+
+/* N2 zero-copy shared-slab batch query across hypothesis_count <= N_roof in g_io_buf. */
+uint32_t ss_core_crystal_slab_query_batch(uint32_t batch_len, uint32_t hypothesis_count,
+                                          uint32_t top_k, uint32_t flags);
+
 #ifdef __cplusplus
 }
 #endif
