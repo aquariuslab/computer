@@ -35,7 +35,7 @@ static const uint8_t KEY[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 1
 
 static void correctness(void) {
     /* Sizes around the 7-byte group boundary, including a ragged final carrier. */
-    static const size_t sizes[] = {1, 6, 7, 8, 13, 14, 15, 700, 4099};
+    static const size_t sizes[] = {1, 6, 7, 8, 13, 14, 15, 700, 4099, 55, 56, 57, 21, 22, 27, 28, 29};
     for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); ++s) {
         size_t n = sizes[s];
         uint8_t *ref = malloc(n), *out = malloc(n), *orig = malloc(n);
@@ -47,6 +47,23 @@ static void correctness(void) {
         CHECK(ss_seal_verify(&v, 0), "verify after init");
         CHECK(!ss_seal_verify(&v, 1), "wrong expected epoch rejected");
         CHECK(ss_seal_read(&v, 0, out, n) && !memcmp(out, ref, n), "full read round trip");
+
+        /* Guard both ends of the output across the four-carrier boundary. */
+        if (n >= 21 && n <= 29) {
+            uint8_t guarded[1 + 5 * 7], expected[sizeof(guarded)];
+            memset(guarded, 0xa5, sizeof(guarded));
+            memcpy(expected, guarded, sizeof(expected));
+            memcpy(expected + 1, ref, n);
+            CHECK(ss_seal_read(&v, 0, guarded + 1, n) && !memcmp(guarded, expected, sizeof(guarded)),
+                  "full read writes exactly the requested bytes");
+
+            v.particles[v.count - 1].w[1] ^= 4u;
+            memset(guarded, 0xa5, sizeof(guarded));
+            memset(expected + 1, 0, n);
+            CHECK(!ss_seal_read(&v, 0, guarded + 1, n) && !memcmp(guarded, expected, sizeof(guarded)),
+                  "failed full read clears exactly the requested bytes");
+            v.particles[v.count - 1].w[1] ^= 4u;
+        }
 
         /* Random range commits tracked against a plain reference buffer; patches kept for undo. */
         enum { STEPS = 40 };
@@ -99,6 +116,11 @@ static void correctness(void) {
         size_t c = (size_t)(rng() % v.count);
         v.particles[c].w[1] ^= 4u;
         CHECK(!ss_seal_verify(&v, STEPS), "payload bit flip caught");
+        memset(out, 0xa5, n);
+        CHECK(!ss_seal_read(&v, STEPS, out, n), "full read rejects altered carrier");
+        uint8_t residue = 0;
+        for (size_t i = 0; i < n; ++i) residue |= out[i];
+        CHECK(residue == 0, "failed full read clears the entire output");
         CHECK(!ss_seal_read_range(&v, STEPS, 7u * c, out, 1), "range read rejects altered carrier");
         uint8_t one = 0x55;
         CHECK(!ss_seal_commit_range(&v, STEPS, STEPS + 1, 7u * c, &one, 1, NULL), "commit onto altered carrier refused");
@@ -160,6 +182,17 @@ static void correctness(void) {
         CHECK(memcmp(other.header, v.header, sizeof(v.header)) != 0, "key separates seals");
         ss_seal_free(&other);
 
+#ifndef _OPENMP
+        /* A serial decode into the carrier array can overwrite an unread
+         * carrier. It must still detect the damage and wipe the output. */
+        if (n == 56) {
+            uint8_t *overlap = (uint8_t *)v.particles + sizeof(*v.particles);
+            const uint8_t zeros[56] = {0};
+            CHECK(!ss_seal_read(&v, STEPS + 1, overlap, n) && !memcmp(overlap, zeros, n),
+                  "serial decode checks carriers in order and clears overlapping output");
+        }
+#endif
+
         for (int e = 0; e < STEPS; ++e) ss_seal_patch_free(&patches[e]);
         ss_seal_free(&v);
         free(ref); free(out); free(orig);
@@ -207,7 +240,7 @@ static void timing(size_t mb) {
     for (int run = 0; run < RUNS; ++run) {
         memset(&v, 0, sizeof(v));
         t = now_sec();
-        ss_seal_init(&v, data, n, 7, 0, KEY);
+        ok &= ss_seal_init(&v, data, n, 7, 0, KEY);
         t = now_sec() - t;
         if (t < seal) seal = t;
         t = now_sec();
@@ -222,7 +255,8 @@ static void timing(size_t mb) {
     uint8_t byte = (uint8_t)(data[12345] ^ 1u);
     SsSealPatch p;
     memset(&p, 0, sizeof(p));
-    ss_seal_commit_range(&v, 0, 1, 12345, &byte, 1, &p);
+    CHECK(ss_seal_commit_range(&v, 0, 1, 12345, &byte, 1, &p) && p.entry_count == 1
+          && ss_seal_read_range(&v, 1, 12345, out, 1) && out[0] == byte, "timing patch changes one byte");
     size_t sparse_bytes = p.entry_count * sizeof(SsSealPatchEntry) + sizeof(p);
     t = now_sec();
     for (int r = 0; r < REPS; ++r) {
@@ -230,18 +264,30 @@ static void timing(size_t mb) {
         ok &= ss_seal_patch_toggle(&v, &p);   /* redo */
     }
     double toggle = (now_sec() - t) / (2.0 * REPS);
-    ss_seal_patch_toggle(&v, &p);
+    CHECK(ss_seal_patch_toggle(&v, &p) && ss_seal_read_range(&v, 0, 12345, out, 1)
+          && out[0] == data[12345], "timing undo restores original byte");
     ss_seal_patch_free(&p);
+
+    /* Each commit writes the header and exactly one changed carrier, without a patch allocation. */
+    const uint64_t one_change = sizeof(v.header) + sizeof(*v.particles);
+    uint64_t written = v.traffic.carrier_written;
+    byte = data[12345];
     t = now_sec();
     for (uint32_t r = 0; r < REPS; ++r) {
         byte ^= 1u;
         ok &= ss_seal_commit_range(&v, r, r + 1, 12345, &byte, 1, NULL);
     }
     double commit = (now_sec() - t) / REPS;
-    data[12345] = byte;
+    CHECK(v.traffic.carrier_written - written == REPS * one_change
+          && ss_seal_read_range(&v, REPS, 12345, out, 1) && out[0] == byte, "each timed range commit changes one byte");
+
+    data[12345] = byte ^ 1u;
+    written = v.traffic.carrier_written;
     t = now_sec();
     ok &= ss_seal_commit(&v, REPS, REPS + 1, data, n, NULL);
     double whole = now_sec() - t;
+    CHECK(v.traffic.carrier_written - written == one_change
+          && ss_seal_read(&v, REPS + 1, out, n) && !memcmp(out, data, n), "timed whole-buffer commit changes one byte");
     ok &= ss_seal_verify(&v, REPS + 1);
     CHECK(ok, "timing run stayed valid");
     ss_seal_free(&v);
