@@ -177,7 +177,7 @@ int main(void)
     }
     /* Chebyshev powers, semigroup, and half-trace classes */
     for (int it = 0; it < 4000; it++) {
-        double al = 4.0 * h_unif() - 2.0, be = 4.0 * h_unif() - 2.0, len = 0.1 + 2.0 * h_unif(), p[4], d[4] = {1.0, 0.0, 0.0, 1.0};
+        double al = 4.0 * h_unif() - 2.0, be = 4.0 * h_unif() - 2.0, len = 0.1 + 2.0 * h_unif(), p[4] = {0.0, 0.0, 0.0, 0.0}, d[4] = {1.0, 0.0, 0.0, 1.0};
         int nper = 1 + (int)(25.0 * h_unif());
         sl2_segment(al, be, len, t);
         sl2_power(t, nper, p);

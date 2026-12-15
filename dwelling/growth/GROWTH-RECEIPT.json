@@ -398,7 +398,7 @@
       "domain": "bridge-thin-film-x-venation-x-two-flux-tissue",
       "organ": null,
       "kernelSha256": "10d4e8d0cbdad2e12540443a93019a3e6eedddeef64703a8676c5c01f566c88a",
-      "harnessSha256": "218c4b0b6398d563f2dd2825da7d6d0f43f27e6134749d0ec247048997a3551c",
+      "harnessSha256": "fe3110ae611dd25766867cbb6d68307e0e01a922adde1f65eab326df070bacb7",
       "kernelBytes": 10032,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
       "measured": "c92-12-sl2-half-trace-films-veins-tissue: film vs complex Abeles=2.7e-15 | frustrated-TIR gap = leaky vein (r=kappa/eta', g=kappa*eta'; transfer matrices, p read tip-to-inlet) matrix=3.0e-15 R,T=1.1e-15 | vein K_in vs tanh=3.9e-16, Murray-tapered vs RK4=5.0e-15, power balance=1.8e-14 | tissue vs Kubelka=4.6e-16, adding=3.3e-16 (per |M|^2) | chebyshev=4.1e-14 semigroup=8.1e-16 | classes 4220/4220 match: sign(alpha*beta) for elliptic/parabolic/hyperbolic, central +-I for 120 half-wave films | negative_control=3/3 PASS",
