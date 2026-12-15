@@ -83,7 +83,19 @@ CORE_WASM_EXPORTS := ss_core_io_ptr ss_core_io_cap ss_core_aux_ptr ss_core_aux_c
                      ss_core_crystal_slab_init ss_core_crystal_slab_verify \
                      ss_core_crystal_slab_query ss_core_crystal_slab_query_batch
 
-.PHONY: all lib app clean wasm core-wasm seal-test tunnel-test t4-test
+.PHONY: all lib app clean wasm core-wasm world-wasm seal-test tunnel-test t4-test pyro-test
+
+WORLD_WASM_OUT     ?= ../../aquarius-website/computer/public/space/softspace_world.wasm
+WORLD_WASM_EXPORTS := ss_pyro_uniforms_ptr ss_pyro_rgba_ptr ss_pyro_init ss_pyro_inject_burst \
+                      ss_pyro_step ss_pyro_checkpoint_push ss_pyro_checkpoint_rewind \
+                      ss_pyro_prepare_render ss_pyro_render_rows ss_pyro_max_divergence_residual \
+                      ss_pyro_total_thermal_energy ss_pyro_active_brick_count ss_pyro_planck_rgb \
+                      ss_pyro_planck_spectral ss_pyro_rte_slab_exact ss_pyro_state_checksum
+
+world-wasm: softspace_world_pyro.c $(INC_DIR)/softspace_world_pyro.h
+	@mkdir -p $(dir $(WORLD_WASM_OUT))
+	$(WASM_CC) $(WASM_FLAGS) $(OPTICS_FP) -I$(INC_DIR) $(foreach f,$(WORLD_WASM_EXPORTS),-Wl,--export=$(f)) -o $(WORLD_WASM_OUT) softspace_world_pyro.c
+	chmod 644 $(WORLD_WASM_OUT)
 
 wasm: softspace_optics_wasm.c $(INC_DIR)/softspace_optics_wasm.h
 	$(WASM_CC) $(WASM_FLAGS) $(foreach f,$(WASM_EXPORTS),-Wl,--export=$(f)) -o $(WASM_OUT) softspace_optics_wasm.c
@@ -145,5 +157,11 @@ t4-test: softspace_t4_jit.c $(INC_DIR)/softspace_t4_jit.h
 	$(CC) $(CFLAGS) -DSS_T4_JIT_TEST_MAIN softspace_t4_jit.c $(DL_LDFLAGS) -o $(BIN_DIR)/t4_test
 	$(BIN_DIR)/t4_test
 
+# `make pyro-test` builds and runs the Continuum Pyro + Mode 4 Planck RTE analytical oracles and proof renders.
+pyro-test: softspace_world_pyro_test.c softspace_world_pyro.c $(INC_DIR)/softspace_world_pyro.h
+	@mkdir -p $(BIN_DIR) /tmp/pyro-proofs
+	$(CC) $(CFLAGS) $(OPTICS_FP) softspace_world_pyro_test.c softspace_world_pyro.c -lm -o $(BIN_DIR)/pyro_test
+	$(BIN_DIR)/pyro_test
+
 clean:
-	rm -f $(LIB_DIR)/libaquarius.dylib $(LIB_DIR)/libaquarius.so $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(CRYSTAL_SLAB_OBJ) $(EXAMPLE_BIN) $(BIN_DIR)/seal_test $(BIN_DIR)/tunnel_test $(BIN_DIR)/t4_test
+	rm -f $(LIB_DIR)/libaquarius.dylib $(LIB_DIR)/libaquarius.so $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(CRYSTAL_SLAB_OBJ) $(EXAMPLE_BIN) $(BIN_DIR)/seal_test $(BIN_DIR)/tunnel_test $(BIN_DIR)/t4_test $(BIN_DIR)/pyro_test
