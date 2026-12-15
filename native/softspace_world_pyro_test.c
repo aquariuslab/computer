@@ -1,6 +1,8 @@
 /* softspace_world_pyro_test.c — Bare-silicon analytical oracle & visual proof harness
  * for the Pure-C11 Continuum Pyro & Planck Radiative Transfer (Mode 4) World Engine.
  */
+/* clock_gettime / CLOCK_MONOTONIC are POSIX, not ISO C: under -std=c11 glibc declares them only with this. */
+#define _POSIX_C_SOURCE 200809L
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
