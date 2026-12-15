@@ -1,0 +1,32 @@
+{
+  "id": "c92-09-wulff-equilibrium-crystal-polyhedron",
+  "prefix": "wlf",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "crystal-equilibrium-shape",
+  "author": "lmtlssss+aquarius",
+  "title": "Wulff Equilibrium Crystals: Support-Function Dual, Minkowski Closure and Virial",
+  "lawLine": "Equilibrium crystals minimise sum gamma A.",
+  "opticalLaw": "The Wulff polyhedron fixes which crystal facets exist, with their areas and normals, so it sets a crystal's specular facet field and principal surfel scales. Its second-moment tensor gives the crystal's Gaussian surfel directly (a box gives a^2/3, an octahedron t^2/10).",
+  "ioSignature": "int wlf_shape(int nf, const double *nrm, const double *gam, double *area, double *out)",
+  "invariants": [
+    "Support-function dual W = {x : n_i.x <= gamma_i}, built by exact half-space vertex enumeration; facets whose plane misses the inner envelope have zero area",
+    "Minkowski closure sum A_i n_i = 0 (an unbounded facet set fails it and is refused) and Euler V - E + F = 2",
+    "Wulff virial: sum gamma_i A_i = 3V, from the pyramid decomposition with support h_i = gamma_i",
+    "Wulff's theorem via Minkowski's first inequality: any other support vector h gives sum gamma_i A_i(h)/V(h)^(2/3) >= the Wulff value, with equality on h = c gamma",
+    "Cubic {100}+{111} family with t = sqrt(3) gamma111/gamma100: {111} facets exist iff t < 3, {100} facets iff t > 1, and V, A100 and A111 follow the exact piecewise closed form (cube, truncated cube, truncated octahedron, octahedron)",
+    "Second-moment tensor from the tetrahedral fan: box s = a/sqrt 3, octahedron s = t/sqrt 10"
+  ],
+  "selfcheck": "wlf_selfcheck",
+  "port": "wlf_port",
+  "portMeaning": "x[0..2] set the three axial {100} energies (0.3..3), x[3] and x[4] the {110} and {111} energies relative to their mean; y[0..11] = V, sum gamma A, Euler characteristic, closure norm, principal scales s0 <= s1 <= s2, surfel flatness s1/s0 and anisotropy s2/s0, and the {100}, {110} and {111} area fractions.",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c83_gjk_epa_signed_distance_witness",
+      "sharedInvariant": "Convex support-function duality W == intersection_{i} {x : n_i . x <= gamma_i} with closed polyhedral Minkowski vector area balance sum A_i n_i == 0.",
+      "transferLaw": "Equilibrium crystal polyhedra satisfy exact convex support-plane duality and closed-surface normal vector conservation."
+    }
+  ]
+}

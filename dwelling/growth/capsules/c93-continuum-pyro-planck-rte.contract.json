@@ -1,0 +1,42 @@
+{
+  "id": "c93-continuum-pyro-planck-rte",
+  "prefix": "cpr",
+  "cycle": 93,
+  "stratum": 8,
+  "domain": "reactive-fluid-radiative-transfer",
+  "author": "lmtlssss+aquarius",
+  "title": "Continuum Pyro Arrhenius Combustion and Planck Radiative Transfer",
+  "lawLine": "Arrhenius flames radiate Planck light.",
+  "opticalLaw": "Arrhenius fuel oxidation drives a buoyant solenoidal flow while Beer-Lambert-Planck transport integrates spectral blackbody emission and soot extinction.",
+  "ioSignature": "int cpr_rte_slab_exact(double i_in, double temp_k, double wl_um, double ka, double ks, double len_m, double *i_out, double *tr_out)",
+  "invariants": [
+    "Planck blackbody spectral radiance obeys Wien displacement lambda_max * T == 2897.771955 um*K and exact Stefan-Boltzmann M(2T)/M(T) == 16",
+    "Beer-Lambert-Planck participating slabs satisfy exact semigroup composition across heterogeneous soot-flame layers and bounded Kirchhoff passive radiance",
+    "Arrhenius fuel oxidation conserves stoichiometric species mass Y_F + Y_P == Y_0 identically across every reaction substep",
+    "Staggered MAC discrete Poisson projection enforces solenoidal flow |div u|_inf < 1e-10 while preserving thermal buoyancy plume momentum"
+  ],
+  "selfcheck": "cpr_selfcheck",
+  "port": "cpr_port",
+  "portMeaning": "x0 sets flame temperature T in [1200, 3600] K, x1 sets absorption kappa_a, x2 sets soot scattering kappa_s, x3 sets Arrhenius fuel load; y = [sb_ratio_2T, wien_b_umK, slab_transmittance, slab_radiance_MW, post_proj_div_inf, plume_mean_vy].",
+  "organ": {
+    "name": "aquarius-native-pyro",
+    "commit": "66b1fa0",
+    "read": [
+      "native/softspace_world_pyro.c",
+      "include/softspace_world_pyro.h"
+    ]
+  },
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_ch13_topology_counts_light_conservation",
+      "sharedInvariant": "Radiative flux conservation and Kirchhoff thermal absorptivity-emissivity balance kappa_a <= kappa_e",
+      "transferLaw": "Passive participating slabs bound emergent radiance cleanly within the Planck blackbody equilibrium envelope."
+    },
+    {
+      "facet": "op_c92_05_kubelka_munk_adding_doubling",
+      "sharedInvariant": "Exact slab optical depth semigroup exp(-kappa_e (L_1 + L_2)) == exp(-kappa_e L_1) exp(-kappa_e L_2)",
+      "transferLaw": "Heterogeneous combustion and soot slabs compose Beer-Lambert transmittance and Planck emission associatively."
+    }
+  ]
+}

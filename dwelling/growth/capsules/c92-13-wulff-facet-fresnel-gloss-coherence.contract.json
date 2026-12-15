@@ -1,0 +1,40 @@
+{
+  "id": "c92-13-wulff-facet-fresnel-gloss-coherence",
+  "prefix": "wfb",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "bridge-crystal-facets-x-fresnel-optics-x-surfel-normals",
+  "author": "lmtlssss+aquarius",
+  "title": "Cauchy-Fresnel Facet Glint and Folded-Fisher Normal Coherence of 17 Captures",
+  "lawLine": "Mean crystal glint is area/4 times Rbar.",
+  "opticalLaw": "Averaged over sun directions, a convex crystal's glint is exactly its surface area over four times the hemispherical Fresnel or Airy reflectance of its facets. Across all 17 captures, neighbour surfel normals lie within 15 degrees of each other more often than either the zero-parameter isotropic law (17 of 17) or a one-parameter folded-Fisher law fitted to each median (16 of 17) allows, so real surfaces carry a coherent core plus an isotropic tail; that two-component decomposition exists for 16 of 17 captures, and pepper is infeasible.",
+  "ioSignature": "int wfb_glint(int nf, const double *nrm, const double *area, const double *dir, double nfl, double dfilm, double ns, double lam, double *out)",
+  "invariants": [
+    "Cauchy's facet formula: the shadow sum_i A_i max(0, n_i.w) equals the area of the convex hull of the projected vertices, and front and back shadows are equal (Minkowski closure)",
+    "Cauchy-Fresnel glint law: because n.w is uniform on [-1, 1] (Archimedes), <sum_i A_i max(0, n_i.w) R(n_i.w)> over sun directions = (A_total/4) * 2 int_0^1 mu R(mu) dmu, for bare and thin-film-coated facets; checked by an 80,000-point spherical Fibonacci quadrature (1.7e-6)",
+    "Airy single-film reflectance equals the 2x2 characteristic-matrix result; R_p vanishes at the Brewster angle tan(theta) = n_s; a quarter-wave coating gives ((n_s - n_f^2)/(n_s + n_f^2))^2",
+    "Folded Fisher law for neighbour dihedral angles: F_k(t) = 1 - sinh(k cos t)/sinh(k); its k -> 0 limit 1 - cos t has median 60 deg and F(15 deg) = 1 - cos 15 deg = 0.0341",
+    "Exact two-parameter decomposition (a description, not a prediction) of (median dihedral, coplanar fraction below 15 deg) into a coherent folded-Fisher (w, k) plus isotropic (1 - w) mixture, with an explicit no-solution verdict",
+    "Cubic {100}+{111} Wulff facets in closed form across the cube, truncated-cube, truncated-octahedron and octahedron regimes"
+  ],
+  "selfcheck": "wfb_selfcheck",
+  "port": "wfb_port",
+  "portMeaning": "x[0] sets the crystal parameter t in (0.3, 3.6), x[1..2] a sun direction, x[3] a coating thickness (0..400 nm, n 1.38 on 1.55), x[4..5] a median dihedral (10..80 deg) and coplanar fraction (0.01..0.6); y[0..11] = total area, shadow, front-back shadow difference, glint (mean, s, p), hemispherical reflectance, A*Rbar/4, single-Fisher kappa and its predicted coplanar fraction, and the mixture weight and kappa.",
+  "organ": null,
+  "dependsOn": [
+    "c92-03-abeles-thin-film-transfer-matrix",
+    "c92-09-wulff-equilibrium-crystal-polyhedron"
+  ],
+  "bridges": [
+    {
+      "facet": "op_c92_03_abeles_thin_film_transfer_matrix",
+      "sharedInvariant": "Coated specular facet reflectance matches exact 2x2 Abeles matrix composition with zero p-polarized Brewster reflection R_p(theta_B) == 0.",
+      "transferLaw": "Thin-film epicuticular coatings modulate crystal and cuticle facet Fresnel glint while preserving Cauchy projected-area normalization."
+    },
+    {
+      "facet": "op_c92_09_wulff_equilibrium_crystal_polyhedron",
+      "sharedInvariant": "Support-function dual polyhedron W == {x : n_i . x <= gamma_i} enumerating equilibrium facet normals and areas.",
+      "transferLaw": "Wulff equilibrium facet areas and outward normals determine the directional Fresnel glint distribution and principal surfel covariance."
+    }
+  ]
+}

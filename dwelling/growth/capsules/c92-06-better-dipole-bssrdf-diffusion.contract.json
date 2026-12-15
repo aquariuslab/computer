@@ -1,0 +1,30 @@
+{
+  "id": "c92-06-better-dipole-bssrdf-diffusion",
+  "prefix": "bdp",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "subsurface-scattering-bssrdf",
+  "author": "lmtlssss+aquarius",
+  "title": "Better-Dipole BSSRDF Diffusion Profile, Fresnel Etendue and Hankel Duality",
+  "lawLine": "Better-Dipole BSSRDF obeys Hankel flux.",
+  "opticalLaw": "Grosjean-d'Eon Better-Dipole radial BSSRDF profiles and exact Sommerfeld-Hankel MTFs govern translucent Gaussian surfel bleeding in grapes, berries, and petals.",
+  "ioSignature": "int bdp_eval_profile(double sigma_sp, double sigma_a, double eta, double r, double k_freq, double *out6)",
+  "invariants": [
+    "Clausius-Kirchhoff n^2 Fresnel etendue reciprocity: 1 - 2*C_1(eta) = (1 - 2*C_1(1/eta)) / eta^2 across TIR critical angles",
+    "Exact 2D radial area flux integral: int_0^inf 2*pi*r*R_d(r) dr = hat{R}_d(0) in (0, 1)",
+    "Exact Sommerfeld-Weyl zeroth-order Hankel transform duality hat{R}_d(k) = int_0^inf 2*pi*r*J_0(k*r)*R_d(r) dr",
+    "Strict radial positivity R_d(r) > 0 and asymptotic convergence D_better -> D_classical as alpha' -> 1"
+  ],
+  "selfcheck": "bdp_selfcheck",
+  "port": "bdp_port",
+  "portMeaning": "x[0..4] excites reduced scattering, red/blue anthocyanin absorption, index ratio eta, and radius r; y[0..9] holds red/blue Rd(r), plane albedos, MTF(k), C1, C2, D_bd, sigma_tr, and red flux share.",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c91_anisotropic_gaussian_ewa_optics",
+      "sharedInvariant": "Radially integrated Better-Dipole BSSRDF reflectance matching exact Sommerfeld-Hankel modulation transfer at zero spatial frequency.",
+      "transferLaw": "Subsurface dipole diffusion kernels convolve cleanly with anisotropic 3D Gaussian EWA splat covariance footprints."
+    }
+  ]
+}

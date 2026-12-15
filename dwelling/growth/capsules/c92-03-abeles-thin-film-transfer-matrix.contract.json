@@ -1,0 +1,31 @@
+{
+  "id": "c92-03-abeles-thin-film-transfer-matrix",
+  "prefix": "abl",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "thin-film-structural-optics",
+  "author": "lmtlssss+aquarius",
+  "title": "Abeles 2x2 Optical Transfer Matrix, Joule Dissipation and Flux Unitarity",
+  "lawLine": "Unimodular film matrices obey R+T+A=1.",
+  "opticalLaw": "Exact 2x2 Abeles transfer matrices synthesize angle-dependent chitin cuticle iridescence and epicuticular wax bloom across anisotropic macro surfels.",
+  "ioSignature": "int abl_stack_eval(int n_layers, const double *n_re, const double *n_im, const double *d_nm, double n0, double ns_re, double ns_im, double lambda_nm, double theta_rad, int pol, double *out6)",
+  "invariants": [
+    "Unimodularity scoped to matrix norm: unit-layer det(A_j) = 1 and stack |det(M) - 1| = O(eps * ||M||^2) across FTIR gaps and deep lossy stacks",
+    "Non-tautological Maxwell Joule conservation: R + T + sum_j (k_0/eta_0)*Im(eps_j)*int_0^{d_j} |E_j(z)|^2 dz = 1 including opaque absorbers",
+    "Helmholtz transmittance reciprocity: forward T_{0->s}(theta_0) = backward T_{s->0}(theta_s) even for asymmetric absorbing stacks",
+    "Exact Brewster null R_p(atan(n_s / n_0)) = 0 and quarter-wave anti-reflection null R(lambda_0) = 0",
+    "Equivalence of R, T, and volume Joule absorption to independent Rouard-Airy recursion with 16-point field quadrature"
+  ],
+  "selfcheck": "abl_selfcheck",
+  "port": "abl_port",
+  "portMeaning": "x[0..3] modulates a 4-layer chitin-air-wax cuticle stack and incidence angle; y[0..11] holds R_s, T_s, R_p, T_p, unpolarized R, unpolarized Joule A, normal/oblique red flux shares, normal/oblique chromatic saturations, and s/p phases.",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c91_anisotropic_gaussian_ewa_optics",
+      "sharedInvariant": "2x2 unimodular Fresnel-Abeles interference det(A_j) == 1 coupled to view-dependent EWA surfel radiance.",
+      "transferLaw": "Abeles multilayer transfer matrices provide angle-resolved iridescent reflectance for anisotropic Gaussian surfels."
+    }
+  ]
+}

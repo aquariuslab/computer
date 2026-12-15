@@ -1,0 +1,38 @@
+{
+  "id": "c92-14-hydraulic-turgor-griffith-dehiscence-bridge",
+  "prefix": "tgb",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "bridge-pericarp-mechanics-x-griffith-cleavage-dehiscence",
+  "author": "lmtlssss+aquarius",
+  "title": "Pericarp Turgor & Hygroscopic Griffith Dehiscence Bridge: Prolate Shell Suture Cleavage",
+  "lawLine": "Prolate hoop stress splits pod sutures.",
+  "opticalLaw": "Hygroscopic sclerenchyma shrinkage, parenchymal turgor, and Griffith suture cleavage select longitudinal or helical valve ridges in botanical capsules.",
+  "ioSignature": "int tgb_pod_dehiscence(double p_supply, double sink_transp, double radius_r, double wall_h, double aspect_kappa, double young_e, double nu, double eps_hyg, double psi_rad, double flaw_a, const double *gamma4, double *out10)",
+  "invariants": [
+    "Exact prolate Young-Laplace meridional cap and longitudinal half-shell hoop force equilibria to 1e-14 across sphere (1:1) to cylinder (2:1)",
+    "Exact Kirchhoff water-potential nodal flow conservation across the 6-node pericarp rib network",
+    "Closed-form critical parenchymal turgor pressure scaling G(P_crit)/(2*gamma_best) = 1",
+    "Catastrophic snap-open Griffith instability d^2 Pi / da^2 = -4*pi*gamma_best < 0 at critical suture flaw depth"
+  ],
+  "selfcheck": "tgb_selfcheck",
+  "port": "tgb_port",
+  "portMeaning": "x[0..3] modulates parenchymal turgor supply, organ aspect kappa, hygroscopic bilayer strain, and fiber helix angle; y[0..9] returns G_best, Griffith index, P_crit, winning mode, hoop/axial/shear stresses, shell/Kirchhoff errors, and d^2 Pi/da^2.",
+  "organ": null,
+  "dependsOn": [
+    "c92-02-auxin-looped-venation-canalization",
+    "c92-10-griffith-anisotropic-cleavage-fracture"
+  ],
+  "bridges": [
+    {
+      "facet": "op_c92_02_auxin_looped_venation_canalization",
+      "sharedInvariant": "Monotone Holder-Thomson Lyapunov dissipation descent J(C^(t+1)) <= J(C^(t)) under metabolic conductance budget sum L_e C_e^gamma.",
+      "transferLaw": "Canalized vascular ribs establish the anisotropic pericarp stiffness orientation that steers turgor stress toward suture dehiscence."
+    },
+    {
+      "facet": "op_c92_10_griffith_anisotropic_cleavage_fracture",
+      "sharedInvariant": "Exact 3D Mohr three-circle traction feasibility M_1, M_2, M_3 >= 0 and critical Griffith energy release G >= 2 gamma_s.",
+      "transferLaw": "Hydraulic turgor hoop stress triggers Griffith cleavage along minimum-toughness pericarp sutures at the critical dehiscence pressure."
+    }
+  ]
+}

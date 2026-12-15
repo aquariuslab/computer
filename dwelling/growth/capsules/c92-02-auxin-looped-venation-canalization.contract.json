@@ -1,0 +1,30 @@
+{
+  "id": "c92-02-auxin-looped-venation-canalization",
+  "prefix": "vcn",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "botanical-venation-morphogenesis",
+  "author": "lmtlssss+aquarius",
+  "title": "Looped Leaf-Vein Hydraulic Canalization, KKT Stationarity and Thomson Duality",
+  "lawLine": "Fluctuating sinks stabilize vein loops.",
+  "opticalLaw": "Bohn-Magnasco and Katifori-Magnasco canalized vein radii set anisotropic ridge-surfel Westin linearity and flatness across leaf blades and petals.",
+  "ioSignature": "int vcn_settle_venation(double gamma, int mode, double patch_focus, int steps, double *cond_out, double *out10)",
+  "invariants": [
+    "Monotone Holder-Thomson Lyapunov dissipation descent J(C^{(t+1)}) <= J(C^{(t)}) under metabolic budget sum L_e C_e^gamma = K^gamma",
+    "Exact KKT stationarity on active veins: <Q_e^2> / C_e^(1 + gamma) = const across the settled network",
+    "Potential-free Thomson mesh-cycle duality: primal nodal Kirchhoff power equals dual cycle-space minimum dissipation",
+    "Bohn-Magnasco steady-load transition at gamma = 1 (gamma < 1 branched Murray tree with Y-junctions, gamma > 1 loops) and Katifori-Magnasco fluctuation-induced loops at Poiseuille gamma = 1/2"
+  ],
+  "selfcheck": "vcn_selfcheck",
+  "port": "vcn_port",
+  "portMeaning": "x[0..1] modulates metabolic exponent gamma and stomatal patch focus; y[0..9] returns J_init, J_final, looped Betti-1, steady Betti-1, Murray error, Westin linearity, KKT spread, Kirchhoff error, primal-dual gap, and Y-branch count.",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c91_phyllotaxis_macro_morphology",
+      "sharedInvariant": "Lyapunov dissipation functional descent under \u03b3 < 1 open-tree vs \u03b3 > 1 reticulate loop phase transition.",
+      "transferLaw": "Auxin-canalized leaf and petal venation networks set Westin linearity and flatness moments across botanical macro-surfels."
+    }
+  ]
+}

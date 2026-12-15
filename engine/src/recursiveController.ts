@@ -200,6 +200,8 @@ export interface SettlingPolicy {
   /** 4 x hidden (stop, retry, deepen, split), Q8.8 */
   w2: number[];
   b2: number[];
+  /** The policy was fitted to be asked before a node's first candidate (SettleOptions.decideFirst). */
+  decideFirst?: boolean;
 }
 
 export const policyWeightCount = (p: Pick<SettlingPolicy, 'features' | 'hidden'>): number => p.hidden * p.features + p.hidden + 4 * p.hidden + 4;
@@ -851,6 +853,12 @@ export interface SettleOptions {
   maxSplitDepth?: number;
   /** The root goes straight to its split, without a candidate of its own (the fixed always-split rule). */
   rootSkipsFirst?: boolean;
+  /**
+   * Every node is decided before it draws a candidate of its own: from that first state (no
+   * candidates yet) Retry draws the node's first candidate and Split hands the problem to its parts
+   * without paying for one. Off, every node draws its first candidate before the policy is asked.
+   */
+  decideFirst?: boolean;
   /** Called at every decision, with the action taken (rollout collection). */
   onDecision?: (state: DecisionState, allowed: ActionMask, action: SettlingAction, path: string) => void;
 }
@@ -920,9 +928,13 @@ export function settle(problem: SettlingProblem, opts: SettleOptions, depth = 0,
     if (slab && pocket) slab.record(pocket, combined);
   };
 
+  // under decideFirst the node's first candidate is not yet drawn: the policy's first Retry draws it
+  let firstPending = false;
   if (depth === 0 && opts.rootSkipsFirst) {
     out.actions.push('split');
     runSplit();
+  } else if (opts.decideFirst) {
+    firstPending = true;
   } else if (admit(budget, problem.callWorkBound)) {
     take({ ...problem.first(), via: 'first' });
   }
@@ -930,18 +942,23 @@ export function settle(problem: SettlingProblem, opts: SettleOptions, depth = 0,
   for (;;) {
     const state: DecisionState = { problem, depth, candidates, retries, deepens, splitOpen, splitUnwound, budget, spent: { work: out.work, calls: out.calls } };
     const canCall = admit(budget, problem.callWorkBound);
-    const allowed: ActionMask = [
-      true,
-      canCall && retries < problem.maxRetries,
-      canCall && deepens < problem.maxDeepens && admit(budget, Math.ceil(problem.callWorkBound * 1.7)),
-      splitOpen && budget.callsLeft > 0 && budget.workLeft > 0,
-    ];
+    const allowed: ActionMask = firstPending
+      ? [true, canCall, false, splitOpen && budget.callsLeft > 0 && budget.workLeft > 0]
+      : [
+          true,
+          canCall && retries < problem.maxRetries,
+          canCall && deepens < problem.maxDeepens && admit(budget, Math.ceil(problem.callWorkBound * 1.7)),
+          splitOpen && budget.callsLeft > 0 && budget.workLeft > 0,
+        ];
     let action: SettlingAction = candidates.length === 0 && !allowed[1] && !allowed[2] && !allowed[3] ? 'stop' : opts.decide(state, allowed);
     if (!allowed[SETTLING_ACTIONS.indexOf(action)]) action = 'stop';
     if (opts.onDecision) opts.onDecision(state, allowed, action, path);
     out.actions.push(action);
     if (action === 'stop') break;
-    if (action === 'retry') take({ ...problem.retry(++retries), via: 'retry' });
+    if (action === 'retry' && firstPending) {
+      firstPending = false;
+      take({ ...problem.first(), via: 'first' });
+    } else if (action === 'retry') take({ ...problem.retry(++retries), via: 'retry' });
     else if (action === 'deepen') take({ ...problem.deepen(++deepens), via: 'deepen' });
     else runSplit();
     if (out.actions.length > 64) break;
@@ -1209,6 +1226,14 @@ export function alwaysSplit(arith: ArithmeticSettling, a: number, b: number, wor
 }
 
 /** The controller: one policy at every node. */
-export function settleProduct(arith: ArithmeticSettling, a: number, b: number, decide: Decider, workCap: number, slab?: SettlingSlab): Settlement {
-  return settle(arith.product(a, b), { decide, budget: newBudget(workCap), maxSplitDepth: 1, slab });
+export function settleProduct(
+  arith: ArithmeticSettling,
+  a: number,
+  b: number,
+  decide: Decider,
+  workCap: number,
+  slab?: SettlingSlab,
+  options: Pick<SettleOptions, 'decideFirst'> = {},
+): Settlement {
+  return settle(arith.product(a, b), { decide, budget: newBudget(workCap), maxSplitDepth: 1, slab, decideFirst: options.decideFirst });
 }

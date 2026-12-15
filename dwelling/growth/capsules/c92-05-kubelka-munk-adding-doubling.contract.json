@@ -1,0 +1,32 @@
+{
+  "id": "c92-05-kubelka-munk-adding-doubling",
+  "prefix": "kmk",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "subsurface-scattering-two-flux",
+  "author": "lmtlssss+aquarius",
+  "title": "Kubelka-Munk Two-Flux Layers, Star-Product Semigroup and Exact Inversion",
+  "lawLine": "KM layers compose as an exact semigroup.",
+  "opticalLaw": "Two-flux transport fixes the reflectance, transmittance and opacity of every translucent surfel slab, and its star product composes stacked slabs exactly. Fitted to each capture's median opacity under a one-parameter depth closure, the two-flux opacity law predicts the translucent fraction of all 17 captures better than Beer-Lambert under each of three closures (mean |residual| 0.140, 0.120, 0.101 against 0.174, 0.134, 0.104; a zero-parameter baseline scores 0.283). The margin depends on the closure, and the mean opacity shows no skill.",
+  "ioSignature": "int kmk_layer(double kd, double sd, double *rta)",
+  "invariants": [
+    "R + T + A = 1 with A = (Kd*q + 1 - sech x)/den formed directly, so A >= 0 is manifest (x = sqrt(Kd(Kd+2Sd)), q = tanh(x)/x)",
+    "Star-product semigroup: L(d1) (+) L(d2) = L(d1+d2) for one material, and the star product is associative for any three layers",
+    "Kubelka's thickness-free invariant a = (1 + R^2 - T^2)/(2R) = 1 + K/S at every thickness",
+    "Exact inversion (R, T) -> (Kd, Sd) on the physical region R + T <= 1 (equivalently a >= 1); inputs outside it are refused",
+    "Remission function (1 - R_inf)^2/(2 R_inf) = K/S with R_inf = a - sqrt(a^2 - 1)",
+    "Limits: K = 0 gives T = 1/(1 + Sd) and R + T = 1 from both faces of any conservative stack; S = 0 gives T = exp(-Kd)"
+  ],
+  "selfcheck": "kmk_selfcheck",
+  "port": "kmk_port",
+  "portMeaning": "x[0] sets K/S, x[1] the scattering depth Sd and x[2] a background reflectance, each through a bounded sigmoid; y[0..11] = R, T, A, Kubelka a, R_inf, F(R_inf), inverted Kd and Sd, doubled-layer R and T, R over the background, and the white-minus-black contrast T^2/(1-R).",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_ch13_topology_counts_light_conservation",
+      "sharedInvariant": "Exact two-flux radiative energy conservation R + T + A == 1 under associative Redheffer star-product slab composition.",
+      "transferLaw": "Adding-doubling slab transport preserves strict radiative flux balance from lossless scattering (A == 0) to optically thick media."
+    }
+  ]
+}

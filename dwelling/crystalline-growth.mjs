@@ -448,7 +448,7 @@ async function runGrow() {
 
   for (const cycleNum of cycles) {
     const t0 = Date.now();
-    const batch = all.filter((c) => c.contract.cycle === cycleNum);
+    const batch = dependencyOrder(all.filter((c) => c.contract.cycle === cycleNum));
     console.error(`\n================ CYCLE ${cycleNum} (CRYSTALLINE GROWTH · ${batch.length} capsules · 0 remote calls) ================`);
 
     // ── Phase A: absorb ──

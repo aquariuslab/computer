@@ -1,0 +1,30 @@
+{
+  "id": "c92-07-henyey-greenstein-phase-similarity",
+  "prefix": "hgp",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "subsurface-radiative-phase-mechanics",
+  "author": "lmtlssss+aquarius",
+  "title": "Henyey-Greenstein S2 Phase Semigroup, Legendre Moments and Similarity Scaling",
+  "lawLine": "HG phase convolves on S2 as g12 = g1*g2.",
+  "opticalLaw": "Exact Henyey-Greenstein inverse sampling and Delta-Eddington similarity scaling govern forward subsurface photon transport in translucent petals and berry drupelets.",
+  "ioSignature": "int hgp_s2_convolution(double g1, double g2, double mu, double *conv_out, double *exact_out)",
+  "invariants": [
+    "Exact Legendre moment hierarchy: int_{-1}^1 2*pi*p_HG(mu;g)*P_l(mu) dmu = g^l for all l >= 0",
+    "Spherical S^2 convolution semigroup closure: (p_HG(g1) *_{S^2} p_HG(g2))(mu) = p_HG(mu; g1*g2)",
+    "Exact closed-form azimuthally integrated polar-cosine CDF and inverse-CDF bijection F(mu^{-1}(u;g);g) = u",
+    "Delta-Eddington similarity invariance preserving reduced transport sigma_t' = sigma_a + sigma_s*(1-g) and M_0, M_1, M_2"
+  ],
+  "selfcheck": "hgp_selfcheck",
+  "port": "hgp_port",
+  "portMeaning": "x[0..4] excites anisotropy pair (g1,g2), cross-sections (sigma_s,sigma_a) and quantile u; y[0..9] returns M_0..M_2, sigma_t', sigma_eff, reduced albedo, sampled mu, S^2 convolution value, g1*g2, and g_DE.",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c91_anisotropic_gaussian_ewa_optics",
+      "sharedInvariant": "Exact Legendre moment normalization P_l -> g^l and similarity relation mu_s' == mu_s * (1 - g) across phase anisotropy g in (-1, 1).",
+      "transferLaw": "Reduced transport scattering coefficients map anisotropic phase functions onto equivalent diffusion scales for volumetric splats."
+    }
+  ]
+}

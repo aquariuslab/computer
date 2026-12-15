@@ -1,0 +1,38 @@
+{
+  "id": "c92-11-iridescent-cuticle-subsurface-bridge",
+  "prefix": "ctb",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "bridge-thin-film-iridescence-x-subsurface-scattering",
+  "author": "lmtlssss+aquarius",
+  "title": "Iridescent Cuticle-Over-Tissue Bridge: Abeles Stacks Coupled to Better-Dipole SSS",
+  "lawLine": "Cuticle film + SSS conserves R+A=1.",
+  "opticalLaw": "Epicuticular wax and chitin interference stacks couple via Saunderson internal reflections to Better-Dipole tissue albedo across blueberry and petal surfels.",
+  "ioSignature": "int ctb_coupled_reflectance(int n_layers, const double *n_re, const double *n_im, const double *d_nm, double n0, double n_sub, double lambda_nm, double theta_rad, double sigma_sp, double sigma_a, double *out9)",
+  "invariants": [
+    "Multilayer Clausius-Kirchhoff n^2 etendue reciprocity: n_sub^2 * T_bar_{1->0} = n_0^2 * T_bar_{0->1} across N-layer interference coatings",
+    "Maxwell-Joule Saunderson cavity conservation: R_tot + A_film_Joule + A_core = 1 via volume Joule layer absorption and hemispherical R_bar+T_bar+A_bar=1",
+    "Exact zero-thickness reduction d_j -> 0 to single-interface Saunderson diffuse boundary coupling without boundary double-counting",
+    "Quantified diffusion-approximation discrepancy (~0.04-0.07) of Saunderson and boundary-moment Better-Dipoles against exact Chandrasekhar H-function RT"
+  ],
+  "selfcheck": "ctb_selfcheck",
+  "port": "ctb_port",
+  "portMeaning": "x[0..2] modulates a 3-layer epicuticular wax stack and viewing angle over anthocyanin parenchyma; y[0..9] returns 450/550/650 nm total reflectances, red flux share, core absorption, specular R_01, R_core, C1, C2, and etendue residual.",
+  "organ": null,
+  "dependsOn": [
+    "c92-03-abeles-thin-film-transfer-matrix",
+    "c92-06-better-dipole-bssrdf-diffusion"
+  ],
+  "bridges": [
+    {
+      "facet": "op_c92_03_abeles_thin_film_transfer_matrix",
+      "sharedInvariant": "Unimodularity scoped to matrix norm: unit-layer det(A_j) == 1 and stack |det(M) - 1| == O(eps * ||M||^2) across FTIR gaps.",
+      "transferLaw": "Exact 2x2 Abeles transfer matrices synthesize angle-dependent chitin cuticle iridescence and epicuticular wax bloom across anisotropic macro surfels."
+    },
+    {
+      "facet": "op_c92_06_better_dipole_bssrdf_diffusion",
+      "sharedInvariant": "Clausius-Kirchhoff n^2 Fresnel etendue reciprocity: 1 - 2*C_1(eta) == (1 - 2*C_1(1/eta)) / eta^2 across the TIR critical angle.",
+      "transferLaw": "Grosjean-d'Eon Better-Dipole radial BSSRDF profiles and Sommerfeld-Hankel MTFs couple subsurface diffuse albedo under iridescent cuticle coatings."
+    }
+  ]
+}

@@ -6,15 +6,15 @@
   "domain": "non-orientable-differential-topology",
   "author": "lmtlssss+aquarius",
   "title": "Möbius Half-Twist Line Bundle and Z/2Z Double-Cover Holonomy",
-  "lawLine": "One half-twist joins two rings into one side.",
-  "opticalLaw": "A non-orientable half-twist reverses its surface normal after one circuit and closes at four pi, folding twin orientable boundary rings into a single continuous hyperbolic band.",
+  "lawLine": "One half-twist joins two rings into one.",
+  "opticalLaw": "A non-orientable half-twist flips its surface normal after one circuit and closes at four pi, folding twin boundary rings into one continuous hyperbolic band.",
   "ioSignature": "int mhb_analyze_bundle(double R, double half_width, int k_half_twists, mhb_BundleReport *rep)",
   "invariants": [
     "First Stiefel-Whitney holonomy w_1 equals k mod 2 in H^1(S^1; Z/2Z): normal transport flips sign at 2*pi for odd twists and closes at 4*pi",
     "Boundary connectivity satisfies |dM| == 1 connected loop of length L(4*pi) for odd half-twists and |dM| == 2 disconnected orientable rings for even twists",
     "Deck involution r(u + 2*pi, -v) == r(u, v) holds identically across odd half-twist bands",
     "Centerline Gaussian curvature satisfies exact hyperbolic saddle formula K(u, 0) = -(k / (2 R))^2 <= 0",
-    "Negative control rejects self-intersecting widths and distinguishes the k=2 orientable double cover (w_1 == 0, 2 rings) from the k=1 Möbius strip"
+    "Signed Z/2Z Connection-Laplacian over a 3-operator cycle has w_1 = 1 iff odd opposing links, and tensoring with a single-seam Möbius twist relaxes frustration to zero"
   ],
   "selfcheck": "mhb_selfcheck",
   "port": "mhb_port",
@@ -22,8 +22,15 @@
   "organ": null,
   "dependsOn": [],
   "bridges": [
-    "ch05-torsion-spectrometer-uct",
-    "ch15-harmonic-forms-miss-torsion",
-    "e10-quaternion-slerp-squad-so3"
+    {
+      "facet": "op_ch05_torsion_spectrometer_uct",
+      "sharedInvariant": "Z/2Z orientation torsion class w_1 in H^1(S^1; Z/2Z)",
+      "transferLaw": "Odd half-twist bundles carry nontrivial Z/2Z holonomy invisible to real-valued Betti numbers."
+    },
+    {
+      "facet": "op_ch15_harmonic_forms_miss_torsion",
+      "sharedInvariant": "Non-orientable signed Connection-Laplacian vs untwisted harmonic forms",
+      "transferLaw": "Signed Z/2Z connection edges resolve opposing-topic frustration where untwisted harmonic relaxation pinches."
+    }
   ]
 }

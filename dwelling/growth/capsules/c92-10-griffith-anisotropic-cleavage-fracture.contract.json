@@ -1,0 +1,30 @@
+{
+  "id": "c92-10-griffith-anisotropic-cleavage-fracture",
+  "prefix": "grf",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "mineral-cleavage-fracture-mechanics",
+  "author": "lmtlssss+aquarius",
+  "title": "Griffith Anisotropic Cleavage, Erdogan-Sih Kink and 3D Mohr Vandermonde Duality",
+  "lawLine": "Cleavage selects max G(n)/(2*gamma_hkl).",
+  "opticalLaw": "Anisotropic Griffith cleavage selects minimum-toughness Miller and seed-coat facet normals that set specular dihedral ridge junctions in macro surfels.",
+  "ioSignature": "int grf_cleavage_select(const double *s6, double young_e, double nu, double mu_fric, double crack_a, int n_planes, const double *normals_3k, const double *gamma_k, double gamma_iso, double *out8)",
+  "invariants": [
+    "Exact 3D Mohr three-circle traction feasibility M_1, M_2, M_3 >= 0 and Vandermonde direction-cosine reconstruction n_1^2 + n_2^2 + n_3^2 = 1",
+    "Erdogan-Sih mixed-mode maximum-tangential-stress kink angle with exact pure Mode-II limit |theta_c| = arccos(1/3) = 70.5288 deg",
+    "Exact rim-averaged 3D penny-crack Irwin-Griffith mixed-mode energy release G(n) = (4*(1-nu^2)*a/(pi*E))*(sigma_n_+^2 + tau_eff^2/(1 - nu/2))",
+    "Sneddon-Clapeyron crack-opening work derivative -d(Delta Pi)/da / (2*pi*a) = G(a) and zero release under hydrostatic or friction-locked triaxial compression"
+  ],
+  "selfcheck": "grf_selfcheck",
+  "port": "grf_port",
+  "portMeaning": "x[0..5] excites a 3D symmetric Voigt Cauchy stress state; y[0..9] returns principal stresses, winning Griffith index, G, normal/shear tractions, Erdogan-Sih kink angle (deg), dihedral to sigma_1, and Vandermonde error.",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_ch06_cotangent_geodesic_heat_surface",
+      "sharedInvariant": "3D spectral Mohr stress-traction cone M_1, M_2, M_3 >= 0 selecting minimum-toughness surface cleavage normals.",
+      "transferLaw": "Anisotropic fracture mechanics resolves principal surface traction and dihedral cleavage ridge geometry on crystalline solids."
+    }
+  ]
+}

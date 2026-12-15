@@ -1,0 +1,52 @@
+{
+  "id": "c92-12-sl2-half-trace-films-veins-tissue",
+  "prefix": "sl2",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "bridge-thin-film-x-venation-x-two-flux-tissue",
+  "author": "lmtlssss+aquarius",
+  "title": "One SL(2) Half-Trace Law for Thin Films, Leaky Veins and Two-Flux Tissue",
+  "lawLine": "Films, veins and tissue are one SL(2) law.",
+  "opticalLaw": "Film interference, vein leakage and tissue diffusion share one SL(2) generator, so one half-trace sorts surfels into interfering, diffusing and evanescent regimes. A frustrated-TIR gap has exactly the transfer matrix of a leaky vein, and a Kubelka-Munk layer exactly that of a leaky cable.",
+  "ioSignature": "int sl2_segment(double alpha, double beta, double len, double *t4)",
+  "invariants": [
+    "Common generator [[0, -alpha], [-beta, 0]]: film alpha = k/eta, beta = -k eta; vein alpha = 8 mu/(pi a^4), beta = leak g; tissue (I+J, I-J) alpha = K + 2S, beta = K",
+    "Segment matrix [[C, -alpha S], [-beta S, C]] with C and S/L entire in alpha beta L^2, so det = 1 in every domain; results beyond double range are refused",
+    "Class follows sign(alpha beta) away from the central elements: elliptic (alpha beta < 0, film interference), parabolic (alpha beta = 0, lossless diffusion or leak-free Poiseuille flow), hyperbolic (alpha beta > 0, evanescent: dissipative in leaky veins and absorbing tissue, lossless tunnelling in frustrated-TIR gaps and photonic stop bands); half-wave films are the central elements +-I (absentee layers)",
+    "Dictionary identities at the level of transfer matrices: a frustrated-TIR gap equals a leaky vein with r = kappa/eta', g = kappa eta' (for p polarisation the vein read tip-to-inlet; optics conserves its Poynting form while the vein dissipates P Q); a Kubelka-Munk layer equals a cable with r = K + 2S, g = K and reproduces Kubelka's hyperbolic R and T",
+    "Composition is matrix product: the Kubelka-Munk adding (star) formula, Murray-tapered vein chains and multilayer films all read out of products; N periods follow Chebyshev U_{N-1}(a) M - U_{N-2}(a) I and equal one segment of N times the length",
+    "Hydraulic power balance P0 Q0 = int (r Q^2 + g P^2) dx for a sealed vein with input conductance sqrt(g/r) tanh(sqrt(rg) L)"
+  ],
+  "selfcheck": "sl2_selfcheck",
+  "port": "sl2_port",
+  "portMeaning": "x[0..1] set a film (index 1.3..2.3, thickness 20..400 nm at 550 nm), x[2..3] a vein (radius 0.5..2, leak 0..2), x[4..5] a tissue layer (K 0..2, S 0..4), x[6] a period count N in 1..20; y[0..11] = film half-trace, R, T; vein half-trace and input conductance of a 0.1 segment; tissue half-trace, R, T, A; a class code (film + 4 vein + 16 tissue); the input conductance of N chained vein segments and the reflectance of N stacked tissue layers, both by Chebyshev powers.",
+  "organ": null,
+  "dependsOn": [
+    "c92-01-murray-poiseuille-venation-tree",
+    "c92-03-abeles-thin-film-transfer-matrix",
+    "c92-04-bragg-bloch-chebyshev-lamellae",
+    "c92-05-kubelka-munk-adding-doubling"
+  ],
+  "bridges": [
+    {
+      "facet": "op_c92_01_murray_poiseuille_venation_tree",
+      "sharedInvariant": "Generalised Murray law r_p^n == sum r_c^n + kappa*s_node with n == (4+alpha)/2 governing vascular hydraulic conductance.",
+      "transferLaw": "Tapered vascular segments map onto SL(2,R) transfer matrices sharing the identical 2x2 Riccati composition group as optical thin films."
+    },
+    {
+      "facet": "op_c92_03_abeles_thin_film_transfer_matrix",
+      "sharedInvariant": "SL(2,R) unimodular transfer semigroup det(M) == 1 across optical dielectric layers, frustrated-TIR gaps, and leaky vascular segments.",
+      "transferLaw": "Half-trace classification sign(alpha*beta) unifies elliptic passbands, parabolic band edges, and hyperbolic stop-bands across films and veins."
+    },
+    {
+      "facet": "op_c92_04_bragg_bloch_chebyshev_lamellae",
+      "sharedInvariant": "Chebyshev power law M^N == U_{N-1}(a) M - U_{N-2}(a) I where a == (A + D)/2 is the lossless Bloch half-trace cos(K Lambda).",
+      "transferLaw": "Periodic chitin-air lamellae open a Chebyshev Bloch stop-band whose Bragg reflection peak blue-shifts predictably with viewing angle."
+    },
+    {
+      "facet": "op_c92_05_kubelka_munk_adding_doubling",
+      "sharedInvariant": "Exact two-flux radiative energy partition R + T + A == 1 with manifest non-negative absorption A >= 0 and associative Redheffer star product.",
+      "transferLaw": "Two-flux adding-doubling fixes translucent leaf and petal slab reflectance and transmittance in exact correspondence with SL(2) hyperbolic transport."
+    }
+  ]
+}

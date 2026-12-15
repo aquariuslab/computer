@@ -1,545 +1,582 @@
 {
   "schema": "plato.crystalline-growth.receipt.v1",
-  "author": "claude-opus-5-5+gemini-4-carbon-high+gemini-4-neon-xhigh",
+  "author": "lmtlssss+aquarius",
   "authors": {
-    "gemini-4-neon-xhigh": 2,
-    "claude-opus-5-5+gemini-4-carbon-high": 18
+    "lmtlssss+aquarius": 16
   },
   "remoteModelCalls": 0,
   "cycles": {
-    "from": 90,
-    "to": 91
+    "from": 91,
+    "to": 93
   },
   "before": {
-    "operators": 382,
-    "execVerified": 328,
-    "planes": 415,
-    "morphisms": 382,
-    "critics": 152,
-    "pathways": 462,
-    "modules": 361
-  },
-  "after": {
     "operators": 402,
     "execVerified": 348,
     "planes": 437,
-    "explicitPlanes": 36,
     "morphisms": 402,
     "critics": 171,
     "pathways": 483,
-    "modules": 381,
-    "domains": 171,
+    "modules": 381
+  },
+  "after": {
+    "operators": 418,
+    "execVerified": 364,
+    "planes": 477,
+    "explicitPlanes": 60,
+    "morphisms": 418,
+    "critics": 187,
+    "pathways": 501,
+    "modules": 397,
+    "domains": 187,
     "isolatedC11": 164,
-    "ported": 52
+    "ported": 68
   },
   "intact": {
     "layer0Sha256": "a8e97bd5d9238a26769c838bd12aff9a7bf15c90b82aeadf8496fa8b690c7279",
     "layer0OperatorsPresent": 54,
     "layer0Operators": 54,
     "operators": {
-      "before": 382,
-      "byteEqual": 382,
+      "before": 402,
+      "byteEqual": 402,
       "changed": [],
       "changedCount": 0
     },
     "morphisms": {
-      "before": 382,
-      "byteEqual": 382,
+      "before": 402,
+      "byteEqual": 402,
       "changed": [],
       "changedCount": 0
     },
     "planes": {
-      "before": 415,
-      "byteEqual": 415,
+      "before": 437,
+      "byteEqual": 437,
       "changed": [],
       "changedCount": 0
     },
     "modules": {
-      "before": 361,
-      "byteEqual": 361,
+      "before": 381,
+      "byteEqual": 381,
       "changed": [],
       "changedCount": 0
     },
     "critics": {
-      "before": 152,
-      "byteEqual": 151,
-      "changed": [
-        "critic-biology-morphogenesis"
-      ],
-      "changedCount": 1
+      "before": 171,
+      "byteEqual": 171,
+      "changed": [],
+      "changedCount": 0
     },
     "pathways": {
-      "before": 462,
-      "byteEqual": 462,
+      "before": 483,
+      "byteEqual": 483,
       "changed": [],
       "changedCount": 0
     }
   },
   "balance": {
-    "equalBranchBalance": 0.9999,
-    "observedEnergy": 1.098697,
-    "whitenedBalance": 0.96
+    "equalBranchBalance": 1,
+    "observedEnergy": 1.098652,
+    "whitenedBalance": 0.9567
   },
   "sovereign": {
-    "bytes": 15917796,
-    "sha256": "87774fbda9352ac2001df19b1c34fdd22b54ea721d008497cba9731e7e60350e",
-    "epoch": 496,
-    "vaultSealHex": "97f970b27333972ad998d506"
+    "bytes": 14572292,
+    "sha256": "b97b7effa9b9ef88b79a9b507f4824a43670dbae84831fa015e922d452d7fb5d",
+    "epoch": 514,
+    "vaultSealHex": "7f33f69e6bd40438c40187e2"
   },
   "founding": {
-    "bytes": 7266132,
-    "sha256": "8ee507e304dcd9feba2b171798a13e5cab0c36eff675725a4daea77b9d3d953c"
+    "bytes": 6430612,
+    "sha256": "68ea510670fcaed77d7a2e8483e444c920a874bd0aca1ca37c0c77a8acd18e35"
   },
   "capsules": [
     {
-      "id": "c91-anisotropic-gaussian-ewa-optics",
-      "cycle": 91,
-      "author": "gemini-4-neon-xhigh",
-      "operator": "op_c91_anisotropic_gaussian_ewa_optics",
-      "domain": "volumetric-optics-splatting",
+      "id": "c92-01-murray-poiseuille-venation-tree",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_01_murray_poiseuille_venation_tree",
+      "domain": "botanical-venation-hydraulics",
       "organ": null,
-      "kernelSha256": "280ef3b54254ce7a3dcc92d86d901238e40fba681ba3df650bfb2d8b2ebfd7e5",
-      "harnessSha256": "0580876b310888f73913b016c0987f8e1991c36325fd05124d053f3f809cb597",
-      "kernelBytes": 10757,
+      "kernelSha256": "81b53769bc4501c2dfc02e676d2bbdb11e2437dba231df2bfe5e5663fa2d04c8",
+      "harnessSha256": "273e74c1f377a5231a129ea6473064f8d92e2bdabbeb306ed94f4fb16c34ed36",
+      "kernelBytes": 11949,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "anisotropic-ewa-optics: 250 surfels exact SPD (tr err 1.5e-15, det err 6.6e-13, inv2 err 1.0e-13), 12 quadrature flux checks (err 4.84e-09), s3 quat err 4.2e-09, non-SPD and sheared frames refused PASS",
-      "zipper": "zip-c91-anisotropic-gaussian-ewa-optics",
+      "measured": "c92-01-murray-poiseuille-venation-tree: 80 trees (alpha 0.5..4): flow=8.1e-16 r*=6.5e-16 murray(r^n)=8.3e-16 shear-inv=1.3e-15 virial(alpha/4)=1.3e-15 tellegen=1.2e-15 perturbed-cost-higher=1600/1600 | 563 interior + 937 vertex Y's: objective vs Weiszfeld 3.9e-16, angle-law=5.1e-14, probes-below=0, Murray symmetric Y=74.9346 deg | negative_control=4/4 PASS",
+      "zipper": "zip-c92-01-murray-poiseuille-venation-tree",
       "resonantPlane": {
-        "id": "twin-bridge-spatial-fluid-volumetric-optics-splatting-416",
-        "with": "op_s3_hilbert_sph_bridge",
-        "resonanceCosine": 0.7712
+        "id": "twin-adversarial-hardening-botanical-venation-hydraulics-438",
+        "with": "op_s4_boundary_decoder_siege",
+        "resonanceCosine": 0.7768
       },
       "explicitPlanes": [
         {
-          "plane": "bridge-c89-quaternion-cutaway-camera-geodesic--c91-anisotropic-gaussian-ewa-optics",
-          "facet": "op_c89_quaternion_cutaway_camera_geodesic",
-          "resonanceCosine": 0.6536
+          "plane": "bridge-c91-phyllotaxis-macro-morphology--c92-01-murray-poiseuille-venation-tree",
+          "facet": "op_c91_phyllotaxis_macro_morphology",
+          "resonanceCosine": 0.6803
         }
       ],
-      "hilbertKey": 45990
+      "hilbertKey": 44261
     },
     {
-      "id": "c91-phyllotaxis-macro-morphology",
-      "cycle": 91,
-      "author": "gemini-4-neon-xhigh",
-      "operator": "op_c91_phyllotaxis_macro_morphology",
-      "domain": "biology-morphogenesis",
+      "id": "c92-02-auxin-looped-venation-canalization",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_02_auxin_looped_venation_canalization",
+      "domain": "botanical-venation-morphogenesis",
       "organ": null,
-      "kernelSha256": "2f89dcd4f93de05ba8175bdffcce8e2b6883da481ecdc6700540e0889bf734d2",
-      "harnessSha256": "d57513aeaf822e308ce49ae8bd50ca12ac97ed335bc29b60f13c523c37d4131e",
-      "kernelBytes": 7978,
+      "kernelSha256": "9b914b912a80e858a927bb01750c894c2bd1b26335e7b0454b05dac6d3266ae6",
+      "harnessSha256": "017c5127461af464b24ac28414bd9a206199b25d5dabf6b8cf75221fa6233613",
+      "kernelBytes": 11973,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "phyllotaxis-morphology: 25 golden-angle domes verified (min Fib NN=1.000, worst CV=0.0178, ortho err 2.2e-16), rational 2pi/7 spoke collapse caught (Fib=0.00) PASS",
-      "zipper": "zip-c91-phyllotaxis-macro-morphology",
+      "measured": "c92-02-auxin-looped-venation-canalization: betti1=0(Y=1)->3 murray=1.96e-12(pert=0.277) mesh_dual=6.68e-15 daisy_cal2_lin=0.848(id_base=0.849,meas=0.794,no_pred) negative_control=ok PASS",
+      "zipper": "zip-c92-02-auxin-looped-venation-canalization",
       "resonantPlane": {
-        "id": "twin-combinatorial-constraint-biology-morphogenesis-418",
-        "with": "op_c84_gf2_xor_gaussian_refutation",
-        "resonanceCosine": 0.8132
+        "id": "twin-algebraic-topology-botanical-venation-morphogenesis-440",
+        "with": "op_ch05_torsion_spectrometer_uct",
+        "resonanceCosine": 0.7407
       },
       "explicitPlanes": [
         {
-          "plane": "bridge-c91-anisotropic-gaussian-ewa-optics--c91-phyllotaxis-macro-morphology",
+          "plane": "bridge-c91-phyllotaxis-macro-morphology--c92-02-auxin-looped-venation-canalizatio",
+          "facet": "op_c91_phyllotaxis_macro_morphology",
+          "resonanceCosine": 0.538
+        }
+      ],
+      "hilbertKey": 50415
+    },
+    {
+      "id": "c92-03-abeles-thin-film-transfer-matrix",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_03_abeles_thin_film_transfer_matrix",
+      "domain": "thin-film-structural-optics",
+      "organ": null,
+      "kernelSha256": "1623033f4576cc1db0323d600a3edaa552b251b951742e0e521267e4142c65ee",
+      "harnessSha256": "eff57f3db07e48a1b50e0d9e16a9c7a476bb31f390553ef5127ff2ddea5140dc",
+      "kernelBytes": 11526,
+      "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
+      "measured": "c92-03-abeles-thin-film-transfer-matrix: rouard_rt=1.78e-15 joule_err=8.88e-16(gl16=2.78e-15) recip=1.55e-15 det_rel=3.34e-15 fly_sat=0.462(res=0.073,loo16=0.051_wins,bare=0.389) negative_control=ok PASS",
+      "zipper": "zip-c92-03-abeles-thin-film-transfer-matrix",
+      "resonantPlane": {
+        "id": "twin-compilers-wasm-thin-film-structural-optics-442",
+        "with": "op_c59_sccp_ssa_lattice_const_prop",
+        "resonanceCosine": 0.7384
+      },
+      "explicitPlanes": [
+        {
+          "plane": "bridge-c91-anisotropic-gaussian-ewa-optics--c92-03-abeles-thin-film-transfer-matrix",
           "facet": "op_c91_anisotropic_gaussian_ewa_optics",
-          "resonanceCosine": 0.7512
+          "resonanceCosine": 0.4475
         }
       ],
-      "hilbertKey": 43623
+      "hilbertKey": 56998
     },
     {
-      "id": "ch01-hofstadter-tknn-hall-integers",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch01_hofstadter_tknn_hall_integers",
-      "domain": "topological-band-theory",
+      "id": "c92-04-bragg-bloch-chebyshev-lamellae",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_04_bragg_bloch_chebyshev_lamellae",
+      "domain": "structural-colour-photonic-lamellae",
       "organ": null,
-      "kernelSha256": "76662ed263e88a61ed8c22315733a34f2f68735e9a7c01990531401db4a6c80f",
-      "harnessSha256": "5f1f9eee18ff66914b32805cfaac150c90ab6cb20507ad16bbaac333dd78fe3e",
-      "kernelBytes": 11598,
+      "kernelSha256": "5726245c507b3798b3fddda92a7e9265071410b9671a8281deeb79ccf76f1c46",
+      "harnessSha256": "ffcee9c7dfcd545c3d796ed7a7ea3c325e0108346019e45284e66d2ca48a728a",
+      "kernelBytes": 10165,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch01-hofstadter-tknn-hall-integers: fluxes=41 open_gaps=272 tknn=272/272 dirac_closed=13 aniso=52/52 refine=16/16 chambers=6.0e-16 gauge_broken_rejected=16/16(all_zero=16) sewn_restores_tknn=16/16 forged_rejected=208/208 PASS",
-      "zipper": "zip-ch01-hofstadter-tknn-hall-integers",
+      "measured": "c92-04-bragg-bloch-chebyshev-lamellae: chebyshev=5.0e-14 R+T=4.8e-14 det=4.4e-16 quarter-wave=3.4e-14 gap-width=1.5e-14 absentee(186 pts)=1.8e-14 off-phase non-absentee 185/185 gap-decay=2.2e-09 (bound viol 0) brewster-p-gap=2.7e-15 bragg-in-gap viol=0 blue-shift viol=0 | cluster-fly calibration: hue disp 0.632 reached at lam0 = 636.8 and 668.1 nm (2 first-order roots), red share there 0.396 / 0.460 vs grey-reflector pipeline 0.393 (measured 0.350; not a prediction); angle-only max 0.794 at lam0=660 nm | negative_control=3/3 PASS",
+      "zipper": "zip-c92-04-bragg-bloch-chebyshev-lamellae",
       "resonantPlane": {
-        "id": "twin-acoustics-dsp-topological-band-theory-420",
-        "with": "op_e4_digital_waveguide_resonator",
-        "resonanceCosine": 0.7607
+        "id": "twin-protocols-parsers-structural-colour-photonic-lamellae-444",
+        "with": "op_c28_thompson_pike_nfa_linear_regex",
+        "resonanceCosine": 0.7593
       },
-      "explicitPlanes": [],
-      "hilbertKey": 44265
+      "explicitPlanes": [
+        {
+          "plane": "bridge-ch13-topology-counts-light-conservation--c92-04-bragg-bloch-chebyshev-lamellae",
+          "facet": "op_ch13_topology_counts_light_conservation",
+          "resonanceCosine": 0.3145
+        }
+      ],
+      "hilbertKey": 22961
     },
     {
-      "id": "ch02-edmonds-blossom-gallai-matching",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch02_edmonds_blossom_gallai_matching",
-      "domain": "general-graph-matching",
+      "id": "c92-05-kubelka-munk-adding-doubling",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_05_kubelka_munk_adding_doubling",
+      "domain": "subsurface-scattering-two-flux",
       "organ": null,
-      "kernelSha256": "d89e82878f73a53b0aa722f21a9d3caf8a09bd107215683cd89cbbe04ac387ea",
-      "harnessSha256": "96e32d4ab32730a3fb0f386a3f9740ef3cc5994a393a0baa17a0f48eb008e615",
-      "kernelBytes": 11875,
+      "kernelSha256": "3c9fd7f55e5812ef947b3ada1e5aeae0525bfc763029115690b4a09b758a1e70",
+      "harnessSha256": "3672d2ce09f27ab4f6b458effe455d3a9cdf59bdcc379c5ce9ee40d53269b3a1",
+      "kernelBytes": 8736,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch02-edmonds-blossom-gallai-matching: oracle=320 gallai_edmonds=280 large=32 deficient=195 PASS",
-      "zipper": "zip-ch02-edmonds-blossom-gallai-matching",
+      "measured": "c92-05-kubelka-munk-adding-doubling: rk4=7.2e-15 gen_dbl=3.9e-10 semigroup=6.7e-16 assoc=2.4e-16 a_inv=1.6e-14 invert=1.3e-13 R+T+A=3.3e-16 cons=8.9e-16 F(Rinf)=1.3e-15 | bench17 fit median-opacity, predict: transl.frac |res| KM=0.140 Beer=0.174 under the exponential closure (half-normal 0.120/0.134, gamma(2) 0.101/0.104; LOO-mean baseline 0.283), mean-opacity |res| KM=0.025 Beer=0.026 (mean=median baseline 0.0275) (closure quad 1.3e-11) negative_control=4/4 PASS",
+      "zipper": "zip-c92-05-kubelka-munk-adding-doubling",
       "resonantPlane": {
-        "id": "twin-meta-verification-general-graph-matching-421",
-        "with": "op_c56_choice_sequence_shrinking_property_fuzzer",
-        "resonanceCosine": 0.6936
+        "id": "twin-code-c11-optics-subsurface-scattering-two-flux-446",
+        "with": "op_comm_s1_20",
+        "resonanceCosine": 0.6911
       },
-      "explicitPlanes": [],
-      "hilbertKey": 51468
+      "explicitPlanes": [
+        {
+          "plane": "bridge-ch13-topology-counts-light-conservation--c92-05-kubelka-munk-adding-doubling",
+          "facet": "op_ch13_topology_counts_light_conservation",
+          "resonanceCosine": 0.2471
+        }
+      ],
+      "hilbertKey": 50248
     },
     {
-      "id": "ch03-maxwell-fisheye-perfect-imaging",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch03_maxwell_fisheye_perfect_imaging",
-      "domain": "geometric-optics",
+      "id": "c92-06-better-dipole-bssrdf-diffusion",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_06_better_dipole_bssrdf_diffusion",
+      "domain": "subsurface-scattering-bssrdf",
       "organ": null,
-      "kernelSha256": "d7ccf2607e94ab0dea6a0690b27d17dc3374baec79afd9b809a23ec72a33c392",
-      "harnessSha256": "87737d5ee71462b2b500233a093d1d203fbe37b96289590011f5952974acfba7",
-      "kernelBytes": 6410,
+      "kernelSha256": "97761cbb0033fdf4b67a9549f5a0dadee4c4048c806a119288d1390cb436ad2e",
+      "harnessSha256": "a724fecf266652bdb7726b1a38b0cb4554708caa5b6fd0a64226a885a94ce43b",
+      "kernelBytes": 11739,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch03-maxwell-fisheye-perfect-imaging: rays=448 image=1.1e-13 circle=1.6e-14 greatcircle=9.2e-15 arc=2.5e-14 J0=2.2e-15 J12=3.3e-14 |M|-1=3.3e-16 order=6.00/6.00 reversal=1.1e-15 closed_2pi=1.5e-14 detuned_rejected=24/24(min_miss=0.036,open=0.063) PASS",
-      "zipper": "zip-ch03-maxwell-fisheye-perfect-imaging",
+      "measured": "c92-06-better-dipole-bssrdf-diffusion: etendue=3.33e-16 area=1.55e-15 hankel=1.11e-15 rasp_sat=0.767(res=0.083,loo16=0.262,grey=0.684) straw_unsc=0.634(res=0.092,loo16=0.122,grey=0.209) negative_control=ok PASS",
+      "zipper": "zip-c92-06-better-dipole-bssrdf-diffusion",
       "resonantPlane": {
-        "id": "twin-acoustics-dsp-geometric-optics-422",
-        "with": "op_c39_kelly_lochbaum_waveguide_scattering_energy",
-        "resonanceCosine": 0.7035
+        "id": "twin-acoustics-dsp-subsurface-scattering-bssrdf-448",
+        "with": "op_c73_polyphase_rational_resampler_exact_noble_i",
+        "resonanceCosine": 0.7649
       },
-      "explicitPlanes": [],
-      "hilbertKey": 37290
+      "explicitPlanes": [
+        {
+          "plane": "bridge-c91-anisotropic-gaussian-ewa-optics--c92-06-better-dipole-bssrdf-diffusion",
+          "facet": "op_c91_anisotropic_gaussian_ewa_optics",
+          "resonanceCosine": 0.6954
+        }
+      ],
+      "hilbertKey": 27242
     },
     {
-      "id": "ch04-exact-lll-gram-schmidt-lattice",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch04_exact_lll_gram_schmidt_lattice",
-      "domain": "lattice-geometry-number-theory",
+      "id": "c92-07-henyey-greenstein-phase-similarity",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_07_henyey_greenstein_phase_similarity",
+      "domain": "subsurface-radiative-phase-mechanics",
       "organ": null,
-      "kernelSha256": "1539bf6be14ef7b1f242bcc6afc611f95a932d0aa7a0e488b4142ebdba281eb6",
-      "harnessSha256": "4790e27d3bd9720900a2739fbbac4e81d89246c5abf05cc739e2e0d861d60e04",
-      "kernelBytes": 11961,
+      "kernelSha256": "91b481b51ebb1d3c7cd804af414f0409ece45f33d2c89d27823a353ea4e19625",
+      "harnessSha256": "44f9c6b7ae1cee6f730f4b8a3410e154ba4d360dd36bbac7e8ec0572c07c9072",
+      "kernelBytes": 11543,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch04-exact-lll-gram-schmidt-lattice: trials=120 fincke_pohst_svp=87/120 max_hermite=0.9531 PASS",
-      "zipper": "zip-ch04-exact-lll-gram-schmidt-lattice",
+      "measured": "c92-07-henyey-greenstein-phase-similarity: mom_err=8.22e-15 s2_conv=2.35e-16 s24_de=0.0003/0.0048(s16_24=6.2e-04,iso=0.230) grape_cal1_g=0.888(no_pred) negative_control=ok PASS",
+      "zipper": "zip-c92-07-henyey-greenstein-phase-similarity",
       "resonantPlane": {
-        "id": "twin-bridge-verified-numerics-lens-compilation-lattice-geometry-number-theory-423",
-        "with": "op_c7_certified_interval_dual_asphere_tracer",
-        "resonanceCosine": 0.6366
+        "id": "twin-bridge-universal-hashing-decoy-state-qkd-privacy-amplification-subsurface-radiative-phase-mechanics-450",
+        "with": "op_c12_toeplitz_privacy_amplification_decoy_qkd_c",
+        "resonanceCosine": 0.7837
       },
-      "explicitPlanes": [],
-      "hilbertKey": 54544
-    },
-    {
-      "id": "ch05-torsion-spectrometer-uct",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch05_torsion_spectrometer_uct",
-      "domain": "algebraic-topology",
-      "organ": null,
-      "kernelSha256": "e888638150aca8b23c3148c8824dc081085b07e8d7925dfad9795df259acfeb8",
-      "harnessSha256": "a23456617ec312b35a23d787fe7ebdd3614f82ca54718d710f8cec935c38af37",
-      "kernelBytes": 10505,
-      "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch05-torsion-spectrometer-uct: spaces=19 field_betti=256/256 integral=19/19 smith_wedges=5/5 sign_flips_caught=14/14 (gf2_blind=14) forged_rejected=3/3 Z2_Z4_same_over_fields=1 PASS",
-      "zipper": "zip-ch05-torsion-spectrometer-uct",
-      "resonantPlane": {
-        "id": "twin-spd-factor-updates-algebraic-topology-424",
-        "with": "op_e10_cholesky_ldlt_rank1_update",
-        "resonanceCosine": 0.7826
-      },
-      "explicitPlanes": [],
-      "hilbertKey": 39594
-    },
-    {
-      "id": "ch06-cotangent-geodesic-heat-surface",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch06_cotangent_geodesic_heat_surface",
-      "domain": "discrete-differential-geometry",
-      "organ": null,
-      "kernelSha256": "b376bf6c99d4e1ba89f5a05bf81781c11cbaba47032ee8867c83b5691f0e4390",
-      "harnessSha256": "151554e39950919d879428f975fb0ad4ab6477af987e3c51b97d0f8999b588ba",
-      "kernelBytes": 12235,
-      "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch06-cotangent-geodesic-heat-surface: sph_ratio=2.20x(0.0451) fisheye_offc_ratio=2.13x(0.0418) betti1=[T2:2,KB:1,RP2:0] PASS",
-      "zipper": "zip-ch06-cotangent-geodesic-heat-surface",
-      "resonantPlane": {
-        "id": "twin-robotics-control-discrete-differential-geometry-425",
-        "with": "op_c58_dls_jacobian_ik_adaptive_damping_3r",
-        "resonanceCosine": 0.7104
-      },
-      "explicitPlanes": [],
-      "hilbertKey": 43634
-    },
-    {
-      "id": "ch07-riccati-structure-preserving-doubling",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch07_riccati_structure_preserving_doubling",
-      "domain": "optimal-control",
-      "organ": null,
-      "kernelSha256": "771062fab85eb3eb52191a1702c4685e0283fa2c63edae143f390889e12e3fa6",
-      "harnessSha256": "284c6fbb6a8d1d812ce0baf855414e43fcef3a20cc8e000c07d58e1c15830e29",
-      "kernelBytes": 11200,
-      "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch07-riccati-structure-preserving-doubling: scalar=60/60 mimo=120(unstable=31) doubling=H_k==V_2^k(1.2e-13) residual=4.6e-14 bellman=1.1e-13 completion=120/120(1.1e-13) cost=2.9e-13 hewer=88/88(7.1e-16) nonstabilizable_rejected=20/20 antistabilizing_root_rejected=30/30 forged_rejected=30/30 undetectable_rejected=2/2 lens_identity=8.1e-14 PASS",
-      "zipper": "zip-ch07-riccati-structure-preserving-doubling",
-      "resonantPlane": {
-        "id": "twin-symbolic-algebra-optimal-control-426",
-        "with": "op_e10_grobner_buchberger_rational",
-        "resonanceCosine": 0.6551
-      },
-      "explicitPlanes": [],
-      "hilbertKey": 44545
-    },
-    {
-      "id": "ch08-qr-sqrt-kalman-rts-smoother",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch08_qr_sqrt_kalman_rts_smoother",
-      "domain": "stochastic-filtering-estimation",
-      "organ": null,
-      "kernelSha256": "b81027b9396bfa79684dd67f39d8101b7c37bf13addef6468adf77a49a5cb040",
-      "harnessSha256": "f36f43c469c17ff4efba7872eb3b0493450c61d727a57be94e25816341a0d13f",
-      "kernelBytes": 11589,
-      "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch08-qr-sqrt-kalman-rts-smoother: trials=24 map_x=2.1e-15 map_P=1.7e-15 joseph=1.1e-15 dare=6.3e-14 PASS",
-      "zipper": "zip-ch08-qr-sqrt-kalman-rts-smoother",
-      "resonantPlane": {
-        "id": "twin-cad-optics-stochastic-filtering-estimation-427",
-        "with": "op_e7_gjk_epa_convex_distance",
-        "resonanceCosine": 0.7284
-      },
-      "explicitPlanes": [],
-      "hilbertKey": 44352
-    },
-    {
-      "id": "ch09-ehrhart-reciprocity-lattice-simplices",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch09_ehrhart_reciprocity_lattice_simplices",
-      "domain": "discrete-geometry",
-      "organ": null,
-      "kernelSha256": "0eb9559a90e7d5c2ea15acc95f1131f0a0f53a5e33241042ff0d3358d0ffd7bc",
-      "harnessSha256": "05d0933ec48941217390cf319ee0165ab5dcf369e6f800fcaddb316ea62e5e12",
-      "kernelBytes": 8557,
-      "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch09-ehrhart-reciprocity-lattice-simplices: pick2d=70/70 tetra3d=62/62 reciprocity=434 negative_c1=1 reeve=24/24 unimodular=36/36 simplex4d=11/11 closed4d=3/3 rational_quasi=37(agree 37/37) forged_hstar_rejected=28/28 PASS",
-      "zipper": "zip-ch09-ehrhart-reciprocity-lattice-simplices",
-      "resonantPlane": {
-        "id": "twin-statistical-calibration-discrete-geometry-428",
-        "with": "op_c86_pareto_frontier_dominance_filter",
-        "resonanceCosine": 0.7577
-      },
-      "explicitPlanes": [],
+      "explicitPlanes": [
+        {
+          "plane": "bridge-c91-anisotropic-gaussian-ewa-optics--c92-07-henyey-greenstein-phase-similarit",
+          "facet": "op_c91_anisotropic_gaussian_ewa_optics",
+          "resonanceCosine": 0.6055
+        }
+      ],
       "hilbertKey": 43690
     },
     {
-      "id": "ch10-kasteleyn-dimer-pfaffian",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch10_kasteleyn_dimer_pfaffian",
-      "domain": "statistical-mechanics-combinatorics",
+      "id": "c92-08-bravais-miller-cleavage-spacing",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_08_bravais_miller_cleavage_spacing",
+      "domain": "mineral-cleavage-lattice-geometry",
       "organ": null,
-      "kernelSha256": "1101684036eef26c0eb550967f9e009a31a7c816930b58afa527dfeaeb9621dd",
-      "harnessSha256": "31deff7549e9e431204ec7c88eeed5d2bbc6ab62320d64d370ee779945960e30",
-      "kernelBytes": 7582,
+      "kernelSha256": "5e906613f0bb3cb6c738797fbd55b9747fefe759b6422bd9f92f6a089ab8f23d",
+      "harnessSha256": "e1094ea7ac8af40e3fadb0d035f7f4fb045d185f70a0a3ce8df064ba919e8f64",
+      "kernelBytes": 11811,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch10-kasteleyn-dimer-pfaffian: rects=172 poly=24 temperley_trees=20/20 aztec5=32768 spec_rel=6.1e-15 k33_max_pf=4/6 PASS",
-      "zipper": "zip-ch10-kasteleyn-dimer-pfaffian",
+      "measured": "c92-08-bravais-miller-cleavage-spacing: triclinic metric vs cross-product basis: d=6.6e-16 angle=5.6e-16 V=5.0e-16 a_i.a*_j=4.5e-16 zone-perp=3.4e-16 dir-angle=5.6e-16 | cubic angles=7.8e-16 multiplicities 9/9 | absences vs phase sum 0 mismatches/9317 | polarity vs cut scan 0 mismatches | cleavage of 7 minerals in 5 structure types (in-sample): lattice-only BFDH 3/7 minerals = 3/5 types, non-polar law 7/7 = 5/5 types; jittered 1e-4: 60/60 kept | negative_control=4/4 PASS",
+      "zipper": "zip-c92-08-bravais-miller-cleavage-spacing",
       "resonantPlane": {
-        "id": "twin-bridge-murmuration-field-particle-optics-statistical-mechanics-combinatorics-429",
-        "with": "op_c89_murmuration_particle_optics_caustic",
-        "resonanceCosine": 0.8011
+        "id": "twin-systems-memory-mineral-cleavage-lattice-geometry-452",
+        "with": "op_c76_stackless_fiber_scheduler_seeded_replay_tr",
+        "resonanceCosine": 0.7909
       },
-      "explicitPlanes": [],
-      "hilbertKey": 64170
+      "explicitPlanes": [
+        {
+          "plane": "bridge-ch04-exact-lll-gram-schmidt-lattice--c92-08-bravais-miller-cleavage-spacing",
+          "facet": "op_ch04_exact_lll_gram_schmidt_lattice",
+          "resonanceCosine": 0.3528
+        }
+      ],
+      "hilbertKey": 53255
     },
     {
-      "id": "ch11-matroid-intersection-minmax",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch11_matroid_intersection_minmax",
-      "domain": "matroid-optimization",
+      "id": "c92-09-wulff-equilibrium-crystal-polyhedron",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_09_wulff_equilibrium_crystal_polyhedron",
+      "domain": "crystal-equilibrium-shape",
       "organ": null,
-      "kernelSha256": "b2e52e2a44e1c4d65fe5e2a343639f9f3cab210db6ca0f4fd9a1d781c6759113",
-      "harnessSha256": "2aa0f43287863ef44dbf7256c4200c2a52df146bc600c97f623525e1cddd64c7",
-      "kernelBytes": 7073,
+      "kernelSha256": "caa7a1d80f000a0d03b8582d87100a4e6026dcd46fd89638d63ea0dcf608f7a0",
+      "harnessSha256": "107625acb1918f738d226568811aac2656081941d2c698d0aa7e0267e31534ca",
+      "kernelBytes": 11663,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch11-matroid-intersection-minmax: rainbow_bruteforce=160/160 rado=160/160 koenig=120/120 rainbow_tree_vs_matrix_tree=60/60(exist=34) capacities=50/50 graphic_x_graphic=50/50 nash_williams=40/40(packs=29) forged_extension_rejected=412/412 stale_certificate_rejected=60/60 toggled_certificate_agree=682/682 PASS",
-      "zipper": "zip-ch11-matroid-intersection-minmax",
+      "measured": "c92-09-wulff-equilibrium-crystal-polyhedron: cubic {100}+{111} closed form over 4 regimes (401 shapes)=2.9e-14, facet thresholds t=1,3 viol=0, box moments=1.4e-15, octahedron t/sqrt10=3.3e-16 | 120 random crystals: closure=2.2e-16 virial sumgA=3V(fan)=5.9e-16 pyramid-vs-fan=5.3e-16 euler-bad=0 | Wulff minimality: 3000/3000 perturbed supports lose (min margin 1.3e-05), scale equality=4.4e-16 | negative_control=4/4 PASS",
+      "zipper": "zip-c92-09-wulff-equilibrium-crystal-polyhedron",
       "resonantPlane": {
-        "id": "twin-exact-solvers-matroid-optimization-430",
-        "with": "op_c69_junction_tree_exact_rational_sum_product",
-        "resonanceCosine": 0.704
+        "id": "twin-meta-verification-crystal-equilibrium-shape-454",
+        "with": "op_e6_shrinking_property_fuzzer",
+        "resonanceCosine": 0.7511
       },
-      "explicitPlanes": [],
-      "hilbertKey": 41114
+      "explicitPlanes": [
+        {
+          "plane": "bridge-c83-gjk-epa-signed-distance-witness--c92-09-wulff-equilibrium-crystal-polyhed",
+          "facet": "op_c83_gjk_epa_signed_distance_witness",
+          "resonanceCosine": 0.374
+        }
+      ],
+      "hilbertKey": 44035
     },
     {
-      "id": "ch12-gusfield-gomory-hu-cut-tree",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch12_gusfield_gomory_hu_cut_tree",
-      "domain": "combinatorial-cut-geometry",
+      "id": "c92-10-griffith-anisotropic-cleavage-fracture",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_10_griffith_anisotropic_cleavage_fracture",
+      "domain": "mineral-cleavage-fracture-mechanics",
       "organ": null,
-      "kernelSha256": "433e8050acf36d69af573c86cabf6c19be89311008e3effeff5efbe6b0a675a3",
-      "harnessSha256": "69f1da5015a500df74f346cf2009479b353b7a49ae67b0b1f570ab80849570fe",
-      "kernelBytes": 11856,
+      "kernelSha256": "c1937758debc6dd349db689a273ba56e2781e7bc2be36625149d8315778e4825",
+      "harnessSha256": "6b2d7f3b8df166131a3d70a293d82c9ba155163045550b5838ce1ba24c0685fd",
+      "kernelBytes": 11853,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch12-gusfield-gomory-hu-cut-tree: pairs=4445 brute_graphs=36 ultrametric_spectra=61 flow_only_rejected=1/1 PASS",
-      "zipper": "zip-ch12-gusfield-gomory-hu-cut-tree",
+      "measured": "c92-10-griffith-anisotropic-cleavage-fracture: vand=4.08e-15 irwin=2.59e-18 clap=2.04e-11 kink=2.26e-08 sph_rel=6.07e-05 audit16=3.50deg(base0=3.56deg,no_crystals) negative_control=ok PASS",
+      "zipper": "zip-c92-10-griffith-anisotropic-cleavage-fracture",
       "resonantPlane": {
-        "id": "twin-bridge-quaternion-squad-camera-cutaway-geodesic-combinatorial-cut-geometry-431",
-        "with": "op_c89_quaternion_cutaway_camera_geodesic",
-        "resonanceCosine": 0.7783
+        "id": "twin-bridge-lattice-reduction-moire-photonic-superlattices-mineral-cleavage-fracture-mechanics-456",
+        "with": "op_c13_c13_lll_moire_commensurate_supercell",
+        "resonanceCosine": 0.7696
       },
-      "explicitPlanes": [],
-      "hilbertKey": 49409
+      "explicitPlanes": [
+        {
+          "plane": "bridge-ch06-cotangent-geodesic-heat-surface--c92-10-griffith-anisotropic-cleavage-fra",
+          "facet": "op_ch06_cotangent_geodesic_heat_surface",
+          "resonanceCosine": 0.4058
+        }
+      ],
+      "hilbertKey": 39591
     },
     {
-      "id": "ch13-topology-counts-light-conservation",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch13_topology_counts_light_conservation",
-      "domain": "bridge-electromagnetism-x-algebraic-topology",
+      "id": "c92-11-iridescent-cuticle-subsurface-bridge",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_11_iridescent_cuticle_subsurface_bridge",
+      "domain": "bridge-thin-film-iridescence-x-subsurface-scattering",
       "organ": null,
-      "kernelSha256": "e8d6884da05171da5f966a81747cbe03820c5988a90c8e348901a8305dd0d97c",
-      "harnessSha256": "a8c73a5b29a8f7829e71856e04d0ea213fa5f022e214b8f8adbcb2d07ad2475a",
-      "kernelBytes": 6948,
+      "kernelSha256": "82c5e179d620573a0614ac2e28c4b20278d128a8717fd3d2b4f86db8e7d917e4",
+      "harnessSha256": "3df23857f9a9e62f49e95d873b254b9d44ab7aeef0010066f50d64d80e1b4d41",
+      "kernelBytes": 11727,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch13-topology-counts-light-conservation: grids=8 topo_counts=40/40 (betti 1,3,3,1; laws 2N+4) yee_curl_and_map_ranks=32/32 yee_dynamics_conserves_exactly_these=8/8 sign_flips_rejected=201/201 c0_rejected=1 post_curl_rounding_monopoles=8/8 PASS",
-      "zipper": "zip-ch13-topology-counts-light-conservation",
+      "measured": "c92-11-iridescent-cuticle-subsurface-bridge: joule_bud=6.66e-16 etendue=5.76e-16 rt_gap=0.118(H=8.9e-16) blue445=0.252(res=0.022,bare=0.089,loo16=0.210,sw=0.239..0.455) negative_control=ok PASS",
+      "zipper": "zip-c92-11-iridescent-cuticle-subsurface-bridge",
       "resonantPlane": {
-        "id": "twin-bridge-quantum-key-polarization-extraction-bridge-electromagnetism-x-algebraic-topology-432",
-        "with": "op_c7_bb84_toeplitz_privacy_amplification",
-        "resonanceCosine": 0.7512
+        "id": "twin-crypto-verifiable-bridge-thin-film-iridescence-x-subsurface-scattering-458",
+        "with": "op_e3_x25519_montgomery_ladder",
+        "resonanceCosine": 0.7554
       },
-      "explicitPlanes": [],
-      "hilbertKey": 48807
+      "explicitPlanes": [
+        {
+          "plane": "bridge-c92-03-abeles-thin-film-transfer-matrix--c92-11-iridescent-cuticle-subsurface-bri",
+          "facet": "op_c92_03_abeles_thin_film_transfer_matrix",
+          "resonanceCosine": 0.5159
+        },
+        {
+          "plane": "bridge-c92-06-better-dipole-bssrdf-diffusion--c92-11-iridescent-cuticle-subsurface-bri",
+          "facet": "op_c92_06_better_dipole_bssrdf_diffusion",
+          "resonanceCosine": 0.7139
+        }
+      ],
+      "hilbertKey": 43690
     },
     {
-      "id": "ch14-integer-yee-maxwell-torus",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch14_integer_yee_maxwell_torus",
-      "domain": "discrete-electromagnetism-cochains",
+      "id": "c92-12-sl2-half-trace-films-veins-tissue",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_12_sl2_half_trace_films_veins_tissue",
+      "domain": "bridge-thin-film-x-venation-x-two-flux-tissue",
       "organ": null,
-      "kernelSha256": "24f2a63efcdc1f14eddd0b1e4a54c5048c400907801896c8572b48629b8a9d9e",
-      "harnessSha256": "b06fe04437e1573236b9d8c8219204fb029812f966a8c865fac2ad83bfdf96f9",
-      "kernelBytes": 11364,
+      "kernelSha256": "10d4e8d0cbdad2e12540443a93019a3e6eedddeef64703a8676c5c01f566c88a",
+      "harnessSha256": "218c4b0b6398d563f2dd2825da7d6d0f43f27e6134749d0ec247048997a3551c",
+      "kernelBytes": 10032,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch14-integer-yee-maxwell-torus: cavities=12 bit_reversible=12/12 disp_err=2.7e-14 energy=3.3e-14 corrupted_monopoles=29/64 PASS",
-      "zipper": "zip-ch14-integer-yee-maxwell-torus",
+      "measured": "c92-12-sl2-half-trace-films-veins-tissue: film vs complex Abeles=2.7e-15 | frustrated-TIR gap = leaky vein (r=kappa/eta', g=kappa*eta'; transfer matrices, p read tip-to-inlet) matrix=3.0e-15 R,T=1.1e-15 | vein K_in vs tanh=3.9e-16, Murray-tapered vs RK4=5.0e-15, power balance=1.8e-14 | tissue vs Kubelka=4.6e-16, adding=3.3e-16 (per |M|^2) | chebyshev=4.1e-14 semigroup=8.1e-16 | classes 4220/4220 match: sign(alpha*beta) for elliptic/parabolic/hyperbolic, central +-I for 120 half-wave films | negative_control=3/3 PASS",
+      "zipper": "zip-c92-12-sl2-half-trace-films-veins-tissue",
       "resonantPlane": {
-        "id": "twin-code-c11-lattice-discrete-electromagnetism-cochains-433",
-        "with": "op_comm_s1_17",
-        "resonanceCosine": 0.7233
+        "id": "twin-relativistic-geodesic-optics-bridge-thin-film-x-venation-x-two-flux-tissue-461",
+        "with": "op_c6_schwarzschild_null_geodesic_lens",
+        "resonanceCosine": 0.715
       },
-      "explicitPlanes": [],
-      "hilbertKey": 45064
+      "explicitPlanes": [
+        {
+          "plane": "bridge-c92-01-murray-poiseuille-venation-tree--c92-12-sl2-half-trace-films-veins-tissue",
+          "facet": "op_c92_01_murray_poiseuille_venation_tree",
+          "resonanceCosine": 0.5707
+        },
+        {
+          "plane": "bridge-c92-03-abeles-thin-film-transfer-matrix--c92-12-sl2-half-trace-films-veins-tissue",
+          "facet": "op_c92_03_abeles_thin_film_transfer_matrix",
+          "resonanceCosine": 0.6006
+        },
+        {
+          "plane": "bridge-c92-04-bragg-bloch-chebyshev-lamellae--c92-12-sl2-half-trace-films-veins-tissue",
+          "facet": "op_c92_04_bragg_bloch_chebyshev_lamellae",
+          "resonanceCosine": 0.517
+        },
+        {
+          "plane": "bridge-c92-05-kubelka-munk-adding-doubling--c92-12-sl2-half-trace-films-veins-tissue",
+          "facet": "op_c92_05_kubelka_munk_adding_doubling",
+          "resonanceCosine": 0.4398
+        }
+      ],
+      "hilbertKey": 41642
     },
     {
-      "id": "ch15-harmonic-forms-miss-torsion",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch15_harmonic_forms_miss_torsion",
-      "domain": "bridge-hodge-theory-x-integral-homology",
+      "id": "c92-13-wulff-facet-fresnel-gloss-coherence",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_13_wulff_facet_fresnel_gloss_coherence",
+      "domain": "bridge-crystal-facets-x-fresnel-optics-x-surfel-normals",
       "organ": null,
-      "kernelSha256": "01e51956a88c322657c5af5df990f3143bdff7d218c26d768fab127bc53b0fb2",
-      "harnessSha256": "e23b62bd8a035d7c1d1fa59512ddea51c6363c3a6ff2191772ab8f6ff6d004c7",
-      "kernelBytes": 10342,
+      "kernelSha256": "629e15a3692da49a56bcd92872e6fefd6bc630635eba32e6ba8d3b6538c906ab",
+      "harnessSha256": "ffbda791c2f45b282311e789800cf3d1e336057e705a1ae87d1aaa3d698771b9",
+      "kernelBytes": 10274,
       "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch15-harmonic-forms-miss-torsion: spaces=10 uct_smith_agree=10/10 dgh_hodge_agree=4/4 metric_invariant=10/10 torsion_lines=9 sign_flips_rejected=128/128 nonpositive_metric_rejected=10/10 PASS",
-      "zipper": "zip-ch15-harmonic-forms-miss-torsion",
+      "measured": "c92-13-wulff-facet-fresnel-gloss-coherence: Cauchy facet shadow vs convex hull=2.3e-16 (front-back 1.0e-16) | mean glint = A*Rbar/4 over 80000 Fibonacci sun directions rel 1.7e-06 | Rbar Simpson=5.7e-15, coated facets vs 2x2=5.6e-16, Brewster R_p=8e-34 | Fisher CDF vs quadrature=1.4e-12 | 17 captures: isotropic law (0 params) under-predicts the coplanar fraction in 17/17 (mean F15 res -0.059, median res +9.6 deg); 1-param Fisher (fit median, predict F15) under-predicts 16/17, rms 0.036: FAILS; exact 2-param mixture decomposition exists for 16/17 (1e-16), infeasible: pepper; grape w=0.501 kappa=32.0 | negative_control=4/4 PASS",
+      "zipper": "zip-c92-13-wulff-facet-fresnel-gloss-coherence",
       "resonantPlane": {
-        "id": "twin-bridge-hilbert-transform-causality-dispersion-sum-rules-bridge-hodge-theory-x-integral-homology-434",
-        "with": "op_c11_kramers_kronig_causal_dispersion_certifier",
-        "resonanceCosine": 0.746
-      },
-      "explicitPlanes": [],
-      "hilbertKey": 45056
-    },
-    {
-      "id": "ch16-kalman-riccati-control-estimation-duality",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch16_kalman_riccati_control_estimation_duality",
-      "domain": "bridge-stochastic-filtering-x-optimal-control",
-      "organ": null,
-      "kernelSha256": "05de315c1f9ee9f751ab39052a4a3e449271ea9b96e23ded561b36602dcddbdd",
-      "harnessSha256": "4ae98ce5202fc3dbe11c442dff22d29d411d007ebd15b4e9b7e857bf9dfd64f7",
-      "kernelBytes": 11006,
-      "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch16-kalman-riccati-control-estimation-duality: mimo=60(unstable=11) cov=1.2e-13 gain=8.3e-14 var_lqr=6.3e-15 unobs_unctrl_rej=16/16 PASS",
-      "zipper": "zip-ch16-kalman-riccati-control-estimation-duality",
-      "resonantPlane": {
-        "id": "twin-crypto-verifiable-bridge-stochastic-filtering-x-optimal-control-435",
-        "with": "op_c24_chacha20_poly1305_frame_seal",
-        "resonanceCosine": 0.7379
-      },
-      "explicitPlanes": [],
-      "hilbertKey": 50026
-    },
-    {
-      "id": "ch17-fermat-meets-varadhan-fisheye",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch17_fermat_meets_varadhan_fisheye",
-      "domain": "bridge-geometric-optics-x-heat-kernels",
-      "organ": null,
-      "kernelSha256": "43a431b33f17bbe54e925552735a50e32bb0ad3ff96e7fcea7e1304322ceffad",
-      "harnessSha256": "1be92f1565014770933d6c11fef3e0dce132747387c381fbb589228969e1d0e4",
-      "kernelBytes": 7929,
-      "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch17-fermat-meets-varadhan-fisheye: pairs=48 chordal=1.1e-16 fermat=2.2e-10 varadhan=2.1e-06(vanvleck_gain=82x) mfe_ray_lands_on_Q=48/48(2.8e-15) dgh_heat_rms=0.0890->0.0411(ratio 2.17) wrong_way_rejected=48/48 detuned_rejected=8/8 PASS",
-      "zipper": "zip-ch17-fermat-meets-varadhan-fisheye",
-      "resonantPlane": {
-        "id": "twin-repair-splice-attack-bridge-geometric-optics-x-heat-kernels-436",
-        "with": "op_comm_s3_39",
-        "resonanceCosine": 0.7046
-      },
-      "explicitPlanes": [],
-      "hilbertKey": 26282
-    },
-    {
-      "id": "ch18-lll-ehrhart-unimodular-simplex",
-      "cycle": 91,
-      "author": "claude-opus-5-5+gemini-4-carbon-high",
-      "operator": "op_ch18_lll_ehrhart_unimodular_simplex",
-      "domain": "lattice-geometry-ehrhart-combinatorics-bridge",
-      "organ": null,
-      "kernelSha256": "5bd3ab418233d09d1881c8f85a495f02710410f65b9aeee3036e8baf42c2da9c",
-      "harnessSha256": "ff64afd386d2b528f144014651408f0a206a022884770debbd1370a5c183bac6",
-      "kernelBytes": 10751,
-      "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
-      "measured": "ch18-lll-ehrhart-unimodular-simplex: four_way=36 reeve_extreme=19 bij_pts=361 max_bbox_collapse=4.3e+10x left_vs_right=VERIFIED PASS",
-      "zipper": "zip-ch18-lll-ehrhart-unimodular-simplex",
-      "resonantPlane": {
-        "id": "twin-systems-memory-lattice-geometry-ehrhart-combinatorics-bridge-437",
-        "with": "op_c50_slab_allocator_bitmap_magazine",
+        "id": "twin-algebraic-topology-bridge-crystal-facets-x-fresnel-optics-x-surfel-normals-466",
+        "with": "op_ch05_torsion_spectrometer_uct",
         "resonanceCosine": 0.7539
       },
-      "explicitPlanes": [],
-      "hilbertKey": 44055
+      "explicitPlanes": [
+        {
+          "plane": "bridge-c92-03-abeles-thin-film-transfer-matrix--c92-13-wulff-facet-fresnel-gloss-coheren",
+          "facet": "op_c92_03_abeles_thin_film_transfer_matrix",
+          "resonanceCosine": 0.5224
+        },
+        {
+          "plane": "bridge-c92-09-wulff-equilibrium-crystal-polyhed--c92-13-wulff-facet-fresnel-gloss-coheren",
+          "facet": "op_c92_09_wulff_equilibrium_crystal_polyhedron",
+          "resonanceCosine": 0.5797
+        }
+      ],
+      "hilbertKey": 10922
+    },
+    {
+      "id": "c92-14-hydraulic-turgor-griffith-dehiscence-bridge",
+      "cycle": 92,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c92_14_hydraulic_turgor_griffith_dehiscence_bridge",
+      "domain": "bridge-pericarp-mechanics-x-griffith-cleavage-dehiscence",
+      "organ": null,
+      "kernelSha256": "38b3322e1731734d09c5c20e04ef673d2d84eab9d629f2ecd9074f11aed7bde0",
+      "harnessSha256": "9cdce1f969e7b96e859858f836b74a36aadcd0f09e8c3e8562f97e5426676c87",
+      "kernelBytes": 10932,
+      "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
+      "measured": "c92-14-hydraulic-turgor-griffith-dehiscence-bridge: shell_hoop=2.35e-15 pcrit=6.66e-16 d2pi=6.04e-09 pod_rms=5.67deg(base0=1.51deg_wins) negative_control=ok PASS",
+      "zipper": "zip-c92-14-hydraulic-turgor-griffith-dehiscence-bridge",
+      "resonantPlane": {
+        "id": "twin-combinatorial-constraint-bridge-pericarp-mechanics-x-griffith-cleavage-dehiscence-469",
+        "with": "op_c85_counting_cardinality_clause_reasoner",
+        "resonanceCosine": 0.7398
+      },
+      "explicitPlanes": [
+        {
+          "plane": "bridge-c92-02-auxin-looped-venation-canalizatio--c92-14-hydraulic-turgor-griffith-dehisce",
+          "facet": "op_c92_02_auxin_looped_venation_canalization",
+          "resonanceCosine": 0.6096
+        },
+        {
+          "plane": "bridge-c92-10-griffith-anisotropic-cleavage-fra--c92-14-hydraulic-turgor-griffith-dehisce",
+          "facet": "op_c92_10_griffith_anisotropic_cleavage_fracture",
+          "resonanceCosine": 0.6786
+        }
+      ],
+      "hilbertKey": 42671
+    },
+    {
+      "id": "c93-continuum-pyro-planck-rte",
+      "cycle": 93,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c93_continuum_pyro_planck_rte",
+      "domain": "reactive-fluid-radiative-transfer",
+      "organ": "aquarius-native-pyro@66b1fa0",
+      "kernelSha256": "095743791253a34073d7e22e114ad22bd6a14f0073eabcc46c3e4d97630ec787",
+      "harnessSha256": "2e4be5bc4375e4aa607ed2ae06f20bc6541824589f95bbd0f1a59df21374f0d9",
+      "kernelBytes": 12473,
+      "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
+      "measured": "CONTINUUM_PYRO_RTE sb_rel=1.20e-05 wien_rel=1.27e-08 rte_rk4_rel=6.11e-13 mass_err=7.11e-15 div_pre=3.94e+00 div_post=1.15e-14 negative_control=ok PASS",
+      "zipper": "zip-c93-continuum-pyro-planck-rte",
+      "resonantPlane": {
+        "id": "twin-acoustics-dsp-reactive-fluid-radiative-transfer-472",
+        "with": "op_c61_householder_fdn_lossless_reverb",
+        "resonanceCosine": 0.7319
+      },
+      "explicitPlanes": [
+        {
+          "plane": "bridge-ch13-topology-counts-light-conservation--c93-continuum-pyro-planck-rte",
+          "facet": "op_ch13_topology_counts_light_conservation",
+          "resonanceCosine": 0.5115
+        },
+        {
+          "plane": "bridge-c92-05-kubelka-munk-adding-doubling--c93-continuum-pyro-planck-rte",
+          "facet": "op_c92_05_kubelka_munk_adding_doubling",
+          "resonanceCosine": 0.2943
+        }
+      ],
+      "hilbertKey": 46083
+    },
+    {
+      "id": "c93-mobius-half-twist-bundle",
+      "cycle": 93,
+      "author": "lmtlssss+aquarius",
+      "operator": "op_c93_mobius_half_twist_bundle",
+      "domain": "non-orientable-differential-topology",
+      "organ": null,
+      "kernelSha256": "3df6f8fa0a808bd56081fa74afddd33033ec106b9b74c6ac17d99ea4b8891022",
+      "harnessSha256": "84acb14a91c117689868da8be3e762052df1a0d20a0f02741cd2543bdc100a1a",
+      "kernelBytes": 11465,
+      "silicon": "cc -O3 -std=c11 -Wall -Wextra -Werror + native exec PASS",
+      "measured": "MOBIUS_HALF_TWIST k=0..5 w1_exact=1 boundary_1vs2=exact hol_err=0.00e+00 K_err=0.00e+00 deck_err=1.90e-15 E_orient=0.044 E_mobius=4.27e-32 PASS",
+      "zipper": "zip-c93-mobius-half-twist-bundle",
+      "resonantPlane": {
+        "id": "twin-bridge-euclidean-algorithm-sl2z-paraxial-abcd-synthesis-non-orientable-differential-topology-475",
+        "with": "op_c13_c13_sl2z_euclid_abcd_lens_synthesis",
+        "resonanceCosine": 0.7446
+      },
+      "explicitPlanes": [
+        {
+          "plane": "bridge-ch05-torsion-spectrometer-uct--c93-mobius-half-twist-bundle",
+          "facet": "op_ch05_torsion_spectrometer_uct",
+          "resonanceCosine": 0.5546
+        },
+        {
+          "plane": "bridge-ch15-harmonic-forms-miss-torsion--c93-mobius-half-twist-bundle",
+          "facet": "op_ch15_harmonic_forms_miss_torsion",
+          "resonanceCosine": 0.5086
+        }
+      ],
+      "hilbertKey": 43843
     }
   ],
   "cycleRecords": [
     {
-      "ts": "2026-12-14T18:18:28.480Z",
-      "cycle": 91,
+      "ts": "2026-12-15T02:14:34.596Z",
+      "cycle": 92,
       "phase": "crystalline-growth",
       "slot": "local",
-      "elapsedSec": 74.9,
+      "elapsedSec": 32.5,
       "cycleSpendUsd": 0,
       "totalSpendUsd": 523.7837,
       "spendPrimaryUsd": 357.1831,
       "spendBackupUsd": 166.6006,
       "absorb": {
-        "attempted": 20,
-        "execVerified": 20,
-        "cumulativeExecVerified": 348,
-        "cumulativeAttempted": 358,
+        "attempted": 14,
+        "execVerified": 14,
+        "cumulativeExecVerified": 362,
+        "cumulativeAttempted": 372,
         "cumulativeRepairs": 80
       },
       "demonstrateOffline": {
@@ -555,24 +592,75 @@
         "expressiveFitness": 0.999,
         "opticalFitness": 0.8819,
         "triAxisNonRegressing": true,
-        "paretoCommits": 12,
+        "paretoCommits": 16,
         "unfoldedZeroResidual": 18432,
-        "n2grBytes": 5862,
+        "n2grBytes": 6064,
         "n2grRoundTripOk": true,
         "isolatedC11": 164
       },
       "crystal": {
-        "vaultSealHex": "97f970b27333972ad998d506",
-        "epoch": 496,
-        "pathways": 483,
-        "savedModules": 381,
-        "operators": 402,
-        "execVerifiedOperators": 348,
-        "twinningPlanes": 437,
-        "explicitTwinningPlanes": 36,
-        "critics": 171,
-        "sovereignMcryBytes": 15917796,
-        "foundingMcryBytes": 7266132,
+        "vaultSealHex": "ae70af7c0804f5195f5ae758",
+        "epoch": 511,
+        "pathways": 498,
+        "savedModules": 395,
+        "operators": 416,
+        "execVerifiedOperators": 362,
+        "twinningPlanes": 471,
+        "explicitTwinningPlanes": 56,
+        "critics": 185,
+        "sovereignMcryBytes": 14405492,
+        "foundingMcryBytes": 6326596,
+        "tamperRejected": true
+      }
+    },
+    {
+      "ts": "2026-12-15T02:14:40.416Z",
+      "cycle": 93,
+      "phase": "crystalline-growth",
+      "slot": "local",
+      "elapsedSec": 5.8,
+      "cycleSpendUsd": 0,
+      "totalSpendUsd": 523.7837,
+      "spendPrimaryUsd": 357.1831,
+      "spendBackupUsd": 166.6006,
+      "absorb": {
+        "attempted": 2,
+        "execVerified": 2,
+        "cumulativeExecVerified": 364,
+        "cumulativeAttempted": 374,
+        "cumulativeRepairs": 80
+      },
+      "demonstrateOffline": {
+        "remoteModelCalls": 0,
+        "layer0Missing": 0,
+        "retentionSamplePassed": "6/6",
+        "transferComposed": "24/24",
+        "transferCompiled": "24/24",
+        "deficitsCount": 0
+      },
+      "expand": {
+        "capabilityFitness": 0.999,
+        "expressiveFitness": 0.999,
+        "opticalFitness": 0.8819,
+        "triAxisNonRegressing": true,
+        "paretoCommits": 16,
+        "unfoldedZeroResidual": 18432,
+        "n2grBytes": 6091,
+        "n2grRoundTripOk": true,
+        "isolatedC11": 164
+      },
+      "crystal": {
+        "vaultSealHex": "7f33f69e6bd40438c40187e2",
+        "epoch": 514,
+        "pathways": 501,
+        "savedModules": 397,
+        "operators": 418,
+        "execVerifiedOperators": 364,
+        "twinningPlanes": 477,
+        "explicitTwinningPlanes": 60,
+        "critics": 187,
+        "sovereignMcryBytes": 14572292,
+        "foundingMcryBytes": 6430612,
         "tamperRejected": true
       }
     }

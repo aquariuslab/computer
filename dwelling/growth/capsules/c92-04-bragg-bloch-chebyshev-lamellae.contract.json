@@ -1,0 +1,32 @@
+{
+  "id": "c92-04-bragg-bloch-chebyshev-lamellae",
+  "prefix": "bml",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "structural-colour-photonic-lamellae",
+  "author": "lmtlssss+aquarius",
+  "title": "Bragg Lamellae: Bloch-Chebyshev Powers, Absentee Points and the Bragg-in-Gap Law",
+  "lawLine": "M^N = U_{N-1}(a)M - U_{N-2}(a)I.",
+  "opticalLaw": "Periodic chitin/air lamellae open a Bloch stop band whose Bragg wavelength blue-shifts with view angle, giving cuticle surfels angle-dependent structural colour. Angle-only iridescence of a first-order chitin/air stack reaches the cluster-fly hue dispersion 0.632 at two design wavelengths (636.8 and 668.1 nm); its red share there sits near the colour pipeline's white point, so it is reported as calibration, not claimed as a prediction.",
+  "ioSignature": "int bml_stack(const double *prm, int nper, double lam, double th0, int pol, double *out)",
+  "invariants": [
+    "Chebyshev power law M^N = U_{N-1}(a) M - U_{N-2}(a) I, with a = (A + D)/2 the Bloch half-trace cos(K Lambda) of the lossless cell [[A, iB], [iC, D]]",
+    "Lossless unimodularity det M = AD + BC = 1, equivalent to R + T = 1 because |den|^2 - |num|^2 = 4 eta_0 eta_s det M",
+    "Absentee points: at K Lambda = j pi/N (j = 1..N-1) in every pass band M^N = (-1)^j I, so the stack reflects exactly like the bare ambient/substrate interface",
+    "Quarter-wave stack: R = ((1 - (eta_s/eta_0)(nH/nL)^(2N))/(1 + (eta_s/eta_0)(nH/nL)^(2N)))^2 and gap width (4/pi) asin((nH - nL)/(nH + nL)) in normalised frequency",
+    "Bragg-in-gap theorem: where delta_H + delta_L = pi the half-trace obeys |a| >= 1 for both polarisations, so the Bragg wavelength 2 sum n_j d_j cos(theta_j) blue-shifts inside the first stop band",
+    "The p stop band closes at the internal Brewster angle sin(theta_0) = nH nL/(n_0 sqrt(nH^2 + nL^2)), where a_p = cos(delta_H + delta_L) exactly"
+  ],
+  "selfcheck": "bml_selfcheck",
+  "port": "bml_port",
+  "portMeaning": "x[0] sets nH in (1.3, 2.3) over air, x[1] the quarter-wave design wavelength (380..780 nm), x[2] the probe wavelength, x[3] the view angle (0..70 deg), x[4] the period count 1..30; y[0..11] = R_s, T_s, R_p, T_p, half-traces a_s and a_p, cell det, Bloch phase, Bragg wavelength at the angle, quarter-wave gap width, reflected hue (rad) and luminance Y.",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_ch13_topology_counts_light_conservation",
+      "sharedInvariant": "Lossless dielectric photonic crystal unitarity R(lambda) + T(lambda) == 1 across Bloch passbands and Chebyshev stop-bands.",
+      "transferLaw": "Periodic Bragg-Bloch lamellae conserve total electromagnetic flux while opening structural-colour reflection bands."
+    }
+  ]
+}

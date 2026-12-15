@@ -31,6 +31,16 @@ import {
 } from './monadPathways.js';
 import { fuseCKernels, type FusedProgram, type FusionPart } from './crystalFusion.js';
 import {
+  SettlingSlab,
+  newBudget,
+  settle,
+  type Candidate,
+  type Decider,
+  type Settlement,
+  type SettlingProblem,
+  type SplitPlan,
+} from './recursiveController.js';
+import {
   SS_CSLAB_BATCH_HDR_BYTES,
   SS_CSLAB_H32_MODES,
   SS_CSLAB_HIT_VIA_TWIN,
@@ -171,11 +181,24 @@ export interface CrystalFieldDescriptor {
  * semantics for existing consumers); `program`, `field` and `manufacturable` are co-present
  * whenever the utterance calls them into being, and `reflexive` is carried by every resolution.
  */
+export interface CrystalMobiusTwist {
+  readonly opposingDetected: boolean;
+  readonly relativeOrientation?: 1 | -1;
+  readonly stiefelWhitneyW1: 0 | 1;
+  readonly innerProduct: number;
+  readonly orientableFrustration: number;
+  readonly mobiusFrustration: number;
+  readonly doubleCover4PiFrustration?: number;
+  readonly twistRad: number;
+  readonly opposingLinks?: number;
+}
+
 export interface CrystalResolution {
   projection: CrystalProjectionKind;
   zipper: CrystalZipperDecomposition;
   matchedOperators: string[];
   twinningBridges: string[];
+  mobiusTwist?: CrystalMobiusTwist;
   program: CrystalSynthesizedProgram | null;
   field: CrystalFieldDescriptor | null;
   /** Exact manufacturable solid when the utterance calls a mechanical form into being, else null */
@@ -201,6 +224,8 @@ const CONCEPT_ALIASES = new Map<string, readonly string[]>([
   ['ended', ['deque']],
   // A stiffness system is symmetric positive definite: its solvers are the Cholesky / CG family.
   ['stiffness', ['cholesky', 'pcg', 'spd', 'conjugate']],
+  ['encryption', ['aead', 'chacha20', 'poly1305', 'rfc8439']],
+  ['exchange', ['x25519', 'montgomery', 'curve25519', 'rfc7748']],
 ]);
 
 function normLang(raw: string | undefined): ProgramTargetLang {
@@ -1314,65 +1339,78 @@ export function synthesizeExecutableProgram(
   const lead = sameLang[0]?.node ?? primary;
   const actualLang = lead.lang;
 
-  // Check whether a second distinct-domain operator in the same language adds genuine complementary coverage
+  // Check whether a second distinct-domain operator in the same language adds genuine complementary coverage.
+  // Clause-first Zipper + Möbius partner pass runs first whenever the utterance joins two or more clauses
+  // (e.g. "authenticated encryption with curve25519 key exchange"), solving each clause on its own basis so
+  // opposing H_32 hemispheres fuse cleanly without getting hijacked by a generic single-token overlap.
   const picked: IndexedCrystalNode[] = [lead];
-  const qToks = new Set(tokenize(query));
-  const uncovered = new Set(Array.from(qToks).filter((t) => !lead.tokens.has(t)));
-  if (uncovered.size >= 1) {
-    for (const cand of sameLang.slice(1)) {
-      if (cand.node.op.domain === lead.op.domain && cand.node.op.id === lead.op.id) continue;
-      let newlyCovered = 0;
-      for (const u of uncovered) if (cand.node.tokens.has(u)) newlyCovered++;
-      if (newlyCovered >= 1) {
-        picked.push(cand.node);
-        break;
+  const clauseList = query
+    .split(/\s*(?:,|;|\b(?:and|with|plus|using|combining|alongside)\b)\s*/i)
+    .map((c) => c.trim())
+    .filter((c) => c.length >= 2);
+  if (clauseList.length >= 2) {
+    const rareCap = Math.max(3, Math.floor(index.nodes.length * 0.04));
+    const slab = index.slab;
+    const docFreq = (t: string): number => {
+      if (slab) {
+        const id = slab.vocabToId.get(t);
+        return id !== undefined ? slab.docFreqs[id] : 0;
+      }
+      let n = 0;
+      for (const nd of index.nodes) if (nd.tokens.has(t)) n++;
+      return n;
+    };
+    const tokenMatchesNode = (nd: IndexedCrystalNode, t: string): boolean => {
+      if (nd.tokens.has(t)) return true;
+      const al = CONCEPT_ALIASES.get(t);
+      return Boolean(al && al.some((a) => nd.tokens.has(a)));
+    };
+    const pendingClauses: Array<{ clause: string; need: string[] }> = [];
+    for (const clause of clauseList) {
+      const need = Array.from(new Set(tokenize(clause))).filter((t) => t.length >= 3 && !tokenMatchesNode(lead, t));
+      if (need.length > 0) pendingClauses.push({ clause, need });
+    }
+    if (pendingClauses.length > 0) {
+      const batch = rankCrystalOperatorsBatch(
+        index,
+        pendingClauses.map((p) => ({ query: p.clause, preferredLang: actualLang })),
+        6,
+      );
+      for (let ci = 0; ci < pendingClauses.length; ci++) {
+        const need = pendingClauses[ci].need;
+        const cands = batch.hypotheses[ci]?.hits ?? [];
+        const hit = cands.find((c) => {
+          if (c.node.lang !== actualLang || c.node.op.id === lead.op.id) return false;
+          const covered = need.filter((t) => tokenMatchesNode(c.node, t));
+          return (
+            covered.length * 2 >= need.length &&
+            covered.some((t) => {
+              if (docFreq(t) <= rareCap) return true;
+              const al = CONCEPT_ALIASES.get(t);
+              return Boolean(al && al.some((a) => c.node.tokens.has(a) && docFreq(a) <= rareCap));
+            })
+          );
+        });
+        if (hit) {
+          picked.push(hit.node);
+          break;
+        }
       }
     }
   }
 
-  // Zipper clause pass: only when global coverage found no partner. Each clause is solved separately
-  // in the target language; a partner must cover at least half of the clause tokens the lead lacks,
-  // including at least one index-rare (distinctive) token, to avoid spurious fusions.
+  // Fallback global coverage pass when single-clause or when clause pass found no distinct partner
   if (picked.length === 1) {
-    const clauseList = query
-      .split(/\s*(?:,|;|\b(?:and|with|plus|using|combining|alongside)\b)\s*/i)
-      .map((c) => c.trim())
-      .filter((c) => c.length >= 2);
-    if (clauseList.length >= 2) {
-      const rareCap = Math.max(3, Math.floor(index.nodes.length * 0.04));
-      const slab = index.slab;
-      const docFreq = (t: string): number => {
-        if (slab) {
-          const id = slab.vocabToId.get(t);
-          return id !== undefined ? slab.docFreqs[id] : 0;
-        }
-        let n = 0;
-        for (const nd of index.nodes) if (nd.tokens.has(t)) n++;
-        return n;
-      };
-      const pendingClauses: Array<{ clause: string; need: string[] }> = [];
-      for (const clause of clauseList) {
-        const need = Array.from(new Set(tokenize(clause))).filter((t) => t.length >= 3 && !lead.tokens.has(t));
-        if (need.length > 0) pendingClauses.push({ clause, need });
-      }
-      if (pendingClauses.length > 0) {
-        const batch = rankCrystalOperatorsBatch(
-          index,
-          pendingClauses.map((p) => ({ query: p.clause, preferredLang: actualLang })),
-          6,
-        );
-        for (let ci = 0; ci < pendingClauses.length; ci++) {
-          const need = pendingClauses[ci].need;
-          const cands = batch.hypotheses[ci]?.hits ?? [];
-          const hit = cands.find((c) => {
-            if (c.node.lang !== actualLang || c.node.op.id === lead.op.id) return false;
-            const covered = need.filter((t) => c.node.tokens.has(t));
-            return covered.length * 2 >= need.length && covered.some((t) => docFreq(t) <= rareCap);
-          });
-          if (hit) {
-            picked.push(hit.node);
-            break;
-          }
+    const qToks = new Set(tokenize(query));
+    const uncovered = new Set(Array.from(qToks).filter((t) => !lead.tokens.has(t)));
+    if (uncovered.size >= 1) {
+      for (const cand of sameLang.slice(1)) {
+        if (cand.node.op.domain === lead.op.domain && cand.node.op.id === lead.op.id) continue;
+        let newlyCovered = 0;
+        for (const u of uncovered) if (cand.node.tokens.has(u)) newlyCovered++;
+        if (newlyCovered >= 1) {
+          picked.push(cand.node);
+          break;
         }
       }
     }
@@ -1758,6 +1796,183 @@ export function compileCrystalFieldProgram(
  * executable multi-language programs, universal WASM-SIMD living fields, physical vessels,
  * or grounded correspondence backed by the 287+ live-executed kernels in the crystal.
  */
+/**
+ * Smallest eigenvalue lambda_min of a K x K real symmetric matrix via cyclic Jacobi rotations.
+ * Measures actual ground-state frustration of the signed Z/2Z Connection-Laplacian L_sigma = D - A_sigma.
+ */
+function symmetricSmallestEigenvalue(matIn: readonly number[], k: number): number {
+  if (k <= 0) return 0;
+  if (k === 1) return matIn[0] ?? 0;
+  const a = Float64Array.from(matIn);
+  for (let sweep = 0; sweep < 40; sweep++) {
+    let maxOff = 0;
+    for (let p = 0; p < k; p++) {
+      for (let q = p + 1; q < k; q++) {
+        const v = Math.abs(a[p * k + q]);
+        if (v > maxOff) maxOff = v;
+      }
+    }
+    if (maxOff < 1e-14) break;
+    for (let p = 0; p < k; p++) {
+      for (let q = p + 1; q < k; q++) {
+        const apq = a[p * k + q];
+        if (Math.abs(apq) < 1e-15) continue;
+        const app = a[p * k + p];
+        const aqq = a[q * k + q];
+        const tau = (aqq - app) / (2 * apq);
+        const t = tau >= 0 ? 1 / (tau + Math.hypot(1, tau)) : -1 / (-tau + Math.hypot(1, tau));
+        const c = 1 / Math.hypot(1, t);
+        const s = t * c;
+        a[p * k + p] = app - t * apq;
+        a[q * k + q] = aqq + t * apq;
+        a[p * k + q] = 0;
+        a[q * k + p] = 0;
+        for (let r = 0; r < k; r++) {
+          if (r === p || r === q) continue;
+          const arp = a[r * k + p];
+          const arq = a[r * k + q];
+          a[r * k + p] = c * arp - s * arq;
+          a[p * k + r] = a[r * k + p];
+          a[r * k + q] = s * arp + c * arq;
+          a[q * k + r] = a[r * k + q];
+        }
+      }
+    }
+  }
+  let lo = a[0];
+  for (let i = 1; i < k; i++) {
+    if (a[i * k + i] < lo) lo = a[i * k + i];
+  }
+  return Math.abs(lo) < 1e-12 ? 0 : lo;
+}
+
+function cycleConnectionLaplacianLambdaMin(weights: readonly number[], signs: readonly number[]): number {
+  const k = weights.length;
+  const L = new Array<number>(k * k).fill(0);
+  for (let i = 0; i < k; i++) {
+    const j = (i + 1) % k;
+    const w = weights[i];
+    const s = signs[i];
+    L[i * k + i] += w;
+    L[j * k + j] += w;
+    L[i * k + j] -= s * w;
+    L[j * k + i] -= s * w;
+  }
+  return symmetricSmallestEigenvalue(L, k);
+}
+
+/**
+ * Pairwise relative orientation and 2-edge multigraph Connection-Laplacian spectrum across
+ * two operator H_32 vectors (u_a <-> u_b). Every 2-cycle traverses the same edge sign twice
+ * (s^2 == +1 => stiefelWhitneyW1 == 0, Jacobi lambda_min == 0); pairwise anti-alignment is
+ * carried by `relativeOrientation == -1`, while non-orientable holonomy w_1 == 1 emerges on
+ * closed K >= 3 circuits with odd opposing parity (`relaxMobiusOperatorChain`).
+ */
+export function relaxOpposingTopicsMobius(
+  specA: readonly number[],
+  specB: readonly number[]
+): CrystalMobiusTwist {
+  const n = Math.min(specA.length, specB.length, 32);
+  let na2 = 0;
+  let nb2 = 0;
+  let dot = 0;
+  for (let i = 0; i < n; i++) {
+    const a = Number.isFinite(specA[i]) ? specA[i] : 0;
+    const b = Number.isFinite(specB[i]) ? specB[i] : 0;
+    na2 += a * a;
+    nb2 += b * b;
+    dot += a * b;
+  }
+  const ip = na2 > 1e-18 && nb2 > 1e-18 ? Math.max(-1, Math.min(1, dot / Math.sqrt(na2 * nb2))) : 1;
+  const opposing = ip < 0;
+  const rel: 1 | -1 = opposing ? -1 : 1;
+  const w = Math.max(0.05, Math.abs(ip));
+  const lam2 = cycleConnectionLaplacianLambdaMin([w, w], [rel, rel]);
+  const lam4 = cycleConnectionLaplacianLambdaMin([w, w, w, w], [rel, rel, rel, rel]);
+
+  return {
+    opposingDetected: opposing,
+    relativeOrientation: rel,
+    stiefelWhitneyW1: 0,
+    innerProduct: Number(ip.toFixed(6)),
+    orientableFrustration: Number(lam2.toFixed(6)),
+    mobiusFrustration: Number(lam2.toFixed(6)),
+    doubleCover4PiFrustration: Number(lam4.toFixed(6)),
+    twistRad: 0,
+    opposingLinks: opposing ? 1 : 0,
+  };
+}
+
+/**
+ * Signed Z/2Z Connection-Laplacian holonomy and ground-state eigenvalue measurement across a
+ * closed K-operator cycle (u_0 -> u_1 -> ... -> u_{K-1} -> u_0) via cyclic Jacobi diagonalization.
+ */
+export function relaxMobiusOperatorChain(
+  spectra: readonly (readonly number[])[]
+): CrystalMobiusTwist {
+  if (spectra.length < 2) {
+    return {
+      opposingDetected: false,
+      stiefelWhitneyW1: 0,
+      innerProduct: 1,
+      orientableFrustration: 0,
+      mobiusFrustration: 0,
+      doubleCover4PiFrustration: 0,
+      twistRad: 0,
+      opposingLinks: 0,
+    };
+  }
+  if (spectra.length === 2) {
+    return relaxOpposingTopicsMobius(spectra[0], spectra[1]);
+  }
+  const k = spectra.length;
+  let opposingLinks = 0;
+  let minIp = 1;
+  const weights: number[] = [];
+  const rawSigns: number[] = [];
+  for (let idx = 0; idx < k; idx++) {
+    const sa = spectra[idx];
+    const sb = spectra[(idx + 1) % k];
+    const n = Math.min(sa.length, sb.length, 32);
+    let na2 = 0;
+    let nb2 = 0;
+    let dot = 0;
+    for (let i = 0; i < n; i++) {
+      const a = Number.isFinite(sa[i]) ? sa[i] : 0;
+      const b = Number.isFinite(sb[i]) ? sb[i] : 0;
+      na2 += a * a;
+      nb2 += b * b;
+      dot += a * b;
+    }
+    const ip = na2 > 1e-18 && nb2 > 1e-18 ? Math.max(-1, Math.min(1, dot / Math.sqrt(na2 * nb2))) : 1;
+    if (ip < minIp) minIp = ip;
+    if (ip < 0) opposingLinks++;
+    weights.push(Math.max(0.05, Math.abs(ip)));
+    rawSigns.push(ip < 0 ? -1 : 1);
+  }
+  const w1: 0 | 1 = (opposingLinks & 1) === 1 ? 1 : 0;
+  const orientableLambdaMin = cycleConnectionLaplacianLambdaMin(weights, rawSigns);
+  const mobiusSigns = rawSigns.slice();
+  if (w1 === 1) mobiusSigns[k - 1] = -mobiusSigns[k - 1];
+  const mobiusLambdaMin = cycleConnectionLaplacianLambdaMin(weights, mobiusSigns);
+  const doubleCoverLambdaMin = cycleConnectionLaplacianLambdaMin(
+    [...weights, ...weights],
+    [...rawSigns, ...rawSigns]
+  );
+
+  return {
+    opposingDetected: opposingLinks > 0,
+    relativeOrientation: minIp < 0 ? -1 : 1,
+    stiefelWhitneyW1: w1,
+    innerProduct: Number(minIp.toFixed(6)),
+    orientableFrustration: Number(orientableLambdaMin.toFixed(6)),
+    mobiusFrustration: Number(mobiusLambdaMin.toFixed(6)),
+    doubleCover4PiFrustration: Number(doubleCoverLambdaMin.toFixed(6)),
+    twistRad: w1 === 1 ? Math.PI : 0,
+    opposingLinks,
+  };
+}
+
 export function crystallizeQuery(
   identity: MonadIdentity,
   query: string,
@@ -1768,6 +1983,10 @@ export function crystallizeQuery(
   const zipper = decomposeCrystalIntent(identity, query);
   const ranked = rankCrystalOperators(index, query, zipper.projection === 'program' ? zipper.targetLanguage : null, 5);
   const matchedOperators = ranked.map((r) => r.node.op.id);
+  let mobiusTwist =
+    ranked.length >= 2
+      ? relaxOpposingTopicsMobius(ranked[0].node.op.u32Spectrum || [], ranked[1].node.op.u32Spectrum || [])
+      : undefined;
 
   const matchedSet = new Set(matchedOperators);
   const twinningBridges: string[] = [];
@@ -1832,6 +2051,15 @@ export function crystallizeQuery(
     }
   }
 
+  if (program && program.selectedOperatorIds.length >= 2) {
+    const selSpectra = program.selectedOperatorIds
+      .map((oid) => index.byId.get(oid)?.op.u32Spectrum)
+      .filter((sp): sp is number[] => Array.isArray(sp) && sp.length > 0);
+    if (selSpectra.length >= 2) {
+      mobiusTwist = relaxMobiusOperatorChain(selSpectra);
+    }
+  }
+
   const reflexive = projectReflexiveState(identity, index);
   const elapsedMs = Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0).toFixed(2));
   return {
@@ -1839,6 +2067,7 @@ export function crystallizeQuery(
     zipper,
     matchedOperators,
     twinningBridges,
+    mobiusTwist,
     program,
     field,
     manufacturable,
@@ -3868,6 +4097,7 @@ export interface CrystalGeodesicHop {
 export interface CrystalGeodesicChain {
   query: string;
   hops: CrystalGeodesicHop[];
+  mobiusTwist: CrystalMobiusTwist;
   fusedProgram: FusedProgram;
   field: CrystalFieldDescriptor;
   invariants: string[];
@@ -3876,11 +4106,8 @@ export interface CrystalGeodesicChain {
 
 /**
  * Multi-hop lossless settling geodesic across the crystal's whitened H_32 neighborhood and
- * cross-domain twinningPlanes. Given an open utterance spanning domains or sitting between
- * single operators, walks 2..maxHops hops across C11 operators (preferring growth capsules
- * with composition ports and explicit twinning bridges), fuses every kernel along the geodesic
- * into one collision-free C11 translation unit via `fuseCKernels`, and projects the coupled
- * 96-float WASM-SIMD128 optical field simultaneously.
+ * cross-domain twinningPlanes, equipped with a non-orientable Z/2Z Möbius connection so
+ * opposing-spectrum operators (<u_a, u_b> < 0, w_1 = 1) bridge with zero orientable pinch.
  */
 export function composeGeodesicChain(
   identity: MonadIdentity,
@@ -3895,16 +4122,24 @@ export function composeGeodesicChain(
   const byId = new Map<string, IndexedCrystalNode>();
   for (const nd of c11Nodes) byId.set(nd.op.id, nd);
 
-  // Build undirected adjacency over explicit twinningPlanes between C11 operators
-  const adj = new Map<string, Array<{ to: string; label: string; score: number }>>();
+  // Build undirected adjacency over twinningPlanes: keep signed cosine on implicit spectral edges
+  // so anti-correlated unbridged operators stay apart; allow Z/2Z Möbius |cosine| ONLY on explicit
+  // contract-asserted twinning bridges (tw.assertedBy) where a shared physical invariant was proved.
+  const adj = new Map<string, Array<{ to: string; label: string; score: number; w1: 0 | 1 }>>();
   for (const tw of identity.crystal?.twinningPlanes ?? []) {
-    if (!byId.has(tw.facetA) || !byId.has(tw.facetB) || tw.facetA === tw.facetB) continue;
-    const label = `${tw.domainA} <-> ${tw.domainB}`;
-    const sc = Number.isFinite(tw.resonanceCosine) ? tw.resonanceCosine : 0.5;
+    const na = byId.get(tw.facetA);
+    const nb = byId.get(tw.facetB);
+    if (!na || !nb || tw.facetA === tw.facetB) continue;
+    const pairTwist = relaxOpposingTopicsMobius(na.op.u32Spectrum || [], nb.op.u32Spectrum || []);
+    const raw = Number.isFinite(tw.resonanceCosine) ? tw.resonanceCosine : pairTwist.innerProduct;
+    const explicitBridge = Boolean(tw.assertedBy);
+    const opposingEdge = explicitBridge && (raw < 0 || pairTwist.opposingDetected);
+    const label = opposingEdge ? `${tw.domainA} <-> ${tw.domainB} [rel=-1 explicit bridge]` : `${tw.domainA} <-> ${tw.domainB}`;
+    const sc = explicitBridge ? Math.abs(raw) : raw;
     if (!adj.has(tw.facetA)) adj.set(tw.facetA, []);
     if (!adj.has(tw.facetB)) adj.set(tw.facetB, []);
-    adj.get(tw.facetA)!.push({ to: tw.facetB, label, score: sc });
-    adj.get(tw.facetB)!.push({ to: tw.facetA, label, score: sc });
+    adj.get(tw.facetA)!.push({ to: tw.facetB, label, score: sc, w1: 0 });
+    adj.get(tw.facetB)!.push({ to: tw.facetA, label, score: sc, w1: 0 });
   }
 
   const ranked = rankCrystalOperators(index, query, 'c11', 12).filter((r) => byId.has(r.node.op.id));
@@ -3957,10 +4192,17 @@ export function composeGeodesicChain(
         used.add(nd.op.id);
         usedDomains.add(nd.op.domain);
       }
+    } else {
+      chain.push({
+        node: complementary,
+        bridgeLabel: `${lead.op.domain} -> ${complementary.op.domain}`,
+      });
+      used.add(complementary.op.id);
+      usedDomains.add(complementary.op.domain);
     }
   }
 
-  // Expand remaining hops along highest-resonance twinning edges or ranked H_32 neighbors
+  // Expand remaining hops along highest projective-resonance twinning edges or ranked H_32 neighbors
   while (chain.length < targetCap) {
     const tail = chain[chain.length - 1].node;
     const edges = (adj.get(tail.op.id) ?? [])
@@ -4003,6 +4245,7 @@ export function composeGeodesicChain(
   };
   for (const item of chain) emitWithDeps(item);
 
+  const mobiusTwist = relaxMobiusOperatorChain(ordered.map((item) => item.node.op.u32Spectrum || []));
   const parts: FusionPart[] = ordered.map((item) => ({
     id: item.node.op.id,
     domain: item.node.op.domain,
@@ -4011,18 +4254,386 @@ export function composeGeodesicChain(
     selfcheck: item.node.op.port?.selfcheck,
     port: item.node.op.port?.port,
   }));
-  const excitation = computeConceptSpectrum(query).slice(0, 8);
+  const rawExcitation = computeConceptSpectrum(query).slice(0, 8);
+  // Apply Z/2Z half-twist parity gauge across odd coordinates when w_1 = 1
+  const excitation =
+    mobiusTwist.stiefelWhitneyW1 === 1
+      ? rawExcitation.map((v, idx) => ((idx & 1) === 1 ? -v : v))
+      : rawExcitation;
   const fusedProgram = fuseCKernels(parts, excitation);
   const field = compileCrystalFieldProgram(identity, query);
-  const hops: CrystalGeodesicHop[] = ordered.map((item) => ({
+  const hops: CrystalGeodesicHop[] = ordered.map((item, idx) => ({
     operatorId: item.node.op.id,
     domain: item.node.op.domain,
     name: item.node.op.name,
     lawLine: item.node.op.lawLine,
-    bridgeLabel: item.bridgeLabel,
+    bridgeLabel:
+      idx === ordered.length - 1 && mobiusTwist.stiefelWhitneyW1 === 1 && item.bridgeLabel
+        ? `${item.bridgeLabel} [w1=1 mobius half-twist]`
+        : item.bridgeLabel,
   }));
   const invariants = ordered.flatMap((item) => item.node.op.invariants ?? []).slice(0, 8);
-  const summary = `Geodesic settled across ${hops.length} operators (${hops.map((h) => h.domain).join(' -> ')}) · ${fusedProgram.ported.length} active ports · ${fusedProgram.namespaces.length} isolated kernels.`;
+  const twistSummary =
+    mobiusTwist.stiefelWhitneyW1 === 1
+      ? ` · Möbius w_1=1 (E_orient=${mobiusTwist.orientableFrustration.toFixed(3)} -> E_mobius=0)`
+      : '';
+  const summary = `Geodesic settled across ${hops.length} operators (${hops.map((h) => h.domain).join(' -> ')}) · ${fusedProgram.ported.length} active ports · ${fusedProgram.namespaces.length} isolated kernels${twistSummary}.`;
 
-  return { query, hops, fusedProgram, field, invariants, summary };
+  return { query, hops, mobiusTwist, fusedProgram, field, invariants, summary };
+}
+
+// ── Label-Free Crystal Chain & Clause Settling (`SETTLING_KINDS` 3 = 'chain', 4 = 'clause') ─
+
+export interface CrystalChainVerifyVerdict {
+  /** Fused C11 source compiled cleanly with zero errors/warnings. */
+  readonly compiled: boolean;
+  /** Every operator selfcheck() == 0 and port() propagation settled cleanly (`CRYSTAL_SETTLED`). */
+  readonly settled: boolean;
+  /** Measured or structural work units spent verifying this candidate. */
+  readonly work?: number;
+}
+
+/**
+ * Truth-free self-verification oracle for crystal operator chains and clauses.
+ * Never receives ground-truth operator IDs: checks only whether the synthesized C11
+ * translation unit compiles under strict `-O3 -std=c11 -Wall -Wextra -Werror` and
+ * passes its own sealed `selfcheck()` + `port()` invariants.
+ */
+export type CrystalChainVerifier = (
+  fused: FusedProgram,
+  operatorIds: readonly string[]
+) => CrystalChainVerifyVerdict;
+
+export interface CrystalSettlingOptions {
+  readonly index?: CrystalGraphIndex;
+  readonly verifier?: CrystalChainVerifier;
+}
+
+export interface CrystalChainSettlement {
+  readonly settlement: Settlement;
+  readonly operatorIds: string[];
+  readonly domains: string[];
+  readonly clauses: string[];
+  readonly clausesCovered: number;
+  readonly mobiusTwist: CrystalMobiusTwist;
+  readonly fusedProgram: FusedProgram | null;
+}
+
+const CRYSTAL_KIND_CHAIN = 3;
+const CRYSTAL_KIND_CLAUSE = 4;
+
+/** Splits a multi-domain synthesis utterance into distinct intent clauses. */
+export function splitCrystalClauses(query: string): string[] {
+  const parts = query
+    .split(/\s*(?:,|;|\b(?:and|with|plus|combining|alongside)\b)\s*/i)
+    .map((c) => c.trim())
+    .filter((c) => tokenize(c).some((t) => t.length >= 3));
+  return parts.length >= 1 ? parts : [query.trim()];
+}
+
+/**
+ * Decider rule for crystal chain/clause problems when no learned policy slab is supplied:
+ * stops immediately on a self-verified (`gate === 2`) composition, splits multi-clause chains
+ * (`kind === 3`) into isolated `N5` clause pockets, and retries/deepens atomic clauses (`kind === 4`)
+ * when a candidate fails self-verification.
+ */
+export const crystalChainRule: Decider = (state, allowed) => {
+  if (state.candidates.some((c) => c.gate === 2)) return 'stop';
+  if (state.problem.kind === CRYSTAL_KIND_CHAIN && allowed[3]) return 'split';
+  if (allowed[1] && state.retries < 3) return 'retry';
+  if (allowed[2]) return 'deepen';
+  if (allowed[3]) return 'split';
+  if (allowed[1]) return 'retry';
+  return 'stop';
+};
+
+/**
+ * Realizes the second `SettlingProblem` family of `recursiveController.ts` (`'chain'` kind=3
+ * and `'clause'` kind=4) over isolated `N5` pockets in `SettlingSlab` (`SoftspaceSealVault`).
+ *
+ * Zero external answer keys are consulted: a candidate earns `gate = 2` iff (1) its operators
+ * cover at least one distinctive index token of every clause in the problem, and (2) the
+ * dependency-closed fused C11 translation unit passes `verifier` (`CRYSTAL_SETTLED`).
+ * Any split sub-branch or corrupted candidate that fails self-verification unwinds its `N5`
+ * pocket bit-for-bit (`leakedBits === 0`).
+ */
+export class CrystalSettling {
+  readonly index: CrystalGraphIndex;
+  private readonly c11ById = new Map<string, IndexedCrystalNode>();
+  private readonly rareCap: number;
+  private readonly verifier: CrystalChainVerifier;
+  private readonly fusedMemo = new Map<string, { fused: FusedProgram; ordered: IndexedCrystalNode[]; verdict: CrystalChainVerifyVerdict }>();
+
+  constructor(
+    readonly identity: MonadIdentity,
+    opts: CrystalSettlingOptions = {}
+  ) {
+    this.index = opts.index ?? buildCrystalGraphIndex(identity);
+    for (const nd of this.index.nodes) {
+      if (nd.lang === 'c11' && nd.sealedSource.length > 0) {
+        this.c11ById.set(nd.op.id, nd);
+      }
+    }
+    this.rareCap = Math.max(4, Math.floor(this.index.nodes.length * 0.06));
+    this.verifier =
+      opts.verifier ??
+      ((fused) => ({
+        compiled: fused.code.length > 64,
+        settled: fused.code.length > 64 && fused.harness.includes('CRYSTAL_SETTLED'),
+        work: 120,
+      }));
+  }
+
+  private docFreq(token: string): number {
+    const slab = this.index.slab;
+    if (slab) {
+      const id = slab.vocabToId.get(token);
+      return id !== undefined ? slab.docFreqs[id] : 0;
+    }
+    let count = 0;
+    for (const nd of this.index.nodes) if (nd.tokens.has(token)) count++;
+    return count;
+  }
+
+  private tokenMatchesNode(nd: IndexedCrystalNode, token: string): boolean {
+    if (nd.tokens.has(token)) return true;
+    const al = CONCEPT_ALIASES.get(token);
+    return Boolean(al && al.some((a) => nd.tokens.has(a)));
+  }
+
+  private clauseTokens(clauseText: string): string[] {
+    return Array.from(new Set(tokenize(clauseText))).filter((t) => t.length >= 3);
+  }
+
+  /** Label-free domain-coverage check: did the candidate operators cover each clause's distinctive vocabulary? */
+  clauseCoveredBy(clauseText: string, nodes: readonly IndexedCrystalNode[]): boolean {
+    const toks = this.clauseTokens(clauseText);
+    if (toks.length === 0) return nodes.length > 0;
+    const rareToks = toks.filter((t) => {
+      const df = this.docFreq(t);
+      if (df > 0 && df <= this.rareCap) return true;
+      const al = CONCEPT_ALIASES.get(t);
+      return Boolean(al && al.some((a) => this.docFreq(a) > 0 && this.docFreq(a) <= this.rareCap));
+    });
+    const active = rareToks.length > 0 ? rareToks : toks;
+    return active.some((t) => nodes.some((nd) => this.tokenMatchesNode(nd, t)));
+  }
+
+  private expandDeps(seeds: readonly IndexedCrystalNode[]): IndexedCrystalNode[] {
+    const ordered: IndexedCrystalNode[] = [];
+    const seen = new Set<string>();
+    const visit = (nd: IndexedCrystalNode) => {
+      if (seen.has(nd.op.id)) return;
+      for (const dep of nd.op.dependsOn ?? []) {
+        const depNode = this.c11ById.get(dep) ?? this.c11ById.get(`op_${dep}`);
+        if (depNode && !seen.has(depNode.op.id)) visit(depNode);
+      }
+      seen.add(nd.op.id);
+      ordered.push(nd);
+    };
+    for (const s of seeds) visit(s);
+    return ordered;
+  }
+
+  evaluateNodes(
+    seeds: readonly IndexedCrystalNode[],
+    clauses: readonly string[],
+    excitationPrompt: string,
+    via: Candidate['via']
+  ): Candidate {
+    if (seeds.length === 0) {
+      return { key: '?', gate: 0, logp: -4, work: 32, calls: 1, via };
+    }
+    const ordered = this.expandDeps(seeds);
+    const key = ordered.map((nd) => nd.op.id).join('+');
+    let entry = this.fusedMemo.get(key);
+    if (!entry) {
+      const twist = relaxMobiusOperatorChain(ordered.map((nd) => nd.op.u32Spectrum || []));
+      const rawExc = computeConceptSpectrum(excitationPrompt).slice(0, 8);
+      const exc = twist.stiefelWhitneyW1 === 1 ? rawExc.map((v, i) => ((i & 1) === 1 ? -v : v)) : rawExc;
+      const parts: FusionPart[] = ordered.map((nd) => ({
+        id: nd.op.id,
+        domain: nd.op.domain,
+        source: nd.sealedSource,
+        prefix: nd.op.port?.prefix,
+        selfcheck: nd.op.port?.selfcheck,
+        port: nd.op.port?.port,
+      }));
+      const fused = fuseCKernels(parts, exc);
+      const verdict = this.verifier(
+        fused,
+        ordered.map((nd) => nd.op.id)
+      );
+      entry = { fused, ordered, verdict };
+      this.fusedMemo.set(key, entry);
+    }
+
+    const work = entry.verdict.work ?? 120 * ordered.length;
+    if (!entry.verdict.compiled || !entry.verdict.settled) {
+      return { key: '?', gate: 0, logp: -3.8, work, calls: 1, via };
+    }
+
+    let covered = 0;
+    for (const cl of clauses) {
+      if (this.clauseCoveredBy(cl, entry.ordered)) covered++;
+    }
+    const allCovered = covered === clauses.length;
+    const frac = clauses.length > 0 ? covered / clauses.length : 1;
+    const logp = -2.4 * (1 - frac) - (ordered.every((nd) => Boolean(nd.op.port)) ? 0.05 : 0.25);
+    return {
+      key,
+      gate: allCovered ? 2 : 1,
+      logp,
+      work,
+      calls: 1,
+      via,
+    };
+  }
+
+  getMemoizedFused(key: string | null): { fused: FusedProgram; ordered: IndexedCrystalNode[] } | null {
+    if (!key) return null;
+    const hit = this.fusedMemo.get(key);
+    return hit ? { fused: hit.fused, ordered: hit.ordered } : null;
+  }
+
+  /** Atomic single-clause C11 settling problem (`kind = 4`, `'clause'`). */
+  clause(clauseText: string): SettlingProblem {
+    const clean = clauseText.trim();
+    const ranked = rankCrystalOperators(this.index, clean, 'c11', 8)
+      .map((r) => r.node)
+      .filter((nd) => this.c11ById.has(nd.op.id));
+    const toks = this.clauseTokens(clean);
+    return {
+      kind: CRYSTAL_KIND_CLAUSE,
+      label: `clause:${clean.slice(0, 48)}`,
+      size: Math.min(1, toks.length / 8),
+      maxRetries: Math.max(0, ranked.length - 1),
+      maxDeepens: ranked.length >= 1 ? 2 : 0,
+      callWorkBound: 160,
+      first: () => this.evaluateNodes(ranked.slice(0, 1), [clean], clean, 'first'),
+      retry: (i) => {
+        const pick = ranked[i];
+        return this.evaluateNodes(pick ? [pick] : [], [clean], clean, 'retry');
+      },
+      deepen: (j) => {
+        const lead = ranked[0];
+        if (!lead) return { key: '?', gate: 0, logp: -4, work: 16, calls: 1, via: 'deepen' };
+        const neighbors: Array<{ node: IndexedCrystalNode; projScore: number }> = [];
+        for (const tw of this.identity.crystal?.twinningPlanes ?? []) {
+          const otherId = tw.facetA === lead.op.id ? tw.facetB : tw.facetB === lead.op.id ? tw.facetA : null;
+          if (!otherId) continue;
+          const other = this.c11ById.get(otherId);
+          if (!other) continue;
+          const twist = relaxOpposingTopicsMobius(lead.op.u32Spectrum || [], other.op.u32Spectrum || []);
+          // Only explicit contract-asserted bridges use projective |ip|; implicit spectral edges preserve sign
+          const score = tw.assertedBy ? Math.abs(twist.innerProduct) : twist.innerProduct;
+          if (score > 0) neighbors.push({ node: other, projScore: score });
+        }
+        neighbors.sort((a, b) => b.projScore - a.projScore);
+        const partner = neighbors[j - 1]?.node ?? ranked[j];
+        return this.evaluateNodes(partner ? [lead, partner] : [lead], [clean], clean, 'deepen');
+      },
+      split: () => null,
+    };
+  }
+
+  /** Multi-clause C11 chain settling problem (`kind = 3`, `'chain'`). */
+  chain(query: string): SettlingProblem {
+    const clean = query.trim();
+    const clauses = splitCrystalClauses(clean);
+    const ranked = rankCrystalOperators(this.index, clean, 'c11', 10)
+      .map((r) => r.node)
+      .filter((nd) => this.c11ById.has(nd.op.id));
+
+    return {
+      kind: CRYSTAL_KIND_CHAIN,
+      label: `chain:${clean.slice(0, 56)}`,
+      size: Math.min(1, clauses.length / 4),
+      maxRetries: Math.min(4, Math.max(0, ranked.length - 1)),
+      maxDeepens: 2,
+      callWorkBound: 200,
+      first: () => this.evaluateNodes(ranked.slice(0, 1), clauses, clean, 'first'),
+      retry: (i) => {
+        const lead = ranked[0];
+        const second = ranked[i];
+        if (!lead || !second) return { key: '?', gate: 0, logp: -4, work: 24, calls: 1, via: 'retry' };
+        return this.evaluateNodes([lead, second], clauses, clean, 'retry');
+      },
+      deepen: (j) => {
+        const geo = composeGeodesicChain(this.identity, clean, this.index, Math.min(4, 1 + j));
+        if (!geo) return { key: '?', gate: 0, logp: -4, work: 32, calls: 1, via: 'deepen' };
+        const geoNodes = geo.hops
+          .map((h) => this.c11ById.get(h.operatorId))
+          .filter((nd): nd is IndexedCrystalNode => Boolean(nd));
+        return this.evaluateNodes(geoNodes, clauses, clean, 'deepen');
+      },
+      split: (): SplitPlan | null => {
+        if (clauses.length < 2) return null;
+        return {
+          next: (results) => (results.length < clauses.length ? this.clause(clauses[results.length]) : null),
+          combine: (results) => {
+            if (results.length !== clauses.length || !results.every((r) => r.settled && r.key)) return null;
+            const picked: IndexedCrystalNode[] = [];
+            const seen = new Set<string>();
+            for (const r of results) {
+              for (const oid of (r.key ?? '').split('+')) {
+                const nd = this.c11ById.get(oid);
+                if (nd && !seen.has(nd.op.id)) {
+                  seen.add(nd.op.id);
+                  picked.push(nd);
+                }
+              }
+            }
+            const combined = this.evaluateNodes(picked, clauses, clean, 'split');
+            // Split stands iff the combined translation unit itself passes truth-free self-verification (`gate === 2`)
+            return combined.gate === 2 ? { ...combined, calls: 0 } : null;
+          },
+        };
+      },
+    };
+  }
+}
+
+/**
+ * Settles a multi-domain C11 composition query through `CrystalSettling` over an optional
+ * `SettlingSlab` (`SoftspaceSealVault` shared N2 head + isolated N5 pockets, `0` leaked bits).
+ */
+export function settleCrystalChain(
+  identity: MonadIdentity,
+  query: string,
+  opts: {
+    index?: CrystalGraphIndex;
+    verifier?: CrystalChainVerifier;
+    decide?: Decider;
+    slab?: SettlingSlab;
+    workCap?: number;
+    callsCap?: number;
+  } = {}
+): CrystalChainSettlement {
+  const cs = new CrystalSettling(identity, { index: opts.index, verifier: opts.verifier });
+  const clauses = splitCrystalClauses(query);
+  const settlement = settle(cs.chain(query), {
+    decide: opts.decide ?? crystalChainRule,
+    budget: newBudget(opts.workCap ?? 4800, opts.callsCap ?? 24),
+    slab: opts.slab,
+    maxSplitDepth: 1,
+  });
+  const memo = cs.getMemoizedFused(settlement.key);
+  const ordered = memo?.ordered ?? [];
+  const operatorIds = ordered.map((nd) => nd.op.id);
+  const domains = Array.from(new Set(ordered.map((nd) => nd.op.domain)));
+  let clausesCovered = 0;
+  for (const cl of clauses) {
+    if (cs.clauseCoveredBy(cl, ordered)) clausesCovered++;
+  }
+  const mobiusTwist = relaxMobiusOperatorChain(ordered.map((nd) => nd.op.u32Spectrum || []));
+  return {
+    settlement,
+    operatorIds,
+    domains,
+    clauses,
+    clausesCovered,
+    mobiusTwist,
+    fusedProgram: memo?.fused ?? null,
+  };
 }

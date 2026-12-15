@@ -1,0 +1,32 @@
+{
+  "id": "c92-01-murray-poiseuille-venation-tree",
+  "prefix": "mur",
+  "cycle": 92,
+  "stratum": 8,
+  "domain": "botanical-venation-hydraulics",
+  "author": "lmtlssss+aquarius",
+  "title": "Murray-Poiseuille Venation Trees, Virial Cost Split and Fermat-Torricelli Junctions",
+  "lawLine": "Optimal veins conserve r^n with n=(4+a)/2.",
+  "opticalLaw": "Each optimal vein segment becomes an elongated surfel whose radius follows the generalised Murray law, so hydraulic flow sets the vein field's surfel anisotropy. Branch points sit at the weighted Fermat-Torricelli point, built in closed form from the rotated force triangle, which fixes the branching angles of the vein surfels (74.93 degrees for the symmetric Murray Y).",
+  "ioSignature": "int mur_tree(int nn, const int *parent, const double *len, const double *sink, double alpha, double mu, double b, double *q, double *r, double *out)",
+  "invariants": [
+    "Generalised Murray law r_p^n = sum r_c^n + kappa*s_node with n = (4+alpha)/2 and kappa = sqrt(32 mu/(pi alpha b)) (n = 3 for the volume cost alpha = 2)",
+    "Virial cost split: viscous power = (alpha/4) x maintenance power on every optimal segment",
+    "Shear invariant tau*q^(3/n-1) = const across the tree; wall shear is uniform exactly when n = 3",
+    "Tellegen power balance: sum over segments of dP*q = sum over nodes of s*(p_root - p)",
+    "Weighted Fermat-Torricelli junction: sum w_i u_i = 0, so cos(u_i,u_j) = (w_k^2 - w_i^2 - w_j^2)/(2 w_i w_j); the symmetric Murray Y opens arccos(2^(1/3) - 1) = 74.9346 degrees",
+    "Global optimality: every radius perturbation at fixed Kirchhoff flows raises the total cost"
+  ],
+  "selfcheck": "mur_selfcheck",
+  "port": "mur_port",
+  "portMeaning": "x[0] sets the wall-cost exponent alpha in (0.5, 4.5) and x[1] the flow split f in (0.15, 0.85) of a depth-5 binary vein tree; y[0..11] = viscous power, maintenance power, their ratio (alpha/4), Murray exponent n, Murray residual, shear-invariant spread, Tellegen residual, maximum pressure drop, the two daughter/trunk radius ratios, the root Y daughter angle (rad), and the angle-law residual.",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c91_phyllotaxis_macro_morphology",
+      "sharedInvariant": "Metabolic vascular scaling r_p^n == sum r_c^n coupling hierarchical branch radii to anisotropic macro-surfel principal axes.",
+      "transferLaw": "Generalised Murray venation trees feed exact branch radii and tangent frames into constructible botanical surfel synthesis."
+    }
+  ]
+}
