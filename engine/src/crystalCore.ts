@@ -31,6 +31,12 @@ import {
 } from './monadPathways.js';
 import { fuseCKernels, type FusedProgram, type FusionPart } from './crystalFusion.js';
 import {
+  classifyOperatorDomainClass,
+  settle144SphereFieldProgram,
+  type Sphere144CandidateLaw,
+  type Sphere144Settlement,
+} from './sphere144Settling.js';
+import {
   SettlingSlab,
   newBudget,
   settle,
@@ -174,6 +180,8 @@ export interface CrystalFieldDescriptor {
   waterEnabled: boolean;
   coverEnabled: boolean;
   primitiveCount: number;
+  /** Cycle 94 reversible 144-sphere PMAX+PMIN settlement metadata */
+  sphere144?: Sphere144Settlement;
 }
 
 /**
@@ -199,6 +207,7 @@ export interface CrystalResolution {
   matchedOperators: string[];
   twinningBridges: string[];
   mobiusTwist?: CrystalMobiusTwist;
+  sphere144?: Sphere144Settlement;
   program: CrystalSynthesizedProgram | null;
   field: CrystalFieldDescriptor | null;
   /** Exact manufacturable solid when the utterance calls a mechanical form into being, else null */
@@ -560,28 +569,22 @@ export function decomposeCrystalIntent(
 
   const wantsVessel =
     !wantsProgram &&
-    /\b(glass|tumbler|goblet|bowl|flask|cup|water|honey|mercury|wine|oil|gold|ice|steam|plasma|sand|ink|spill|pour|tip|refill|shatter|black hole|galaxy|solar system|double slit|cymatics|dna|helix|magnetic|orbital|tornado|flock|fireworks|cloth)\b/.test(s);
-
-  const wantsField =
-    !wantsProgram &&
-    !wantsVessel &&
-    /\b(meadow|field|grass|wildflower|flower|prairie|pasture|valley|mountain|alpine|hill|forest|woods|cedar|pine|trees|lake|river|stream|creek|pond|ocean|sea|shore|beach|desert|dune|canyon|cliff|waterfall|courtyard|temple|arch|pillar|monolith|cathedral|architecture|garden|dawn|sunset|sunrise|dusk|sunlit|sunlight|moonlight|mist|fog|sky|clouds|landscape|vista|horizon|world|place|island|cavern|cave)\b/.test(s);
+    /\b(glass|tumbler|goblet|bowl|flask|cup|honey|mercury|wine|oil|gold|ice|steam|plasma|sand|ink|spill|pour|tip|refill|shatter|black hole|galaxy|solar system|double slit|cymatics|dna|helix|magnetic|orbital|tornado|flock|fireworks|cloth)\b/.test(s) &&
+    !/\b(fjord|canyon|fissure|cavern|basalt|nebula|meadow|valley|alpine|mountain|forest|cathedral|courtyard|temple)\b/.test(s);
 
   const isQuestion =
     !wantsProgram &&
-    !wantsField &&
     !wantsVessel &&
     (/\?$/.test(raw) || /^(who|what|why|how|where|when|explain|prove|describe|tell me|compare)\b/i.test(raw));
 
+  // Default open utterances settle directly into the continuous 144-sphere PMAX+PMIN field (zero landscape regex whitelist)
   const projection: CrystalProjectionKind = wantsProgram
     ? 'program'
-    : wantsField
-      ? 'field'
-      : wantsVessel
-        ? 'vessel'
-        : isQuestion
-          ? 'correspondence'
-          : 'field';
+    : wantsVessel
+      ? 'vessel'
+      : isQuestion
+        ? 'correspondence'
+        : 'field';
 
   const clauses = raw
     .split(/\b(?:and|with|plus|over|using|combining|,)\b/i)
@@ -1609,184 +1612,250 @@ export function synthesizeExecutableProgram(
  *            [84] roughness, [85] iridescence, [86] shadow_softness, [87] ao_strength,
  *            [88..95] 8 leading H_32 spectral modes of the utterance + crystal
  */
+const PHYSICAL_PHENOMENON_MECHANISMS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['meadow', ['murray', 'poiseuille', 'venation', 'auxin', 'phyllotaxis', 'botanical']],
+  ['wildflower', ['phyllotaxis', 'venation', 'auxin', 'canalization', 'morphogenesis']],
+  ['wildflowers', ['phyllotaxis', 'venation', 'auxin', 'canalization', 'morphogenesis']],
+  ['flower', ['phyllotaxis', 'venation', 'auxin', 'morphogenesis']],
+  ['flowers', ['phyllotaxis', 'venation', 'auxin', 'morphogenesis']],
+  ['grass', ['murray', 'venation', 'botanical', 'kubelka']],
+  ['pine', ['murray', 'poiseuille', 'venation', 'phyllotaxis']],
+  ['forest', ['murray', 'poiseuille', 'venation', 'phyllotaxis']],
+  ['tree', ['murray', 'poiseuille', 'venation']],
+  ['trees', ['murray', 'poiseuille', 'venation']],
+  ['canopy', ['murray', 'venation', 'kubelka', 'henyey']],
+  ['moss', ['venation', 'kubelka', 'subsurface']],
+  ['stream', ['meniscus', 'fresnel', 'capillary', 'fluid', 'vorticity']],
+  ['meltwater', ['meniscus', 'fresnel', 'capillary', 'fluid']],
+  ['fjord', ['meniscus', 'fresnel', 'fluid', 'henyey']],
+  ['lagoon', ['meniscus', 'fresnel', 'capillary', 'kubelka']],
+  ['river', ['meniscus', 'fresnel', 'fluid', 'vorticity']],
+  ['water', ['meniscus', 'fresnel', 'capillary', 'fluid']],
+  ['ocean', ['fresnel', 'dispersion', 'fluid', 'wave']],
+  ['lake', ['meniscus', 'fresnel', 'capillary']],
+  ['glacier', ['fresnel', 'kubelka', 'bssrdf', 'wulff']],
+  ['sunlit', ['planck', 'blackbody', 'radiometry', 'kubelka']],
+  ['dawn', ['planck', 'blackbody', 'henyey', 'dispersion']],
+  ['sunset', ['planck', 'blackbody', 'henyey', 'dispersion']],
+  ['twilight', ['henyey', 'greenstein', 'dispersion', 'planck']],
+  ['ultraviolet', ['dispersion', 'henyey', 'bragg', 'abeles']],
+  ['mist', ['henyey', 'greenstein', 'kubelka', 'subsurface']],
+  ['fog', ['henyey', 'greenstein', 'kubelka']],
+  ['rayleigh', ['henyey', 'greenstein', 'dispersion', 'radiometry']],
+  ['bioluminescent', ['biological', 'phyllotaxis', 'dispersion', 'bssrdf']],
+  ['ember', ['pyro', 'planck', 'arrhenius', 'combustion', 'radiative']],
+  ['embers', ['pyro', 'planck', 'arrhenius', 'combustion', 'radiative']],
+  ['incandescent', ['pyro', 'planck', 'blackbody', 'radiative']],
+  ['plume', ['pyro', 'planck', 'vorticity', 'radiative']],
+  ['blackbody', ['planck', 'pyro', 'blackbody', 'radiative']],
+  ['obsidian', ['fresnel', 'wulff', 'cleavage', 'griffith']],
+  ['cavern', ['pyro', 'planck', 'subsurface', 'bssrdf']],
+  ['basalt', ['griffith', 'cleavage', 'fracture', 'bravais']],
+  ['fissure', ['griffith', 'cleavage', 'fracture', 'pyro']],
+  ['bismuth', ['abeles', 'bragg', 'wulff', 'cleavage', 'bravais']],
+  ['eutectic', ['wulff', 'cleavage', 'bravais', 'abeles']],
+  ['cleavage', ['griffith', 'bravais', 'miller', 'cleavage', 'wulff']],
+  ['terrace', ['bravais', 'wulff', 'abeles', 'bragg']],
+  ['quartz', ['wulff', 'fresnel', 'abeles', 'bravais']],
+  ['copper', ['abeles', 'thin', 'film', 'bragg']],
+  ['arch', ['catenary', 'mobius', 'geodesic']],
+  ['courtyard', ['catenary', 'wulff', 'fresnel']],
+  ['alpine', ['griffith', 'kubelka', 'geodesic']],
+  ['ridge', ['griffith', 'cotangent', 'geodesic']],
+  ['mobius', ['mobius', 'holonomy', 'bundle', 'heaviside']],
+  ['nonorientable', ['mobius', 'holonomy', 'bundle']],
+]);
+
+function gatherClauseThreadedFieldCandidates(
+  index: CrystalGraphIndex,
+  prompt: string,
+  wholeSpec: readonly number[]
+): Sphere144CandidateLaw[] {
+  // Keep raw top lexical hits at the head so Stallman-Sussman N5 backtracking genuinely
+  // encounters, unwinds, and nogood-prunes polysemous CS traps (e.g. "stream" -> aho_corasick).
+  const rawRanked = rankCrystalOperators(index, prompt, null, 6);
+  const out: Sphere144CandidateLaw[] = [];
+  const seen = new Set<string>();
+
+  const toCandidate = (nd: IndexedCrystalNode, score: number, clauseIndex?: number): Sphere144CandidateLaw => ({
+    id: nd.op.id,
+    domain: nd.op.domain,
+    name: nd.op.name,
+    lawLine: nd.op.lawLine,
+    portPrefix: nd.op.port?.prefix,
+    clauseIndex,
+    spectrum32: nd.op.u32Spectrum || [],
+    score,
+    tokens: nd.tokens,
+  });
+
+  for (const r of rawRanked) {
+    seen.add(r.node.op.id);
+    out.push(toCandidate(r.node, r.score));
+  }
+
+  const rawClauses = prompt
+    .split(/\b(?:and|with|under|over|in|at|combining|plus|,)\b/i)
+    .map((c) => c.trim())
+    .filter((c) => c.length >= 2);
+  const clauses = rawClauses.length > 0 ? rawClauses : [prompt];
+
+  // Pre-filter physical operators across the entire crystal index (including operators whose C11 bodies were distilled)
+  const physicalNodes = index.nodes.filter(
+    (nd) =>
+      Array.isArray(nd.op.u32Spectrum) &&
+      nd.op.u32Spectrum.length >= 16 &&
+      classifyOperatorDomainClass({
+        id: nd.op.id,
+        domain: nd.op.domain,
+        name: nd.op.name,
+        lawLine: nd.op.lawLine,
+        portPrefix: nd.op.port?.prefix,
+      }).domainClass === 'physical'
+  );
+
+  const usedFamilies = new Set<string>();
+  for (let ci = 0; ci < clauses.length; ci++) {
+    const cToks = tokenize(clauses[ci]);
+    const cSpec = computeConceptSpectrum(clauses[ci]);
+    const mechToks = new Set<string>();
+    for (const ct of cToks) {
+      const mapped = PHYSICAL_PHENOMENON_MECHANISMS.get(ct);
+      if (mapped) for (const m of mapped) mechToks.add(m);
+    }
+
+    const scored: Array<{ nd: IndexedCrystalNode; score: number; family: string }> = [];
+    for (const nd of physicalNodes) {
+      if (seen.has(nd.op.id)) continue;
+      const hay = `${nd.op.id} ${nd.op.domain} ${nd.op.name} ${nd.op.lawLine ?? ''}`.toLowerCase();
+      let directHits = 0;
+      for (const ct of cToks) {
+        if (nd.tokens.has(ct) || hay.includes(ct)) directHits++;
+      }
+      let mechHits = 0;
+      for (const mt of mechToks) {
+        if (nd.tokens.has(mt) || hay.includes(mt)) mechHits++;
+      }
+      if (directHits === 0 && mechHits === 0 && clauses.length > 1) continue;
+      const cos = Math.abs(spectrumCosine(cSpec, nd.op.u32Spectrum || wholeSpec));
+      const cls = classifyOperatorDomainClass({
+        id: nd.op.id,
+        domain: nd.op.domain,
+        name: nd.op.name,
+        lawLine: nd.op.lawLine,
+        portPrefix: nd.op.port?.prefix,
+      });
+      const familyBonus = usedFamilies.has(cls.lawFamily) ? 0 : 0.75;
+      const portBonus = nd.op.port ? 0.65 : 0;
+      const score = directHits * 3.4 + mechHits * 2.2 + cos * 0.9 + portBonus + familyBonus;
+      scored.push({ nd, score, family: cls.lawFamily });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    const takePerClause = clauses.length >= 3 ? 1 : 2;
+    for (let k = 0; k < Math.min(takePerClause, scored.length); k++) {
+      const pick = scored[k];
+      seen.add(pick.nd.op.id);
+      usedFamilies.add(pick.family);
+      out.push(toCandidate(pick.nd, pick.score, ci));
+    }
+  }
+
+  // Ensure at least 6 physical fallback candidates ordered by whole-prompt physical resonance
+  if (out.filter((c) => classifyOperatorDomainClass(c).domainClass === 'physical').length < 6) {
+    const allPromptToks = tokenize(prompt);
+    const allMech = new Set<string>();
+    for (const t of allPromptToks) {
+      const m = PHYSICAL_PHENOMENON_MECHANISMS.get(t);
+      if (m) for (const x of m) allMech.add(x);
+    }
+    const extra = physicalNodes
+      .filter((nd) => !seen.has(nd.op.id))
+      .map((nd) => {
+        const hay = `${nd.op.id} ${nd.op.domain} ${nd.op.name}`.toLowerCase();
+        let hits = 0;
+        for (const t of allPromptToks) if (nd.tokens.has(t) || hay.includes(t)) hits += 2.8;
+        for (const m of allMech) if (nd.tokens.has(m) || hay.includes(m)) hits += 1.9;
+        return {
+          nd,
+          score: hits + Math.abs(spectrumCosine(wholeSpec, nd.op.u32Spectrum || [])) + (nd.op.port ? 0.5 : 0),
+        };
+      })
+      .sort((a, b) => b.score - a.score);
+    for (let k = 0; k < Math.min(6, extra.length) && out.length < 20; k++) {
+      seen.add(extra[k].nd.op.id);
+      out.push(toCandidate(extra[k].nd, extra[k].score));
+    }
+  }
+
+  return out.slice(0, 20);
+}
+
 export function compileCrystalFieldProgram(
   identity: MonadIdentity,
-  prompt: string
+  prompt: string,
+  precomputedIndex?: CrystalGraphIndex
 ): CrystalFieldDescriptor {
   const ensured = ensurePersonalCrystalState(identity);
   const habit: CrystalHabit = projectCrystalHabit(ensured);
   const spec = computeConceptSpectrum(prompt);
-  const seed = fnv1a32(prompt.toLowerCase().trim() || 'still-field');
-  const s = prompt.toLowerCase();
-  const has = (re: RegExp) => re.test(s);
+  const index = precomputedIndex ?? buildCrystalGraphIndex(ensured);
+  const candidates = gatherClauseThreadedFieldCandidates(index, prompt, spec);
 
-  const p = new Float32Array(96);
+  const physSpectra = candidates
+    .filter((c) => classifyOperatorDomainClass(c).domainClass === 'physical')
+    .slice(0, 4)
+    .map((c) => c.spectrum32)
+    .filter((sp) => sp.length > 0);
+  const mobius: CrystalMobiusTwist =
+    physSpectra.length >= 3
+      ? relaxMobiusOperatorChain(physSpectra)
+      : physSpectra.length === 2
+        ? relaxOpposingTopicsMobius(physSpectra[0], physSpectra[1])
+        : {
+            opposingDetected: false,
+            stiefelWhitneyW1: 0,
+            innerProduct: 1,
+            orientableFrustration: 0,
+            mobiusFrustration: 0,
+            doubleCover4PiFrustration: 0,
+            twistRad: 0,
+            opposingLinks: 0,
+          };
 
-  // Lighting & time of day
-  const isNight = has(/\b(night|midnight|star|stars|moon|moonlight|obsidian|cavern|cave|dark)\b/);
-  const isDawn = has(/\b(dawn|sunrise|morning|golden|warm|sunset|dusk|twilight|amber)\b/);
-  const isMisty = has(/\b(mist|misty|fog|foggy|rain|rainy|cloud|cloudy|overcast|haze)\b/);
-  const isMeadow = has(/\b(meadow|grass|wildflower|flower|prairie|pasture|field|clover|hill|valley|garden)\b/);
-  const isForest = has(/\b(forest|woods|trees|cedar|pine|grove|canopy|moss)\b/);
-  const isMountain = has(/\b(mountain|alpine|peak|ridge|cliff|canyon|crag|glacier|snow)\b/);
-  const isWater = has(/\b(lake|river|stream|creek|pond|ocean|sea|water|pool|shore|beach|waterfall|lagoon)\b/);
-  const isDesert = has(/\b(desert|dune|sand|sahara|canyon|mesa|red rock)\b/);
-  const isArch = has(/\b(courtyard|temple|arch|pillar|monolith|bridge|stone|marble|cathedral|architecture|pavilion|plaza|city)\b/);
-  const isCrystal = has(/\b(crystal|quartz|prism|glass|diamond|mineral|ice|cathedral)\b/);
-  const isWindy = has(/\b(wind|windy|breeze|gust|sway|swept|ripple)\b/);
-
-  // 0..15 Sky & Atmosphere
-  p[0] = has(/\b(void|black background|studio black)\b/) ? 0.0 : 1.0;
-  let sunX = 0.52;
-  let sunY = isNight ? 0.28 : isDawn ? 0.19 : 0.48;
-  let sunZ = -0.78;
-  const sLen = Math.hypot(sunX, sunY, sunZ) || 1;
-  p[1] = sunX / sLen;
-  p[2] = sunY / sLen;
-  p[3] = sunZ / sLen;
-
-  if (isNight) {
-    p[4] = 0.02; p[5] = 0.04; p[6] = 0.11;
-    p[7] = 0.07; p[8] = 0.11; p[9] = 0.22;
-    p[10] = 0.72; p[11] = 0.82; p[12] = 1.05;
-  } else if (isDawn) {
-    p[4] = 0.16; p[5] = 0.30; p[6] = 0.62;
-    p[7] = 1.05; p[8] = 0.64; p[9] = 0.42;
-    p[10] = 1.45; p[11] = 0.96; p[12] = 0.58;
-  } else if (isDesert) {
-    p[4] = 0.14; p[5] = 0.42; p[6] = 0.86;
-    p[7] = 0.88; p[8] = 0.78; p[9] = 0.62;
-    p[10] = 1.38; p[11] = 1.22; p[12] = 0.94;
-  } else {
-    // Clear daylight Rayleigh sky (natural crisp sunlit air)
-    p[4] = 0.12; p[5] = 0.36; p[6] = 0.82;
-    p[7] = 0.68; p[8] = 0.82; p[9] = 0.96;
-    p[10] = 1.35; p[11] = 1.24; p[12] = 1.02;
-  }
-  p[13] = isMisty ? 0.095 : isMeadow ? 0.032 : 0.042;
-  p[14] = isMisty ? 0.72 : isMeadow ? 0.34 : 0.25;
-  p[15] = 1.0; // exact #000000 circular optical aperture discipline
-
-  // 16..31 Terrain & Organic Ground Cover
-  p[16] = 1.0;
-  p[17] = isMountain ? 2.15 : isDesert ? 0.85 : isArch ? 0.10 : isMeadow ? 0.62 : isForest ? 0.78 : 0.68;
-  p[18] = isMountain ? 0.24 : isDesert ? 0.28 : isMeadow ? 0.30 : 0.32;
-  p[19] = isMountain ? 0.78 : isDesert ? 0.35 : 0.12;
-
-  if (isDesert) {
-    p[20] = 0.68; p[21] = 0.49; p[22] = 0.30;
-    p[23] = 0.84; p[24] = 0.66; p[25] = 0.42;
-  } else if (isMountain && !isMeadow) {
-    p[20] = 0.22; p[21] = 0.26; p[22] = 0.22;
-    p[23] = 0.78; p[24] = 0.83; p[25] = 0.88; // alpine rock -> snow
-  } else if (isArch && !isMeadow) {
-    p[20] = 0.44; p[21] = 0.42; p[22] = 0.38;
-    p[23] = 0.66; p[24] = 0.63; p[25] = 0.58; // warm travertine / limestone
-  } else {
-    // Lush living meadow / valley earth + sunlit emerald-olive turf
-    p[20] = 0.11; p[21] = 0.28; p[22] = 0.09;
-    p[23] = 0.26; p[24] = 0.52; p[25] = 0.14;
-  }
-
-  const coverEnabled = isMeadow || isForest || (!isDesert && !isArch && !isMountain);
-  p[26] = isMeadow ? 0.95 : isForest ? 0.78 : coverEnabled ? 0.55 : 0.0;
-  p[27] = isMeadow ? 0.18 : isForest ? 0.14 : 0.08;
-  p[28] = isWindy ? 1.45 : isMeadow ? 0.92 : 0.55;
-
-  // Wildflower / blossom / sunlit accent tint
-  if (has(/\b(lavender|violet|purple)\b/)) {
-    p[29] = 0.68; p[30] = 0.46; p[31] = 0.96;
-  } else if (has(/\b(poppy|crimson|red|rose)\b/)) {
-    p[29] = 0.96; p[30] = 0.24; p[31] = 0.18;
-  } else if (isMeadow) {
-    p[29] = 0.98; p[30] = 0.84; p[31] = 0.26; // golden buttercups / wildflower blossoms
-  } else {
-    p[29] = habit.accentRgb[0]; p[30] = habit.accentRgb[1]; p[31] = habit.accentRgb[2];
-  }
-
-  // 32..47 Optical Water Plane
-  const waterEnabled = isWater || (isMeadow && has(/\b(stream|creek|brook|pond|water|river)\b/));
-  p[32] = waterEnabled ? 1.0 : 0.0;
-  p[33] = isWater && !isMeadow ? 0.05 : -0.18;
-  p[34] = has(/\b(ocean|sea|waves)\b/) ? 0.075 : 0.024;
-  p[35] = has(/\b(ocean|sea)\b/) ? 2.6 : 4.4;
-  p[36] = 1.333;
-  p[37] = 0.42; p[38] = 0.16; p[39] = 0.09; // Beer-Lambert RGB extinction
-  p[40] = 0.08; p[41] = 0.26; p[42] = 0.34;
-  p[43] = 0.42;
-  p[44] = isMeadow ? 0.82 : isForest ? 0.28 : 0.12;
-  p[45] = isMountain ? 1.85 : isMeadow ? 1.15 : 1.35;
-  p[46] = isMountain ? 0.65 : isMeadow ? 0.42 : 0.55;
-  p[47] = habit.phaseAngleRad;
-
-  // 48..79 Analytical SDF Forms (up to 4)
-  let primCount = 0;
-  const setPrim = (idx: number, kind: number, x: number, y: number, z: number, sc: number, k: number, mat: number, hue: number) => {
-    const o = 48 + idx * 8;
-    p[o] = kind;
-    p[o + 1] = x; p[o + 2] = y; p[o + 3] = z;
-    p[o + 4] = sc; p[o + 5] = k; p[o + 6] = mat; p[o + 7] = hue;
-    if (kind > 0) primCount++;
-  };
-
-  if (isArch) {
-    setPrim(0, 3, -1.6, 0.9, -2.8, 0.28, 0.08, 0, 0.1);
-    setPrim(1, 3, 1.6, 0.9, -2.8, 0.28, 0.08, 0, 0.1);
-    setPrim(2, 4, 0.0, 1.9, -2.8, 1.55, 0.12, 0, 0.15);
-    setPrim(3, isCrystal ? 1 : 2, 0.0, 0.65, -1.8, 0.45, 0.1, isCrystal ? 2 : 0, 0.5);
-  } else if (isForest) {
-    setPrim(0, 1, -1.8, 1.45, -3.4, 0.92, 0.25, 1, 0.32);
-    setPrim(1, 1, 1.9, 1.65, -4.1, 1.08, 0.28, 1, 0.28);
-    setPrim(2, 3, -1.8, 0.45, -3.4, 0.18, 0.06, 0, 0.08);
-    setPrim(3, 3, 1.9, 0.55, -4.1, 0.21, 0.06, 0, 0.08);
-  } else if (isCrystal) {
-    setPrim(0, 1, 0.0, 1.05, -2.2, 0.68, 0.15, 2, 0.58);
-    setPrim(1, 4, 0.0, 1.05, -2.2, 1.05, 0.12, 2, 0.65);
-  } else if (isMeadow) {
-    // Distant gentle tree grove & sunlit boulder anchoring depth without cluttering the open meadow
-    setPrim(0, 1, -2.6, 1.25, -5.2, 0.95, 0.30, 1, 0.30);
-    setPrim(1, 1, -1.8, 1.05, -5.6, 0.72, 0.30, 1, 0.34);
-    setPrim(2, 1, 2.9, 1.15, -6.0, 0.88, 0.28, 1, 0.26);
-    if (has(/\b(bridge|arch|stone)\b/)) {
-      setPrim(3, 4, 0.3, 0.35, -2.9, 0.92, 0.10, 0, 0.12);
-    }
-  } else {
-    // Unseen open concept: deterministic SDF harmonic monument from FNV seed + crystal habit
-    const r0 = ((seed & 0xff) / 255 - 0.5) * 2.2;
-    const r1 = (((seed >>> 8) & 0xff) / 255) * 0.6 + 0.55;
-    setPrim(0, 1 + (seed % 4), r0, r1, -2.8, 0.58, 0.18, isNight ? 4 : 2, ((seed >>> 16) & 0xff) / 255);
-    setPrim(1, 4, -r0 * 0.6, r1 + 0.25, -3.6, 0.82, 0.14, 0, 0.2);
-  }
-
-  // 80..95 Optical Evolution & H_32 Spectral Modes
   const opt = habit.opticalEvolution;
-  p[80] = 1.08;
-  p[81] = 1.04;
-  p[82] = isMeadow ? 1.12 : 1.05;
-  p[83] = opt ? opt.dispersionStrength : 0.018;
-  p[84] = opt ? opt.surfaceRoughness : 0.035;
-  p[85] = isCrystal ? 0.65 : 0.12;
-  p[86] = 0.28;
-  p[87] = 0.62;
-  for (let i = 0; i < 8; i++) {
-    p[88 + i] = Number.isFinite(spec[i]) ? spec[i] : 0;
-  }
-
-  const cues = [
-    p[0] > 0.5 ? (isNight ? 'night sky' : isDawn ? 'golden dawn sky' : 'Rayleigh sunlit sky') : '#000000 void',
-    coverEnabled ? 'wind-swept organic cover' : 'continuous terrain field',
-    waterEnabled ? 'optical Fresnel water' : null,
-    primCount > 0 ? `${primCount} analytical SDF forms` : null,
-  ].filter(Boolean);
+  const settled = settle144SphereFieldProgram(
+    prompt,
+    {
+      primaryRgb: habit.primaryRgb,
+      secondaryRgb: habit.secondaryRgb,
+      accentRgb: habit.accentRgb,
+      phaseAngleRad: habit.phaseAngleRad,
+      dispersionStrength: opt ? opt.dispersionStrength : 0.018,
+      surfaceRoughness: opt ? opt.surfaceRoughness : 0.035,
+    },
+    spec,
+    candidates,
+    {
+      stiefelWhitneyW1: mobius.stiefelWhitneyW1,
+      orientableFrustration: mobius.orientableFrustration,
+      doubleCover4PiFrustration: mobius.doubleCover4PiFrustration ?? mobius.mobiusFrustration,
+      opposingLinks: mobius.opposingLinks ?? 0,
+    },
+    {
+      promptTokens: tokenize(prompt),
+      maxRecruited: 4,
+    }
+  );
 
   return {
     title: prompt.trim() || 'Crystal Field',
-    program96: p,
-    summary: `Crystal Field Program (${cues.join(' · ')}) compiled directly from H_32 lattice (96 floats, 0 remote calls).`,
-    skyEnabled: p[0] > 0.5,
-    waterEnabled,
-    coverEnabled,
-    primitiveCount: primCount,
+    program96: settled.program96,
+    summary: settled.summary,
+    skyEnabled: settled.skyEnabled,
+    waterEnabled: settled.waterEnabled,
+    coverEnabled: settled.coverEnabled,
+    primitiveCount: settled.primitiveCount,
+    sphere144: settled,
   };
 }
 
@@ -1982,20 +2051,24 @@ export function crystallizeQuery(
   const index = precomputedIndex ?? buildCrystalGraphIndex(identity);
   const zipper = decomposeCrystalIntent(identity, query);
   const ranked = rankCrystalOperators(index, query, zipper.projection === 'program' ? zipper.targetLanguage : null, 5);
-  const matchedOperators = ranked.map((r) => r.node.op.id);
+  let matchedOperators = ranked.map((r) => r.node.op.id);
   let mobiusTwist =
     ranked.length >= 2
       ? relaxOpposingTopicsMobius(ranked[0].node.op.u32Spectrum || [], ranked[1].node.op.u32Spectrum || [])
       : undefined;
 
-  const matchedSet = new Set(matchedOperators);
   const twinningBridges: string[] = [];
-  for (const tw of identity.crystal?.twinningPlanes ?? []) {
-    if (matchedSet.has(tw.facetA) || matchedSet.has(tw.facetB)) {
-      twinningBridges.push(`${tw.domainA} <-> ${tw.domainB}`);
-      if (twinningBridges.length >= 4) break;
+  const refreshTwinningBridges = (ops: readonly string[]) => {
+    twinningBridges.length = 0;
+    const mset = new Set(ops);
+    for (const tw of identity.crystal?.twinningPlanes ?? []) {
+      if (mset.has(tw.facetA) || mset.has(tw.facetB)) {
+        twinningBridges.push(`${tw.domainA} <-> ${tw.domainB}`);
+        if (twinningBridges.length >= 4) break;
+      }
     }
-  }
+  };
+  refreshTwinningBridges(matchedOperators);
 
   let program: CrystalSynthesizedProgram | null = null;
   let field: CrystalFieldDescriptor | null = null;
@@ -2030,7 +2103,7 @@ export function crystallizeQuery(
       replyText = `No matching sealed operator found in ${index.nodes.length} indexed nodes for "${query.slice(0, 60)}".`;
     }
   } else if (zipper.projection === 'field') {
-    field = compileCrystalFieldProgram(identity, query);
+    field = compileCrystalFieldProgram(identity, query, index);
     replyText = field.summary;
   } else if (zipper.projection === 'correspondence') {
     if (/\b(m15|geometria|symplectic|cubature|reflexive|tetrahedral|w\(3,?2\)|homology)\b/i.test(query)) {
@@ -2058,6 +2131,15 @@ export function crystallizeQuery(
     if (selSpectra.length >= 2) {
       mobiusTwist = relaxMobiusOperatorChain(selSpectra);
     }
+  } else if (field?.sphere144 && field.sphere144.recruitedOperatorIds.length > 0) {
+    matchedOperators = field.sphere144.recruitedOperatorIds.slice();
+    refreshTwinningBridges(matchedOperators);
+    const selSpectra = matchedOperators
+      .map((oid) => index.byId.get(oid)?.op.u32Spectrum)
+      .filter((sp): sp is number[] => Array.isArray(sp) && sp.length > 0);
+    if (selSpectra.length >= 2) {
+      mobiusTwist = relaxMobiusOperatorChain(selSpectra);
+    }
   }
 
   const reflexive = projectReflexiveState(identity, index);
@@ -2068,6 +2150,7 @@ export function crystallizeQuery(
     matchedOperators,
     twinningBridges,
     mobiusTwist,
+    sphere144: field?.sphere144,
     program,
     field,
     manufacturable,

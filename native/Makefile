@@ -83,7 +83,32 @@ CORE_WASM_EXPORTS := ss_core_io_ptr ss_core_io_cap ss_core_aux_ptr ss_core_aux_c
                      ss_core_crystal_slab_init ss_core_crystal_slab_verify \
                      ss_core_crystal_slab_query ss_core_crystal_slab_query_batch
 
-.PHONY: all lib app clean wasm core-wasm world-wasm seal-test tunnel-test t4-test pyro-test
+.PHONY: all lib app clean wasm core-wasm world-wasm laws-wasm laws-test seal-test tunnel-test t4-test pyro-test
+
+LAWS_WASM_OUT     ?= ../../aquarius-website/computer/public/space/softspace_laws.wasm
+LAWS_WASM_APP_OUT ?= ../app/web/space/softspace_laws.wasm
+LAWS_WASM_EXPORTS := ss_law_in_ptr ss_law_out_ptr ss_law_buf_cap \
+                     ss_law_hsp_port ss_law_cpr_port ss_law_abeles_port ss_law_bragg_port \
+                     ss_law_km_port ss_law_murray_port ss_law_wulff_port ss_law_selfcheck
+LAWS_CAPSULES     := ../dwelling/growth/capsules/c94-144-sphere-heaviside-pmax-pmin.kernel.c \
+                     ../dwelling/growth/capsules/c93-continuum-pyro-planck-rte.kernel.c \
+                     ../dwelling/growth/capsules/c92-03-abeles-thin-film-transfer-matrix.kernel.c \
+                     ../dwelling/growth/capsules/c92-04-bragg-bloch-chebyshev-lamellae.kernel.c \
+                     ../dwelling/growth/capsules/c92-05-kubelka-munk-adding-doubling.kernel.c \
+                     ../dwelling/growth/capsules/c92-01-murray-poiseuille-venation-tree.kernel.c \
+                     ../dwelling/growth/capsules/c92-09-wulff-equilibrium-crystal-polyhedron.kernel.c
+
+laws-wasm: softspace_laws_wasm.c $(INC_DIR)/softspace_laws_wasm.h
+	@mkdir -p $(dir $(LAWS_WASM_OUT)) $(dir $(LAWS_WASM_APP_OUT))
+	$(WASM_CC) $(WASM_FLAGS) -Oz $(OPTICS_FP) -I$(INC_DIR) $(foreach f,$(LAWS_WASM_EXPORTS),-Wl,--export=$(f)) -o $(LAWS_WASM_OUT) softspace_laws_wasm.c
+	chmod 644 $(LAWS_WASM_OUT)
+	cp $(LAWS_WASM_OUT) $(LAWS_WASM_APP_OUT)
+	chmod 644 $(LAWS_WASM_APP_OUT)
+
+laws-test: softspace_laws_test.c softspace_laws_wasm.c $(INC_DIR)/softspace_laws_wasm.h $(LAWS_CAPSULES)
+	@mkdir -p $(BIN_DIR)
+	$(CC) $(CFLAGS) $(OPTICS_FP) softspace_laws_test.c softspace_laws_wasm.c $(LAWS_CAPSULES) -lm -o $(BIN_DIR)/softspace_laws_test
+	$(BIN_DIR)/softspace_laws_test
 
 WORLD_WASM_OUT     ?= ../../aquarius-website/computer/public/space/softspace_world.wasm
 WORLD_WASM_EXPORTS := ss_pyro_uniforms_ptr ss_pyro_rgba_ptr ss_pyro_init ss_pyro_inject_burst \
@@ -164,4 +189,4 @@ pyro-test: softspace_world_pyro_test.c softspace_world_pyro.c $(INC_DIR)/softspa
 	$(BIN_DIR)/pyro_test
 
 clean:
-	rm -f $(LIB_DIR)/libaquarius.dylib $(LIB_DIR)/libaquarius.so $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(CRYSTAL_SLAB_OBJ) $(EXAMPLE_BIN) $(BIN_DIR)/seal_test $(BIN_DIR)/tunnel_test $(BIN_DIR)/t4_test $(BIN_DIR)/pyro_test
+	rm -f $(LIB_DIR)/libaquarius.dylib $(LIB_DIR)/libaquarius.so $(SUBSTRATE_OBJ) $(OPTICS_OBJ) $(TUNNEL_OBJ) $(T4_JIT_OBJ) $(CRYSTAL_SLAB_OBJ) $(EXAMPLE_BIN) $(BIN_DIR)/seal_test $(BIN_DIR)/tunnel_test $(BIN_DIR)/t4_test $(BIN_DIR)/pyro_test $(BIN_DIR)/softspace_laws_test

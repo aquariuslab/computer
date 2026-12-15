@@ -558,7 +558,41 @@ export function distillFoundingCrystal(
   const layer0Mods = mods.filter((m) => layer0ModuleIds.has(m.moduleId));
   const extraMods = mods.filter((m) => !layer0ModuleIds.has(m.moduleId));
   const budget = Math.max(0, maxSavedModules - layer0Mods.length);
-  const keptExtra = extraMods.slice(-budget);
+  const opById = new Map((ensured.crystal?.operators ?? []).map((o) => [o.id, o]));
+  const extraById = new Map(extraMods.map((m) => [m.moduleId, m]));
+  let keptExtra = extraMods.slice(-budget);
+  for (let pass = 0; pass < 4 && budget > 0; pass++) {
+    const presentIds = new Set([...layer0Mods.map((m) => m.moduleId), ...keptExtra.map((m) => m.moduleId)]);
+    const missingDeps: SavedIrModule[] = [];
+    const reqSet = new Set<string>();
+    const visitDeps = (modId: string) => {
+      const op = opById.get(modId);
+      for (const depId of op?.dependsOn ?? []) {
+        if (layer0ModuleIds.has(depId) || reqSet.has(depId)) continue;
+        reqSet.add(depId);
+        visitDeps(depId);
+        if (!presentIds.has(depId)) {
+          const depMod = extraById.get(depId);
+          if (depMod) missingDeps.push(depMod);
+        }
+      }
+    };
+    for (const m of keptExtra) visitDeps(m.moduleId);
+    if (missingDeps.length === 0) break;
+    const merged = [...missingDeps, ...keptExtra];
+    let evicted = true;
+    while (merged.length > budget) {
+      const evictIdx = merged.findIndex((m) => !reqSet.has(m.moduleId));
+      if (evictIdx < 0) {
+        evicted = false;
+        break;
+      }
+      merged.splice(evictIdx, 1);
+    }
+    const finalIds = new Set(merged.slice(-budget).map((m) => m.moduleId));
+    keptExtra = extraMods.filter((m) => finalIds.has(m.moduleId));
+    if (!evicted) break;
+  }
   const keptMods = [...layer0Mods, ...keptExtra];
   const pathways = ensured.pathways.slice();
   const keptPathways =

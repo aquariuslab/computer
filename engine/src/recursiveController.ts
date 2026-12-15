@@ -61,6 +61,10 @@ export interface SettlingProblem {
   readonly maxDeepens: number;
   /** Upper bound of the work one candidate of this problem can cost (budget admission). */
   readonly callWorkBound: number;
+  /** Optional Cycle 94 pre-attempt 144-sphere resonance probe on a 1/256 grid (0..256). */
+  readonly sphere144ResonanceQ8?: number;
+  /** Optional Cycle 94 pre-attempt clause coverage gap probe on a 1/256 grid (0..256). */
+  readonly clauseCoverageGapQ8?: number;
   first(): Candidate;
   retry(i: number): Candidate;
   deepen(j: number): Candidate;
@@ -114,6 +118,10 @@ export interface DecisionState {
   budget: SettlingBudget;
   /** Work and calls this node (with everything under it) has spent so far. */
   spent: { work: number; calls: number };
+  /** Optional Cycle 94 pre-attempt 144-sphere resonance probe (0..256, readable before first()). */
+  sphere144ResonanceQ8?: number;
+  /** Optional Cycle 94 pre-attempt clause coverage gap probe (0..256, readable before first()). */
+  clauseCoverageGapQ8?: number;
 }
 
 const clampQ = (x: number): number => (x <= 0 ? 0 : x >= 1 ? 256 : Math.round(x * 256));
@@ -187,6 +195,29 @@ export function settlingFeatures(s: DecisionState): Int32Array {
   f[i++] = s.splitOpen ? 256 : 0;
   f[i++] = s.splitUnwound ? 256 : 0;
   return f;
+}
+
+export const SETTLING_EXTENDED_FEATURES = [
+  ...SETTLING_FEATURES,
+  'sphere144-resonance',
+  'clause-coverage-gap',
+] as const;
+export const SETTLING_EXTENDED_FEATURE_COUNT = SETTLING_EXTENDED_FEATURES.length;
+
+/**
+ * Extended 22-feature vector appending Cycle 94 pre-attempt `sphere144ResonanceQ8` and
+ * `clauseCoverageGapQ8` probes while keeping the 20-feature `SETTLING_FEATURES` / `SETTLING_POLICY`
+ * ABI 100% backward compatible.
+ */
+export function settlingFeaturesWithPreAttempt(s: DecisionState): Int32Array {
+  const base = settlingFeatures(s);
+  const ext = new Int32Array(SETTLING_EXTENDED_FEATURE_COUNT);
+  ext.set(base, 0);
+  const resQ8 = s.sphere144ResonanceQ8 ?? s.problem.sphere144ResonanceQ8 ?? 0;
+  const gapQ8 = s.clauseCoverageGapQ8 ?? s.problem.clauseCoverageGapQ8 ?? 0;
+  ext[SETTLING_FEATURE_COUNT] = Math.max(0, Math.min(256, Math.round(resQ8)));
+  ext[SETTLING_FEATURE_COUNT + 1] = Math.max(0, Math.min(256, Math.round(gapQ8)));
+  return ext;
 }
 
 /** A two-layer policy in integers: hidden = relu((w1 f + b1) >> 8), score = w2 hidden + b2. */
@@ -940,7 +971,19 @@ export function settle(problem: SettlingProblem, opts: SettleOptions, depth = 0,
   }
 
   for (;;) {
-    const state: DecisionState = { problem, depth, candidates, retries, deepens, splitOpen, splitUnwound, budget, spent: { work: out.work, calls: out.calls } };
+    const state: DecisionState = {
+      problem,
+      depth,
+      candidates,
+      retries,
+      deepens,
+      splitOpen,
+      splitUnwound,
+      budget,
+      spent: { work: out.work, calls: out.calls },
+      ...(problem.sphere144ResonanceQ8 !== undefined ? { sphere144ResonanceQ8: problem.sphere144ResonanceQ8 } : {}),
+      ...(problem.clauseCoverageGapQ8 !== undefined ? { clauseCoverageGapQ8: problem.clauseCoverageGapQ8 } : {}),
+    };
     const canCall = admit(budget, problem.callWorkBound);
     const allowed: ActionMask = firstPending
       ? [true, canCall, false, splitOpen && budget.callsLeft > 0 && budget.workLeft > 0]
@@ -979,10 +1022,13 @@ export function policyDecider(source: SettlingSlab | { weights: Int16Array; feat
   return (state, allowed) => decideAction(source.weights, source.features, source.hidden, settlingFeatures(state), allowed);
 }
 
-/** The hand rule the first rollouts follow: stop on a verified candidate, split a product, re-pose a sum before re-associating it. */
+/** The hand rule the first rollouts follow: stop on a verified candidate, split a product or a high-gap multi-clause pre-attempt state, re-pose a sum before re-associating it. */
 export const handRule: Decider = (state, allowed) => {
   if (state.candidates.some((c) => c.gate === 2)) return 'stop';
   if (state.problem.kind === 0) return allowed[3] ? 'split' : 'stop';
+  if (state.candidates.length === 0 && (state.clauseCoverageGapQ8 ?? state.problem.clauseCoverageGapQ8 ?? 0) >= 96 && allowed[3]) {
+    return 'split';
+  }
   if (allowed[1] && state.retries < 3) return 'retry';
   if (allowed[3]) return 'split';
   if (allowed[1]) return 'retry';

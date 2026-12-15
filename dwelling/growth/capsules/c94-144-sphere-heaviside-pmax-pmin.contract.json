@@ -1,0 +1,36 @@
+{
+  "id": "c94-144-sphere-heaviside-pmax-pmin",
+  "prefix": "hsp",
+  "cycle": 94,
+  "stratum": 8,
+  "domain": "reversible-144-sphere-pmax-pmin-heaviside",
+  "author": "lmtlssss+aquarius",
+  "title": "144-Sphere Mordell-Zeckendorf Parallax, Jacobi Mobius Holonomy & Reversible N5 PMAX-PMIN",
+  "lawLine": "144 spheres twist views into clean codes.",
+  "opticalLaw": "Dual-channel Mordell dials, 10-bit Zeckendorf shells, finite-baseline polar parallax, and Jacobi Z/2Z holonomy settle multi-law fields reversibly.",
+  "ioSignature": "int hsp_reversible_pmax_pmin(uint32_t seed, int trials, hsp_PmaxPminReport *out)",
+  "invariants": [
+    "Mordell CRT isomorphism Fin 12 ~= Fin 3 x Fin 4 recovers 144/144 nodes at eps = 0.120 (3x noise margin over undivided dial 0/144 at eps = 0.050)",
+    "Exact 1-to-1 Zeckendorf bijection maps {0..143} onto all 144 non-consecutive 10-bit Fibonacci codewords and refuses adjacent-bit masks",
+    "Exact finite-baseline stereo parallax Z = B / (tan(theta_L) - tan(theta_R)) recovers depth to < 1e-12 across all 144 nodes including X = 0",
+    "Cyclic Jacobi signed Connection-Laplacian relaxes odd-parity w_1 = 1 cycles from lambda_orient > 0.35 to < 1e-12 on the 2K double cover",
+    "Reversible N5 involutory XOR PMAX+PMIN settling achieves cross_r2 > 0.88 and redundancy < 0.20 while rejecting V_BAD collapse with 0 leaked bits"
+  ],
+  "selfcheck": "hsp_selfcheck",
+  "port": "hsp_port",
+  "portMeaning": "x0 selects 144-sphere node, x1 sets depth baseline, x2 sets lateral offset, x3 selects odd vs even Z/2Z parity; y = [node_idx, zeck_mask, depth_z, w1_parity, lambda_orient, lambda_double_cover].",
+  "organ": null,
+  "dependsOn": [],
+  "bridges": [
+    {
+      "facet": "op_c93_mobius_half_twist_bundle",
+      "sharedInvariant": "Stiefel-Whitney Z/2Z holonomy w_1 and double-cover relaxation",
+      "transferLaw": "Odd-parity signed Connection-Laplacians lift from frustrated S^1 cycles onto zero-mode 4*pi Mobius double covers."
+    },
+    {
+      "facet": "op_c93_continuum_pyro_planck_rte",
+      "sharedInvariant": "Reversible N5 involutory XOR checkpointing and finite-energy optical readout",
+      "transferLaw": "Polar parallax apertures and reversible N5 pockets couple settled physical laws cleanly into continuum radiance fields."
+    }
+  ]
+}

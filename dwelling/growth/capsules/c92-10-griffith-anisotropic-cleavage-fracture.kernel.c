@@ -98,8 +98,12 @@ int grf_mohr_traction(const double *s6, const double *n3, double *out6) {
   double ty = s6[5] * nx + s6[1] * ny + s6[3] * nz;
   double tz = s6[4] * nx + s6[3] * ny + s6[2] * nz;
   double sn = nx * tx + ny * ty + nz * tz;
-  double t2 = tx * tx + ty * ty + tz * tz - sn * sn;
-  if (t2 < 0.0) t2 = 0.0;
+  double ttx = tx - sn * nx;
+  double tty = ty - sn * ny;
+  double ttz = tz - sn * nz;
+  double t2 = ttx * ttx + tty * tty + ttz * ttz;
+  double t_mag2 = tx * tx + ty * ty + tz * tz;
+  if (t2 <= 1e-24 * t_mag2) t2 = 0.0;
   double tau = sqrt(t2);
 
   double s1 = eig[0], s2 = eig[1], s3 = eig[2];
@@ -181,7 +185,14 @@ int grf_cleavage_select(const double *s6, double young_e, double nu, double mu_f
     if (grf_mohr_traction(s6, nk, mt) != 0) return -1;
     double sn = mt[0], tau = mt[1];
     double sn_pos = (sn > 0.0) ? sn : 0.0;
-    double teff = (sn >= 0.0) ? tau : ((tau + mu_fric * sn > 0.0) ? (tau + mu_fric * sn) : 0.0);
+    double teff = 0.0;
+    if (sn >= 0.0) {
+      teff = tau;
+    } else {
+      double t_slip = tau + mu_fric * sn;
+      double t_eps = 1e-12 * fabs(sn);
+      teff = (t_slip > t_eps) ? t_slip : 0.0;
+    }
     double drive = sn_pos * sn_pos + (teff * teff) / (1.0 - 0.5 * nu);
     double gk = pref_g * drive;
     double idx_k = gk / (2.0 * gamma_k[k]);
