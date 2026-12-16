@@ -1,6 +1,6 @@
 # speedrunpapi
 
-speedrunpapi is the local universal engine from [colony.technology](https://colony.technology) for building and verifying exact native programs and arithmetic circuits in **Softspace**. Every scan, proof check, and ONNX plan verification runs locally on your machine with zero remote API calls.
+speedrunpapi is the local universal engine from [colony.technology](https://colony.technology) for building and verifying exact native programs and arithmetic circuits in **softspace**. Every scan, proof check, and ONNX plan verification runs locally on your machine with zero remote API calls.
 
 An under-constrained circuit accepts more than one output for the same input, so the prover decides the result instead of the circuit. `speedrunpapi` checks that property on the constraint system the compiler emits and returns one of three verdicts.
 
@@ -288,13 +288,13 @@ For direct contract work, write lmtlssss@colony.technology.
 [Terms](https://colony.technology/terms) · [Releases](https://github.com/colonytech/speedrunpapi/releases)
 Questions: lmtlssss@colony.technology
 
-## Connected Softspace Stack
+## Connected softspace Stack
 
-- **softspace** (boundary-locked and nested reversible state spaces, IETF `draft-lmtlssss-softspace-02` Softspace & Softerspace, Submission `173840`): `https://github.com/colonytech/softspace`
-- **frac** (bare-metal native Linux on Softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging): `https://github.com/colonytech/frac`
+- **softspace** (boundary-locked and nested reversible state spaces, IETF `draft-lmtlssss-softspace-02` softspace & softerspace, Submission `173840`): `https://github.com/colonytech/softspace`
+- **frac** (bare-metal native Linux on softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging): `https://github.com/colonytech/frac`
 - **httpc** (uniform `4,096`-byte conjugate state transfer & co-rotating `HTTPC02`): `https://github.com/colonytech/httpc`
 - **pricklypair** (keyless physical boundary authority & BIP 360 `P2MR` policy algebra): `https://github.com/colonytech/pricklypair`
-- **denserender** (native Softspace 4K GPU render engine — Apple Metal + Rust `wgpu`, `859x` 4K speedup): `https://github.com/colonytech/denserender`
-- **particleaccelerator** (native Softspace GPU cavity engines: `532.31 PH/s` Apple M1 `SSTen-MCT21` 21-cycle resonance, `34.13 TH/s @ 1.71 J/TH` Tesla T4 `SSTen-B1-4B`): `https://github.com/colonytech/particleaccelerator`
+- **denserender** (native softspace 4K GPU render engine on Apple Metal and Rust `wgpu`, `859x` 4K speedup): `https://github.com/colonytech/denserender`
+- **particleaccelerator** (native softspace GPU cavity engines: `532.31 PH/s` Apple M1 `SSTen-MCT21` 21-cycle resonance, `34.13 TH/s @ 1.71 J/TH` Tesla T4 `SSTen-B1-4B`): `https://github.com/colonytech/particleaccelerator`
 - **minefield** (shared-state cooperative consensus node, Dual-Lens Hilbert junction, and `Q64.64` settlement): `https://github.com/colonytech/minefield`
 - **aquarius** (Paper 2.2.0, `290` Lean 4.35.0 proofs across `22` modules, Theorems `A0–A26` at `aquariuslab.org`): `https://github.com/aquariuslab/aquarius`

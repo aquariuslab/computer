@@ -11,13 +11,13 @@ Every full node, ASIC/cavity junction, GPU particle engine, wallet, and autonomo
 ## Protocol Stack
 
 - **minefield** (soft-fork consensus node, BIP v0.4.1, Dual-Lens ASIC & Harmonic Cavity junction, co-rotating `HTTPC02` air-gap, `SSTen-MCT21`/`SSTen-B1`/`SSRes-128` verifiers, `Q64.64` carry ledger, sub-watt node verifier, `WOTS-SHA256` + agent/org `P2MR` authority, and `CIRCLE011` receipts): `https://github.com/colony-technology/minefield`
-- **particleaccelerator** (zero-flag native Softspace `SSTen-MCT21` 21-cycle 7-branch resonance, `SSTen-B1-4B` Tensor Core, and `SSRes-128` cavity engines, co-rotating `HTTPC02` daemon, and `pa` CLI): `https://github.com/colony-technology/particleaccelerator`
-- **denserender** (native Softspace 4K GPU render engine — Apple Metal + Rust `wgpu` Vulkan/Metal/DX12, `859x` 4K speedup): `https://github.com/colony-technology/denserender`
-- **frac** (bare-metal native Linux on Softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, elastic `10^15` B cavity paging, and zero-drift reversible snapshots): `https://github.com/colony-technology/frac`
-- **speedrunpapi** (local universal engine for exact native programs, R1CS circuit determinism proofs, and ONNX plan verification in Softspace): `https://github.com/colony-technology/speedrunpapi`
+- **particleaccelerator** (zero-flag native softspace `SSTen-MCT21` 21-cycle 7-branch resonance, `SSTen-B1-4B` Tensor Core, and `SSRes-128` cavity engines, co-rotating `HTTPC02` daemon, and `pa` CLI): `https://github.com/colony-technology/particleaccelerator`
+- **denserender** (native softspace 4K GPU render engine on Apple Metal and Rust `wgpu` Vulkan/Metal/DX12, `859x` 4K speedup): `https://github.com/colony-technology/denserender`
+- **frac** (bare-metal native Linux on softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, elastic `10^15` B cavity paging, and zero-drift reversible snapshots): `https://github.com/colony-technology/frac`
+- **speedrunpapi** (local universal engine for exact native programs, R1CS circuit determinism proofs, and ONNX plan verification in softspace): `https://github.com/colony-technology/speedrunpapi`
 - **pricklypair** (self-hosted keyless checkpoint socket and `189`-policy mirror algebra): `https://github.com/colony-technology/pricklypair`
 - **httpc** (conjugate state transfer and uniform `4,096`-byte air-gap envelopes, v0.3.0): `https://github.com/colony-technology/httpc`
-- **softspace** (Softspace & Softerspace, IETF `draft-lmtlssss-softspace-02` Submission `173840`, archival `-00` Zenodo DOI `10.5281/zenodo.24782017`): `https://github.com/colony-technology/softspace`
+- **softspace** (softspace & softerspace, IETF `draft-lmtlssss-softspace-02` Submission `173840`, archival `-00` Zenodo DOI `10.5281/zenodo.24782017`): `https://github.com/colony-technology/softspace`
 - **aquarius** (`softspace` reversible interior engine, Paper 2.2.0, `290` Lean 4.35.0 proofs across `22` modules, Theorems `A0–A26`, Concept DOI `10.5281/zenodo.24620018`): `https://github.com/aquariuslab/aquarius`
 
 ## Quickstart
@@ -51,7 +51,7 @@ python3 firmware/regtest_e2e.py
 | **Mycelial 21-Cycle 7-Branch `SSTen-MCT21` + Mode-8 `HTTPC02` (Apple M1, Theorem A26)** | **`532.3104 PH/s`** deterministic (`82.17P` coords across `6` seeds at `z = 50`), **`265.9824 PH/s`** unbiased empirical $\widehat{R}$, `30` unique `80`-byte headers (`0` dups, **`0/0/0/0` `ssten_mct21_header` CPU parity**); **`479.5284 PH/s` sustained co-rotating E2E** (`98.97%` occ, **`87.5%` wire silence**, `7` shares, **`VALID` `5B`-sat soft-fork**) | `receipts/MCT21-COROTATING-M1-E2E.json` |
 | **Co-Rotating 4-Bank `SSTen-B1-4B` Tensor Core + Dual-T4 ASIC Coalition (Tesla T4, `70 W`)** | **`34.131 TH/s`** peak (**`1.7125 J/TH`**, `273.04 b1 TOPS`, `96` `BMMA.88128.XOR.POPC` SASS ops, `0` spills); **`34.015 TH/s`** across `100.46M` cavities (`803.70M` particles, `210.69T` cands); **`33.251 TH/s` sustained E2E** (`1.9981 J/TH`, `99.88%` occ, `99.84%` util, `37.64 µs` wake→wire); dual-T4 + `3` Stratum V1 ASICs **`56.693 TH/s` sum daemon** (`Q64.64` exact, **`VALID` `5B`-sat soft-fork**, `0/0/0/0` CPU parity) | `receipts/TENSOR-B1-4BANK-T4-E2E.json` |
 | **Co-Rotating `SSTen-B1` Tensor Core Consensus (Tesla T4, `70 W`)** | **`30.1837 TH/s`** peak (`2.1951 J/TH`, `241.47 b1 TOPS`, `32` `BMMA.88128.XOR.POPC` SASS ops, `0` spills); **`27.0209 TH/s`** across `100.47M` cavities (`803.76M` Pass H particles, `65.43T` cands); **`28.8716 TH/s` sustained E2E** (`2.1451 J/TH`, `99.00%` occ, `98.73%` util, **`87.50%` wire silence**, `23.03 µs` wake→wire); `41` shares + `7` `T_net` blocks across `2` worlds, **`VALID` `5B`-sat soft-fork**, `0/0/0/0` CPU parity | `receipts/TENSOR-B1-COROTATING-COLAB-CUDA.json` |
-| **Co-Rotating Native Softspace `SSRes-128` (Apple M1, `112 MiB`)** | **`10.3623 GH/s`** sustained E2E fwd-eq (`5.1812 GH/s` rev, **`62.07x`** vs SHA-256d wrapper) and **`2.591e24` binary-lifted A17 transitions/s** across `917,504` cavities (`7.34M` particles); `99.96%` HW occ, **`21.03–21.55 µs` wake→wire**, `85.94%` silent strokes (`55/64`), **`VALID` `5B`-sat soft-fork**, `0/0/0` restore errors | `receipts/NATIVE-SOFTSPACE-COROTATING-M1.json` |
+| **Co-Rotating Native softspace `SSRes-128` (Apple M1, `112 MiB`)** | **`10.3623 GH/s`** sustained E2E fwd-eq (`5.1812 GH/s` rev, **`62.07x`** vs SHA-256d wrapper) and **`2.591e24` binary-lifted A17 transitions/s** across `917,504` cavities (`7.34M` particles); `99.96%` HW occ, **`21.03–21.55 µs` wake→wire**, `85.94%` silent strokes (`55/64`), **`VALID` `5B`-sat soft-fork**, `0/0/0` restore errors | `receipts/NATIVE-SOFTSPACE-COROTATING-M1.json` |
 | **Co-Rotating `HTTPC02` Direct SHA-256d Projection (Apple M1, separate procs)** | **`166.95 MH/s`** sustained E2E fwd-eq (`100.00%` HW occ, `99.80%` wall util, `40.25 µs` wake→wire, **`92.19%` silent strokes** `59/64`, `4.174e22` A17/s); `14` `T_net` blocks scored across `2` worlds, **`VALID` `5B`-sat soft-fork**; mismatched co-rotation desync rejected fail-closed (`HTTP 400`, `0xe0010002`) | `receipts/COROTATING-HTTPC02-CAVITY-DAEMON-M1.json` |
 | **Persistent GPU-Packed `HTTPC02` Batch Daemon (Apple M1)** | `3,115` shares across `48` uniform `4,096`-byte frames (`0` geometry delta), **`64.72x` wire-byte compression** over `HTTPC01`, `2.879e22` A17/s, `2^36` Hilbert partition exact (`0` overlaps/gaps), **`VALID` `5B`-sat soft-fork** | `receipts/PERSISTENT-HTTPC02-CAVITY-DAEMON-M1-E2E.json` |
 | Universal Dual-Lens BIOS-locked ASIC junction | `3` stock Stratum V1 ASICs (`Antminer S9`, `Avalon 841`, `WhatsMiner M20`) phase-coupled into `4,096` B `HTTPC02`; `0` overlaps/gaps across `2^36` states; `9.3e-15` max `D_12` residual; `1,451,589.99x` ripple suppression vs random phase | `receipts/E2E-MINEFIELD-PA-REGTEST.json` |
@@ -87,8 +87,8 @@ Run millions of resident stateless full-node cavities natively on Apple Silicon 
 
 ```sh
 make -C engines bench
-# 2,097,152 native Softspace full nodes (32 MiB unified RAM) -> ~1.18 ms GPU (1.78B nodes/s, 0 uncompute/conservation errors)
-# 4,194,304 native Softspace full nodes (64 MiB unified RAM) -> ~2.27 ms GPU (1.85B nodes/s, 0 uncompute/conservation errors)
+# 2,097,152 native softspace full nodes (32 MiB unified RAM) -> ~1.18 ms GPU (1.78B nodes/s, 0 uncompute/conservation errors)
+# 4,194,304 native softspace full nodes (64 MiB unified RAM) -> ~2.27 ms GPU (1.85B nodes/s, 0 uncompute/conservation errors)
 ```
 
 Live cluster visualizer and public endpoints:

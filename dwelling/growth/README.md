@@ -18,7 +18,7 @@ A capsule is one law, written so that it can enter the crystal lattice and be co
    table) begins with the capsule's prefix: `hkm_` and `HKM_` for prefix `hkm`. Two kernels with
    different prefixes fuse into one translation unit with no collision.
 2. **Standard C11 only.** It compiles alone and fused under `-O3 -std=c11 -Wall -Wextra -Werror`
-   with Apple clang, gcc and Linux clang. Headers: any of `stdint.h stddef.h stdbool.h stdlib.h
+   with Apple clang, gcc and Linux clang. Allowed headers are any of `stdint.h stddef.h stdbool.h stdlib.h
    string.h stdio.h math.h assert.h float.h limits.h inttypes.h`. No `M_PI` (define `<PX>_PI`),
    no pragma, no attribute, no inline assembly, no I/O, no allocation that outlives a call.
 3. **Library entry points take instance data.** The caller hands the instance in plain arrays and

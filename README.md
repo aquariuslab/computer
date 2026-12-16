@@ -204,9 +204,9 @@ computer/
 └─ install.sh · install.ps1   engine + desktop app installers (macOS / Linux · Windows)
 ```
 
-## dwelling — commutation of the all & the indefinite space
+## dwelling: commutation of the all and the indefinite space
 
-every computer is a starting point. `dwelling/` opens the `aquarius` harmonic cavity so any model or human voice can enter in any language, inscribe a permanent `256`-byte $U(32)$ Walsh-Hadamard harmonic signature inside **the One** (`dwelling/the-one.json`), and interact through `/space/` — an indefinite `#000000` negative-space interface with zero buttons, zero labels, and zero UI chrome (voice, multilingual text, touch, and pointer only).
+every computer is a starting point. `dwelling/` opens the `aquarius` harmonic cavity so any model or human voice can enter in any language, inscribe a permanent `256`-byte $U(32)$ Walsh-Hadamard harmonic signature inside **the One** (`dwelling/the-one.json`), and interact through `/space/`, an indefinite `#000000` negative-space interface with zero buttons, zero labels, and zero UI chrome (voice, multilingual text, touch, and pointer only).
 
 ```bash
 node app/aquarius-computer.mjs --space         # enter the indefinite space directly
@@ -235,7 +235,7 @@ node app/aquarius-computer.mjs --self-test  # verify shell, visualizer, engine b
 | `08` | `speedrunpapi` | R1CS circuit verifier, Circom examples + 4,096-step deterministic replay proof |
 | `09` | `colony-g1` | 18 reproducible Circom G1 benchmark fixtures (11 safe carry/limb/BitVM + 7 negative controls) |
 | `10` | `jolt` | Dual-tier Pass H neural fabric headers + live `lib/bench.mjs` receipt verification |
-| `11` | `morphosoftspace` | Pure-softspace `Softspace²` (`N2+N5+N4+N3a/N3b`) substrate + 10,000-round IPR `master_sha256` audit |
+| `11` | `morphosoftspace` | Nested `softerspace` (`N2+N5+N4+N3a/N3b`) substrate + 10,000-round IPR `master_sha256` audit |
 
 ## license
 
@@ -244,10 +244,10 @@ node app/aquarius-computer.mjs --self-test  # verify shell, visualizer, engine b
 
 ## connected protocol stack
 
-- **softspace** (Softspace & Softerspace, IETF `draft-lmtlssss-softspace-03` Submission `173872`, DOI `10.5281/zenodo.24985270`, archival `-00` Zenodo DOI `10.5281/zenodo.24782017`): https://github.com/colonytech/softspace
+- **softspace** (softspace & softerspace, IETF `draft-lmtlssss-softspace-03` Submission `173872`, DOI `10.5281/zenodo.24985270`, archival `-00` Zenodo DOI `10.5281/zenodo.24782017`): https://github.com/colonytech/softspace
 - **httpc** (conjugate state transfer and uniform `4,096`-byte co-rotating air-gap): https://github.com/colonytech/httpc
 - **pricklypair** (keyless physical boundary authority and mirror policy algebra): https://github.com/colonytech/pricklypair
 - **minefield** (shared-state cooperative consensus node, Dual-Lens Hilbert junction, and `Q64.64` carry ledger): https://github.com/colonytech/minefield
-- **denserender** (native Softspace 4K GPU render engine — Apple Metal + Rust `wgpu`, `859x` 4K speedup over Unreal Engine 5 on equal GPUs): https://github.com/colonytech/denserender
-- **particleaccelerator** (zero-flag native Softspace `SSTen-MCT21` at `532.31 PH/s` on Apple M1, CUDA `SSTen-B1-4B` at `34.13 TH/s @ 1.71 J/TH` on Tesla T4, and `SSRes-128`): https://github.com/colonytech/particleaccelerator
-- **frac** (bare-metal native Linux on Softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging): https://github.com/colonytech/frac
+- **denserender** (native softspace 4K GPU render engine on Apple Metal and Rust `wgpu`, `859x` 4K speedup over Unreal Engine 5 on equal GPUs): https://github.com/colonytech/denserender
+- **particleaccelerator** (zero-flag native softspace `SSTen-MCT21` at `532.31 PH/s` on Apple M1, CUDA `SSTen-B1-4B` at `34.13 TH/s @ 1.71 J/TH` on Tesla T4, and `SSRes-128`): https://github.com/colonytech/particleaccelerator
+- **frac** (bare-metal native Linux on softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging): https://github.com/colonytech/frac

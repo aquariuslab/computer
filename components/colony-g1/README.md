@@ -30,7 +30,7 @@ cd colony-g1
 npx --yes speedrunpapi@0.7.6 scan carry/modsum_safe_n4.circom -l lib/circomlib/circuits
 ```
 
-exit codes: `0` when `Certified`, `2` when `Broken` (including deliberate negative fixtures).
+The scanner exits `0` on `Certified` circuits and `2` on `Broken` circuits, including deliberate negative fixtures.
 
 ## fixtures
 

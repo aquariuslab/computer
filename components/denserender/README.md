@@ -88,10 +88,10 @@ scene_dir/
 └── camera_<cut>.bin       # (F + 1) x 20 float64 camera, lens, filmback, f-stop, and focus records
 ```
 
-## Connected Softspace Stack
+## Connected softspace Stack
 
-- **softspace** (Softspace & Softerspace, IETF `draft-lmtlssss-softspace-02` Submission `173840`, archival `-00` Zenodo DOI `10.5281/zenodo.24782017`): `https://github.com/colonytech/softspace`
-- **denserender** (native softspace 4K GPU render engine — Apple Metal + Rust `wgpu` Vulkan/Metal/DX12): `https://github.com/colonytech/denserender`
+- **softspace** (softspace & softerspace, IETF `draft-lmtlssss-softspace-02` Submission `173840`, archival `-00` Zenodo DOI `10.5281/zenodo.24782017`): `https://github.com/colonytech/softspace`
+- **denserender** (native softspace 4K GPU render engine on Apple Metal and Rust `wgpu` Vulkan/Metal/DX12): `https://github.com/colonytech/denserender`
 - **particleaccelerator** (reversible GPU Pass H cavity engines and `SSTen-MCT21` accelerators): `https://github.com/colonytech/particleaccelerator`
 - **jolt** (native softspace open-weight runtime, Pass H resident memory, and water-particle GUI): `https://github.com/colonytech/jolt`
 - **frac** (bare-metal native Linux on softspace built on Omarchy): `https://github.com/colonytech/frac`

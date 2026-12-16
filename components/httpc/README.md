@@ -51,7 +51,7 @@ The repeated-transition measurement describes exact logical composition, not net
 - [Conjugate primitive](docs/CONJUGATE.md)
 - [First custody client](deploy/CUSTODY.md)
 - [Computation protocol](docs/PRODUCT.md)
-- [Aquarius mathematical transfer](docs/AQUARIUS.md)
+- [aquarius mathematical transfer](docs/AQUARIUS.md)
 - [Attested provider profile](docs/ATTESTED-PROVIDER.md)
 - [Acceptance evidence](evidence/)
 - [Original design](httpc.md)
@@ -61,12 +61,12 @@ The next network implementation connects independently operated relays, attested
 ## Connected Stack
 
 - **minefield** (shared-state Bitcoin soft-fork BIP v0.4.1, co-rotating `184`-byte binary `HTTPC02` `0x80020000` air-gap with `O(log2 delta_k)` binary lifting, and Zenodo DOI `10.5281/zenodo.24793002`): `https://github.com/colonytech/minefield`
-- **denserender** (native Softspace 4K GPU render engine — Apple Metal + Rust `wgpu`, `859x` 4K speedup): `https://github.com/colonytech/denserender`
+- **denserender** (native softspace 4K GPU render engine on Apple Metal and Rust `wgpu`, `859x` 4K speedup): `https://github.com/colonytech/denserender`
 - **particleaccelerator** (unified Pass H Metal/CUDA cavity engine, co-rotating `HTTPC02`, `532.31 PH/s` M1 `SSTen-MCT21` 21-cycle resonance, and `34.13 TH/s @ 1.71 J/TH` Tesla T4 `SSTen-B1-4B`): `https://github.com/colonytech/particleaccelerator`
-- **frac** (bare-metal native Linux on Softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging): `https://github.com/colonytech/frac`
+- **frac** (bare-metal native Linux on softspace built on Omarchy with zero gate simulation, BIOS 3-stage saturation, and elastic `10^15` B cavity paging): `https://github.com/colonytech/frac`
 - **pricklypair** (keyless boundary authority and mirror policy algebra): `https://github.com/colonytech/pricklypair`
-- **softspace** (Softspace & Softerspace, IETF `draft-lmtlssss-softspace-02` Submission `173840`, archival `-00` Zenodo DOI `10.5281/zenodo.24782017`): `https://github.com/colonytech/softspace`
-- **speedrunpapi** (local universal engine for building and verifying exact native programs in Softspace): `https://github.com/colonytech/speedrunpapi`
+- **softspace** (softspace & softerspace, IETF `draft-lmtlssss-softspace-02` Submission `173840`, archival `-00` Zenodo DOI `10.5281/zenodo.24782017`): `https://github.com/colonytech/softspace`
+- **speedrunpapi** (local universal engine for building and verifying exact native programs in softspace): `https://github.com/colonytech/speedrunpapi`
 - **aquarius** (Paper 2.2.0, `290` Lean 4.35.0 declarations across `22` modules, Theorems `A0–A26`, Concept DOI `10.5281/zenodo.24620018`): `https://github.com/aquariuslab/aquarius`
 
 [License](LICENSE) · [Citation](CITATION.cff) · [Security](SECURITY.md)

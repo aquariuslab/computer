@@ -1,7 +1,7 @@
 # aquarius physical prototypes (`prototype/`)
 
 **author:** 🜘lmtlssss🜐 · **lab:** aquarius♒︎lab · **version:** 1.5.0 (`doi:10.5281/zenodo.24665054` · concept `10.5281/zenodo.24644515`)
-**paper:** *Aquarius: Exact Reading and Writing in a Closed Circulation* (Version 2.1.0, Concept DOI `10.5281/zenodo.24620018`, Theorems A0 to A25)
+**paper:** *aquarius: Exact Reading and Writing in a Closed Circulation* (Version 2.1.0, Concept DOI `10.5281/zenodo.24620018`, Theorems A0 to A25)
 **documents:** [DESIGN.md](DESIGN.md) · [REPORT.md](REPORT.md) · [UNIFIED-FORM-FACTORS.md](UNIFIED-FORM-FACTORS.md) · [CITATION.cff](CITATION.cff) · [CITATION.bib](CITATION.bib)
 
 this directory carries the complete CAD, analytical Theorem A12 sweeps, and `300 K` 3D Navier-Stokes, Lattice Boltzmann, and wave-optics simulations for both physical hardware stages sharing the exact Theorem A18(c) quotient spine:
