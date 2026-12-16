@@ -470,7 +470,7 @@ fn shadeWorldRay(eye: vec3<f32>, rayIn: vec3<f32>, pal0: vec3<f32>, pal1: vec3<f
   let rho = 0.5 * wall * iw;
   let yTo = sHeight - rho * kWall * iw;
   let law = u32(max(0.0, floor(uSlot(8u) + 0.5)));
-  let parcelCount = min(u32(max(0.0, uSlot(7u))), 128u);
+  let parcelCount = min(u32(max(0.0, uSlot(7u))), 2048u);
 
   var col = evalStudioFloor(eye, ray, 1u, pal0, pal1, shellOn, seated, rb, kWall, yTo);
 
